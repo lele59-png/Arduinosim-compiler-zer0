@@ -1,0 +1,6 @@
+{
+  "name": "ArduinoSim Droid",
+  "description": "IDE Arduino lengkap dengan editor kod C++, pengurus board dan library, pengkompil, simulator litar breadboard visual, serta Serial Monitor & Plotter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
