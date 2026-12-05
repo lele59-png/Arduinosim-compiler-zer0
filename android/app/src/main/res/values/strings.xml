@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">ArduinoSim Droid</string>
-    <string name="title_activity_main">ArduinoSim Droid</string>
-    <string name="package_name">com.zer0.arduinosim</string>
-    <string name="custom_url_scheme">com.zer0.arduinosim</string>
-</resources>
