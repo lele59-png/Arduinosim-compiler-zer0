@@ -146,6 +146,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Publish ke GitHub Releases
+        if: ${{ success() && (inputs.build_type == 'release' || inputs.build_type == 'both') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_CODE_NEW }}
+          name: ArduinoSim Droid v${{ env.VERSION_CODE_NEW }}
+          files: android/app/build/outputs/apk/release/*.apk
+
       - name: Commit versionCode baharu (hanya jika berjaya)
         if: ${{ success() }}
         run: |
