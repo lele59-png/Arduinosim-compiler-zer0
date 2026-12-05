@@ -21,16 +21,121 @@ export interface SerialPortLike {
   writable: WritableStream<Uint8Array> | null;
 }
 
+interface CapacitorUsbSerialPlugin {
+  isSupported(): Promise<{ supported: boolean; deviceCount: number }>;
+  open(options: { baudRate: number }): Promise<{ connected: boolean }>;
+  close(): Promise<{ closed: boolean }>;
+  setSignals(options: { dtr?: boolean; rts?: boolean }): Promise<{ ok: boolean }>;
+  write(options: { base64: string }): Promise<{ written: number }>;
+  addListener(
+    eventName: 'serialData',
+    listenerFunc: (data: { base64: string }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+}
+
+function getCapacitorUsbSerial(): CapacitorUsbSerialPlugin | null {
+  if (typeof window === 'undefined') return null;
+  const cap = (window as unknown as {
+    Capacitor?: { Plugins?: { UsbSerial?: CapacitorUsbSerialPlugin } };
+  }).Capacitor;
+  return cap?.Plugins?.UsbSerial || null;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunk, bytes.length)));
+  }
+  return btoa(binary);
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+function createCapacitorSerialPort(plugin: CapacitorUsbSerialPlugin): SerialPortLike {
+  let listenerHandle: { remove: () => Promise<void> } | null = null;
+  let readController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+  const port: SerialPortLike = {
+    readable: null,
+    writable: null,
+    async open(options) {
+      await plugin.open({ baudRate: options.baudRate });
+      port.readable = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          readController = controller;
+          listenerHandle = await plugin.addListener('serialData', (ev) => {
+            if (ev.base64) {
+              try {
+                controller.enqueue(decodeBase64ToBytes(ev.base64));
+              } catch {
+                // ignore malformed base64 chunk
+              }
+            }
+          });
+        },
+        async cancel() {
+          readController = null;
+          await listenerHandle?.remove();
+          listenerHandle = null;
+        },
+      });
+      port.writable = new WritableStream<Uint8Array>({
+        async write(chunk) {
+          await plugin.write({ base64: uint8ToBase64(chunk) });
+        },
+      });
+    },
+    async setSignals(signals) {
+      await plugin.setSignals({
+        dtr: signals.dataTerminalReady,
+        rts: signals.requestToSend,
+      });
+    },
+    async close() {
+      try {
+        await listenerHandle?.remove();
+      } catch {
+        // ignore
+      }
+      listenerHandle = null;
+      try {
+        readController?.close();
+      } catch {
+        // ignore
+      }
+      readController = null;
+      port.readable = null;
+      port.writable = null;
+      await plugin.close();
+    },
+  };
+
+  return port;
+}
+
 export function isWebSerialSupported(): boolean {
+  if (getCapacitorUsbSerial()) return true;
   return typeof navigator !== 'undefined' && 'serial' in navigator;
 }
 
 export async function requestUsbSerialPort(): Promise<SerialPortLike> {
+  const capUsb = getCapacitorUsbSerial();
+  if (capUsb) {
+    return createCapacitorSerialPort(capUsb);
+  }
   const nav = navigator as unknown as {
     serial?: { requestPort: () => Promise<SerialPortLike> };
   };
   if (!nav.serial) {
-    throw new Error('Web Serial API tidak disokong pada pelayar ini (gunakan Chrome / Edge USB OTG).');
+    throw new Error('Web Serial API tidak disokong pada pelayar ini (gunakan Chrome / Edge USB OTG atau APK Android).');
   }
   return nav.serial.requestPort();
 }

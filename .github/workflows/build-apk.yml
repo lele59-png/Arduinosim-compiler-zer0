@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK (Kotlin)
 
 on:
   push:
@@ -22,14 +22,14 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build ArduinoSim Droid APK
+    name: Build ArduinoSim Droid APK (Kotlin)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -40,126 +40,75 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Setup Android SDK
+      - name: Setup Android SDK & Build Tools 35
         uses: android-actions/setup-android@v3
 
-      - name: Cache Gradle packages
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('**/gradle-wrapper.properties', '**/build.gradle*', 'package.json') }}
-          restore-keys: |
-            ${{ runner.os }}-gradle-
+      - name: Install Android Platform 35 & Accept Licenses
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Install dependencies
-        run: npm install
+      - name: Setup Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Install Web Dependencies
+        run: npm install --no-audit --no-fund
 
       - name: Typecheck & Build Web App (dist/)
         run: |
           npm run lint
           npm run build
 
-      - name: Setup Capacitor Android & Sync Web Assets
+      - name: Sync Capacitor Assets into Android Kotlin Project
         run: |
           if [ ! -d "node_modules/@capacitor/android" ]; then
-            npm install --no-save @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
+            npm install --no-save --no-audit --no-fund @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
           fi
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
+          mkdir -p android/app/src/main/assets
+          rm -f android/app/src/main/java/com/zer0/arduinosim/MainActivity.java
           npx cap sync android
-
-      - name: Configure AndroidManifest & Edge-to-Edge Display for All Android Devices
-        run: |
-          python3 - <<'PY'
-          import os
-          import xml.etree.ElementTree as ET
-
-          manifest_path = "android/app/src/main/AndroidManifest.xml"
-          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
-          tree = ET.parse(manifest_path)
-          root = tree.getroot()
-          ns = "{http://schemas.android.com/apk/res/android}"
-
-          app = root.find("application")
-          if app is not None:
-              app.set(f"{ns}usesCleartextTraffic", "true")
-              app.set(f"{ns}hardwareAccelerated", "true")
-              app.set(f"{ns}resizeableActivity", "true")
-              for act in app.findall("activity"):
-                  act.set(
-                      f"{ns}configChanges",
-                      "orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode",
-                  )
-                  act.set(f"{ns}screenOrientation", "unspecified")
-
-          existing_features = {
-              el.get(f"{ns}name") for el in root.findall("uses-feature")
-          }
-          if "android.hardware.usb.host" not in existing_features:
-              feat = ET.SubElement(root, "uses-feature")
-              feat.set(f"{ns}name", "android.hardware.usb.host")
-              feat.set(f"{ns}required", "false")
-
-          tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
-
-          styles_path = "android/app/src/main/res/values/styles.xml"
-          if os.path.exists(styles_path):
-              st_tree = ET.parse(styles_path)
-              st_root = st_tree.getroot()
-              for style in st_root.findall("style"):
-                  existing = {item.get("name") for item in style.findall("item")}
-                  if "android:windowLayoutInDisplayCutoutMode" not in existing:
-                      item = ET.SubElement(style, "item")
-                      item.set("name", "android:windowLayoutInDisplayCutoutMode")
-                      item.text = "shortEdges"
-                  if "android:statusBarColor" not in existing:
-                      item = ET.SubElement(style, "item")
-                      item.set("name", "android:statusBarColor")
-                      item.text = "#020617"
-                  if "android:navigationBarColor" not in existing:
-                      item = ET.SubElement(style, "item")
-                      item.set("name", "android:navigationBarColor")
-                      item.text = "#020617"
-              st_tree.write(styles_path, encoding="utf-8", xml_declaration=True)
-          PY
+          if [ ! -f "android/gradlew" ]; then
+            (cd android && gradle wrapper --gradle-version 8.11.1)
+          fi
 
       - name: Build Debug APK
         if: ${{ inputs.build_type == 'debug' || inputs.build_type == 'both' || github.event_name == 'push' }}
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Build Release APK
+      - name: Build & Sign Release APK
         if: ${{ inputs.build_type == 'release' || inputs.build_type == 'both' }}
-        run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
-
-      - name: Sign Release APK (if keystore secrets exist)
-        if: ${{ (inputs.build_type == 'release' || inputs.build_type == 'both') && secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.keystore
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+          cd ..
           UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          SIGNED_APK="android/app/build/outputs/apk/release/app-release-signed.apk"
-          "$APKSIGNER" sign \
-            --ks release.keystore \
-            --ks-pass "pass:$ANDROID_KEYSTORE_PASS" \
-            --ks-key-alias "$ANDROID_KEY_ALIAS" \
-            --key-pass "pass:$ANDROID_KEY_PASS" \
-            --out "$SIGNED_APK" \
-            "$UNSIGNED_APK"
-          rm -f release.keystore
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -f "$UNSIGNED_APK" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > release.keystore
+            ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name "zipalign" | sort -V | tail -n 1)
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+            ALIGNED_APK="android/app/build/outputs/apk/release/app-release-aligned.apk"
+            SIGNED_APK="android/app/build/outputs/apk/release/app-release-signed.apk"
+            "$ZIPALIGN" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+            "$APKSIGNER" sign \
+              --ks release.keystore \
+              --ks-pass "pass:$ANDROID_KEYSTORE_PASS" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass "pass:$ANDROID_KEY_PASS" \
+              --out "$SIGNED_APK" \
+              "$ALIGNED_APK"
+            rm -f release.keystore "$ALIGNED_APK" "$UNSIGNED_APK"
+          fi
 
       - name: Upload Debug APK Artifact
         if: ${{ inputs.build_type == 'debug' || inputs.build_type == 'both' || github.event_name == 'push' }}

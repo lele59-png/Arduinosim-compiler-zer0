@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Official Arduino LLC / Arduino.org -->
+    <usb-device vendor-id="9025" />
+    <usb-device vendor-id="10755" />
+    <!-- WCH CH340 / CH341 / CH9102 -->
+    <usb-device vendor-id="6790" />
+    <!-- Silicon Labs CP210x -->
+    <usb-device vendor-id="4292" />
+    <!-- FTDI FT232R / FT2232 -->
+    <usb-device vendor-id="1027" />
+    <!-- Espressif Native USB (ESP32-S2 / S3 / C3 / C6 / H2) -->
+    <usb-device vendor-id="12346" />
+    <!-- Raspberry Pi Pico (RP2040) -->
+    <usb-device vendor-id="11914" />
+    <!-- STMicroelectronics STM32 -->
+    <usb-device vendor-id="1155" />
+    <!-- PJRC Teensy -->
+    <usb-device vendor-id="5824" />
+</resources>

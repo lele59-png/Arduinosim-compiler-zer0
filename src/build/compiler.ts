@@ -7,12 +7,10 @@ export interface CompileError {
   line: number;
   column: number;
   message: string;
-  severity?: 'error' | 'warning';
 }
 
 export type ASTNode =
-  | { type: 'Program'; body: ASTNode[] }
-  | { type: 'Block'; statements: ASTNode[]; line?: number }
+  | { type: 'Program'; body: ASTNode[]; line?: number }
   | {
       type: 'FuncDecl';
       name: string;
@@ -21,31 +19,25 @@ export type ASTNode =
       body: ASTNode[];
       line?: number;
     }
+  | { type: 'Block'; statements: ASTNode[]; line?: number }
   | {
       type: 'VarDecl';
-      name: string;
       dataType: string;
+      name: string;
       init?: ASTNode;
-      ctorArgs?: ASTNode[];
       isArray?: boolean;
       arrayElements?: ASTNode[];
+      ctorArgs?: ASTNode[];
       line?: number;
     }
   | { type: 'ExprStmt'; expression: ASTNode; line?: number }
   | { type: 'If'; test: ASTNode; consequent: ASTNode; alternate?: ASTNode; line?: number }
-  | {
-      type: 'For';
-      init?: ASTNode;
-      test?: ASTNode;
-      update?: ASTNode;
-      body: ASTNode;
-      line?: number;
-    }
+  | { type: 'For'; init?: ASTNode; test?: ASTNode; update?: ASTNode; body: ASTNode; line?: number }
   | { type: 'While'; test: ASTNode; body: ASTNode; line?: number }
   | { type: 'Break'; line?: number }
   | { type: 'Continue'; line?: number }
   | { type: 'Return'; argument?: ASTNode; line?: number }
-  | { type: 'Literal'; value: string | number | boolean; line?: number }
+  | { type: 'Literal'; value: number | string | boolean; line?: number }
   | { type: 'ArrayLiteral'; elements: ASTNode[]; line?: number }
   | { type: 'Identifier'; name: string; line?: number }
   | { type: 'Index'; object: ASTNode; index: ASTNode; line?: number }
@@ -60,26 +52,36 @@ export interface CompileResult {
   success: boolean;
   errors: CompileError[];
   warnings: CompileError[];
+  missingLibraries: string[];
+  includes: string[];
+  defines: Record<string, string>;
+  ast?: ASTNode;
   flashBytes: number;
   flashMaxBytes: number;
   sramBytes: number;
   sramMaxBytes: number;
-  missingLibraries: string[];
-  defines: Record<string, string>;
-  ast?: ASTNode;
 }
 
-type TokenKind = 'ident' | 'number' | 'string' | 'punct' | 'eof';
+type TokKind = 'id' | 'num' | 'str' | 'punc' | 'eof';
 
 interface Token {
-  kind: TokenKind;
+  kind: TokKind;
   value: string;
   line: number;
-  column: number;
-  file: string;
+  col: number;
 }
 
-const PRIMITIVE_TYPES = new Set([
+const TYPE_QUALIFIERS = new Set([
+  'const',
+  'static',
+  'volatile',
+  'unsigned',
+  'signed',
+  'extern',
+  'inline',
+]);
+
+const BASE_TYPES = new Set([
   'void',
   'int',
   'long',
@@ -90,6 +92,7 @@ const PRIMITIVE_TYPES = new Set([
   'boolean',
   'char',
   'byte',
+  'word',
   'String',
   'size_t',
   'uint8_t',
@@ -98,12 +101,6 @@ const PRIMITIVE_TYPES = new Set([
   'int8_t',
   'int16_t',
   'int32_t',
-  'word',
-]);
-
-const MODIFIERS = new Set(['const', 'static', 'volatile', 'unsigned', 'signed']);
-
-const KNOWN_CLASS_TYPES = new Set([
   'Servo',
   'LiquidCrystal',
   'LiquidCrystal_I2C',
@@ -113,340 +110,285 @@ const KNOWN_CLASS_TYPES = new Set([
   'MFRC522',
   'Keypad',
   'IRrecv',
-  'TwoWire',
-  'SPIClass',
-  'Adafruit_NeoPixel',
-  'Stepper',
+  'decode_results',
 ]);
 
-const CORE_BUILTINS = new Set([
-  'Wire.h',
-  'SPI.h',
-  'EEPROM.h',
-  'Arduino.h',
-  'SoftwareSerial.h',
+const CORE_BUILTIN_HEADERS = new Set([
+  'arduino.h',
+  'stdint.h',
+  'stdbool.h',
+  'stddef.h',
+  'math.h',
+  'string.h',
+  'stdlib.h',
+  'stdio.h',
+  'avr/pgmspace.h',
+  'avr/io.h',
+  'avr/interrupt.h',
+  'esp_wifi.h',
+  'esp_system.h',
 ]);
 
-function preprocessAndTokenize(
-  files: SketchFileTab[],
-  defines: Record<string, string>,
-  includes: string[],
+const MULTI_CHAR_OPS = [
+  '<<=',
+  '>>=',
+  '++',
+  '--',
+  '<=',
+  '>=',
+  '==',
+  '!=',
+  '&&',
+  '||',
+  '<<',
+  '>>',
+  '+=',
+  '-=',
+  '*=',
+  '/=',
+  '%=',
+  '&=',
+  '|=',
+  '^=',
+  '->',
+  '::',
+];
+
+function tokenizeCpp(
+  source: string,
+  fileName: string,
   errors: CompileError[]
-): Token[] {
+): {
+  tokens: Token[];
+  includes: { header: string; line: number }[];
+  defines: Record<string, string>;
+} {
   const tokens: Token[] = [];
+  const includes: { header: string; line: number }[] = [];
+  const defines: Record<string, string> = {};
 
-  for (const file of files) {
-    const src = file.content || '';
+  const lines = source.split(/\r?\n/);
+  const cleanedLines: string[] = [];
+  let inBlockComment = false;
+
+  for (let li = 0; li < lines.length; li++) {
+    const lineNum = li + 1;
+    let raw = lines[li];
+    let out = '';
     let i = 0;
-    let line = 1;
-    let col = 1;
-
-    const advance = (count = 1) => {
-      for (let k = 0; k < count; k++) {
-        if (src[i] === '\n') {
-          line++;
-          col = 1;
+    while (i < raw.length) {
+      if (inBlockComment) {
+        if (raw[i] === '*' && raw[i + 1] === '/') {
+          inBlockComment = false;
+          out += '  ';
+          i += 2;
         } else {
-          col++;
-        }
-        i++;
-      }
-    };
-
-    while (i < src.length) {
-      const ch = src[i];
-
-      // Whitespace
-      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
-        advance();
-        continue;
-      }
-
-      // Single-line comment
-      if (ch === '/' && src[i + 1] === '/') {
-        while (i < src.length && src[i] !== '\n') advance();
-        continue;
-      }
-
-      // Multi-line comment
-      if (ch === '/' && src[i + 1] === '*') {
-        advance(2);
-        while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
-          advance();
-        }
-        if (i < src.length) advance(2);
-        else {
-          errors.push({
-            file: file.name,
-            line,
-            column: col,
-            message: 'Komen blok /* ... */ tidak ditutup.',
-          });
+          out += ' ';
+          i++;
         }
         continue;
       }
-
-      // Preprocessor directive (#include, #define, etc.)
-      if (ch === '#') {
-        const startLine = line;
-        let directiveText = '';
-        while (i < src.length && src[i] !== '\n') {
-          if (src[i] === '/' && src[i + 1] === '/') {
-            while (i < src.length && src[i] !== '\n') advance();
-            break;
+      if (raw[i] === '/' && raw[i + 1] === '*') {
+        inBlockComment = true;
+        out += '  ';
+        i += 2;
+        continue;
+      }
+      if (raw[i] === '/' && raw[i + 1] === '/') {
+        break;
+      }
+      if (raw[i] === '"' || raw[i] === "'") {
+        const q = raw[i];
+        out += raw[i++];
+        while (i < raw.length && raw[i] !== q) {
+          if (raw[i] === '\\' && i + 1 < raw.length) {
+            out += raw[i++];
           }
-          directiveText += src[i];
-          advance();
+          out += raw[i++];
         }
-        const trimmed = directiveText.trim();
-        const incMatch = /^#include\s*[<"]([^>"]+)[>"]/.exec(trimmed);
-        if (incMatch) {
-          includes.push(incMatch[1].trim());
-          continue;
-        }
-        const defMatch = /^#define\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(.*))?$/.exec(trimmed);
+        if (i < raw.length) out += raw[i++];
+        continue;
+      }
+      out += raw[i++];
+    }
+
+    const trimmed = out.trim();
+    if (trimmed.startsWith('#')) {
+      const incMatch = trimmed.match(/^#\s*include\s*[<"]([^>"]+)[>"]/);
+      if (incMatch) {
+        includes.push({ header: incMatch[1].trim(), line: lineNum });
+      } else {
+        const defMatch = trimmed.match(/^#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s*(.*)$/);
         if (defMatch) {
-          const key = defMatch[1];
-          const val = (defMatch[2] || '1').trim();
-          defines[key] = val;
-          continue;
+          defines[defMatch[1]] = defMatch[2].trim() || '1';
         }
-        // Ignore #ifdef / #endif / #pragma gracefully
-        if (!/^#(ifdef|ifndef|if|else|elif|endif|pragma|undef)\b/.test(trimmed)) {
-          errors.push({
-            file: file.name,
-            line: startLine,
-            column: 1,
-            message: `Arahan prapemproses tidak dikenali: ${trimmed.slice(0, 32)}`,
-          });
-        }
+      }
+      cleanedLines.push('');
+    } else {
+      cleanedLines.push(out);
+    }
+  }
+
+  for (let li = 0; li < cleanedLines.length; li++) {
+    const lineNum = li + 1;
+    const text = cleanedLines[li];
+    let i = 0;
+    while (i < text.length) {
+      const ch = text[i];
+      if (/\s/.test(ch)) {
+        i++;
         continue;
       }
 
-      // String literal
-      if (ch === '"') {
-        const startLine = line;
-        const startCol = col;
-        advance();
+      const col = i + 1;
+
+      if (ch === '"' || ch === "'") {
+        const q = ch;
+        i++;
         let strVal = '';
         let closed = false;
-        while (i < src.length) {
-          if (src[i] === '\\' && i + 1 < src.length) {
-            const esc = src[i + 1];
+        while (i < text.length) {
+          if (text[i] === '\\' && i + 1 < text.length) {
+            const esc = text[i + 1];
             if (esc === 'n') strVal += '\n';
-            else if (esc === 't') strVal += '\t';
             else if (esc === 'r') strVal += '\r';
+            else if (esc === 't') strVal += '\t';
             else strVal += esc;
-            advance(2);
+            i += 2;
             continue;
           }
-          if (src[i] === '"') {
-            advance();
+          if (text[i] === q) {
             closed = true;
+            i++;
             break;
           }
-          if (src[i] === '\n') break;
-          strVal += src[i];
-          advance();
+          strVal += text[i++];
         }
         if (!closed) {
           errors.push({
-            file: file.name,
-            line: startLine,
-            column: startCol,
-            message: 'Rentetan string tidak ditutup dengan tanda ".',
+            file: fileName,
+            line: lineNum,
+            column: col,
+            message: `Literal string/aksara tidak ditutup.`,
           });
         }
-        tokens.push({ kind: 'string', value: strVal, line: startLine, column: startCol, file: file.name });
-        continue;
-      }
-
-      // Char literal
-      if (ch === "'") {
-        const startLine = line;
-        const startCol = col;
-        advance();
-        let charVal = '';
-        if (src[i] === '\\' && i + 1 < src.length) {
-          const esc = src[i + 1];
-          charVal = esc === 'n' ? '\n' : esc === 't' ? '\t' : esc;
-          advance(2);
-        } else if (i < src.length && src[i] !== "'") {
-          charVal = src[i];
-          advance();
-        }
-        if (src[i] === "'") advance();
         tokens.push({
-          kind: 'number',
-          value: String(charVal.length > 0 ? charVal.charCodeAt(0) : 0),
-          line: startLine,
-          column: startCol,
-          file: file.name,
+          kind: 'str',
+          value: q === "'" ? String(strVal.charCodeAt(0) || 0) : strVal,
+          line: lineNum,
+          col,
         });
         continue;
       }
 
-      // Number literal (decimal, float, hex, binary)
-      if (/[0-9]/.test(ch)) {
-        const startLine = line;
-        const startCol = col;
-        let numStr = '';
-        if (ch === '0' && (src[i + 1] === 'x' || src[i + 1] === 'X')) {
-          numStr += '0x';
-          advance(2);
-          while (i < src.length && /[0-9a-fA-F]/.test(src[i])) {
-            numStr += src[i];
-            advance();
-          }
-        } else if (ch === '0' && (src[i + 1] === 'b' || src[i + 1] === 'B')) {
-          advance(2);
-          let binStr = '';
-          while (i < src.length && (src[i] === '0' || src[i] === '1')) {
-            binStr += src[i];
-            advance();
-          }
-          numStr = String(parseInt(binStr || '0', 2));
+      if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(text[i + 1] || ''))) {
+        let j = i;
+        if (text[j] === '0' && (text[j + 1] === 'x' || text[j + 1] === 'X')) {
+          j += 2;
+          while (j < text.length && /[0-9a-fA-F]/.test(text[j])) j++;
+        } else if (text[j] === '0' && (text[j + 1] === 'b' || text[j + 1] === 'B')) {
+          j += 2;
+          while (j < text.length && /[01]/.test(text[j])) j++;
         } else {
-          while (i < src.length && /[0-9.]/.test(src[i])) {
-            if (src[i] === '.' && src[i + 1] === '.') break;
-            numStr += src[i];
-            advance();
-          }
-          // Skip integer suffixes like L, UL, U, f
-          while (i < src.length && /[uUlLfF]/.test(src[i])) {
-            advance();
+          while (j < text.length && /[0-9.]/.test(text[j])) j++;
+          if (j < text.length && (text[j] === 'e' || text[j] === 'E')) {
+            j++;
+            if (text[j] === '+' || text[j] === '-') j++;
+            while (j < text.length && /[0-9]/.test(text[j])) j++;
           }
         }
-        tokens.push({ kind: 'number', value: numStr, line: startLine, column: startCol, file: file.name });
+        while (j < text.length && /[uUlLfF]/.test(text[j])) j++;
+        tokens.push({ kind: 'num', value: text.slice(i, j), line: lineNum, col });
+        i = j;
         continue;
       }
 
-      // Identifier or keyword
       if (/[A-Za-z_]/.test(ch)) {
-        const startLine = line;
-        const startCol = col;
-        let ident = '';
-        while (i < src.length && /[A-Za-z0-9_]/.test(src[i])) {
-          ident += src[i];
-          advance();
+        let j = i;
+        while (j < text.length && /[A-Za-z0-9_]/.test(text[j])) j++;
+        tokens.push({ kind: 'id', value: text.slice(i, j), line: lineNum, col });
+        i = j;
+        continue;
+      }
+
+      let matchedOp = '';
+      for (const op of MULTI_CHAR_OPS) {
+        if (text.startsWith(op, i)) {
+          matchedOp = op;
+          break;
         }
-        tokens.push({ kind: 'ident', value: ident, line: startLine, column: startCol, file: file.name });
+      }
+      if (matchedOp) {
+        tokens.push({ kind: 'punc', value: matchedOp, line: lineNum, col });
+        i += matchedOp.length;
         continue;
       }
 
-      // Multi-char operators
-      const startLine = line;
-      const startCol = col;
-      const two = src.slice(i, i + 2);
-      if (
-        two === '==' ||
-        two === '!=' ||
-        two === '<=' ||
-        two === '>=' ||
-        two === '&&' ||
-        two === '||' ||
-        two === '++' ||
-        two === '--' ||
-        two === '+=' ||
-        two === '-=' ||
-        two === '*=' ||
-        two === '/=' ||
-        two === '<<' ||
-        two === '>>'
-      ) {
-        tokens.push({ kind: 'punct', value: two, line: startLine, column: startCol, file: file.name });
-        advance(2);
-        continue;
-      }
-
-      // Single-char punctuation
-      if ('{}()[];,.:?+-*/%<>=!&|~^'.includes(ch)) {
-        tokens.push({ kind: 'punct', value: ch, line: startLine, column: startCol, file: file.name });
-        advance();
-        continue;
-      }
-
-      errors.push({
-        file: file.name,
-        line: startLine,
-        column: startCol,
-        message: `Aksara tidak sah '${ch}'.`,
-      });
-      advance();
+      tokens.push({ kind: 'punc', value: ch, line: lineNum, col });
+      i++;
     }
   }
 
-  const lastFile = files[files.length - 1]?.name || 'Sketch.ino';
-  const lastToken = tokens[tokens.length - 1];
-  tokens.push({
-    kind: 'eof',
-    value: '',
-    line: lastToken?.line || 1,
-    column: lastToken?.column || 1,
-    file: lastFile,
-  });
-
-  return tokens;
+  tokens.push({ kind: 'eof', value: '', line: Math.max(1, lines.length), col: 1 });
+  return { tokens, includes, defines };
 }
 
-class ArduinoParser {
+class Parser {
   private pos = 0;
 
   constructor(
     private tokens: Token[],
-    private errors: CompileError[]
+    private fileName: string,
+    private errors: CompileError[],
+    private extraTypes: Set<string>
   ) {}
 
-  private peek(offset = 0): Token {
-    const idx = Math.min(this.pos + offset, this.tokens.length - 1);
-    return this.tokens[idx];
+  private cur(): Token {
+    return this.tokens[this.pos] || this.tokens[this.tokens.length - 1];
   }
 
-  private consume(): Token {
-    const tok = this.peek();
-    if (this.pos < this.tokens.length - 1) this.pos++;
-    return tok;
+  private peek(offset = 1): Token {
+    return this.tokens[this.pos + offset] || this.tokens[this.tokens.length - 1];
   }
 
-  private match(value: string): boolean {
-    if (this.peek().value === value && this.peek().kind !== 'eof') {
-      this.consume();
+  private next(): Token {
+    const t = this.cur();
+    if (t.kind !== 'eof') this.pos++;
+    return t;
+  }
+
+  private matchPunc(val: string): boolean {
+    if (this.cur().kind === 'punc' && this.cur().value === val) {
+      this.next();
       return true;
     }
     return false;
   }
 
-  private expect(value: string, errMsg?: string): Token {
-    const tok = this.peek();
-    if (tok.value === value) {
-      return this.consume();
+  private matchId(val: string): boolean {
+    if (this.cur().kind === 'id' && this.cur().value === val) {
+      this.next();
+      return true;
     }
-    this.errors.push({
-      file: tok.file,
-      line: tok.line,
-      column: tok.column,
-      message: errMsg || `Dijangka '${value}', tetapi terjumpa '${tok.value || 'EOF'}'.`,
-    });
-    return tok;
+    return false;
   }
 
-  private isTypeStart(offset = 0): boolean {
-    let idx = offset;
-    while (this.peek(idx).kind === 'ident' && MODIFIERS.has(this.peek(idx).value)) {
-      idx++;
-    }
-    const t = this.peek(idx);
-    if (t.kind !== 'ident') return false;
-    if (PRIMITIVE_TYPES.has(t.value) || KNOWN_CLASS_TYPES.has(t.value)) return true;
+  private expectPunc(val: string, msg?: string): boolean {
+    if (this.matchPunc(val)) return true;
+    const t = this.cur();
+    this.errors.push({
+      file: this.fileName,
+      line: t.line,
+      column: t.col,
+      message: msg || `Dijangka '${val}' sebelum '${t.value || 'EOF'}'.`,
+    });
+    return false;
+  }
 
-    // Heuristic for unknown library class instantiation/decl at statement level:
-    // e.g., CustomSensor mySensor(2, 3);
-    const next = this.peek(idx + 1);
-    if (
-      /^[A-Z][A-Za-z0-9_]*$/.test(t.value) &&
-      next.kind === 'ident' &&
-      !['HIGH', 'LOW', 'INPUT', 'OUTPUT', 'INPUT_PULLUP', 'LED_BUILTIN'].includes(t.value)
-    ) {
+  private isTypeStart(idx = this.pos): boolean {
+    const t = this.tokens[idx];
+    if (!t || t.kind !== 'id') return false;
+    if (TYPE_QUALIFIERS.has(t.value) || BASE_TYPES.has(t.value) || this.extraTypes.has(t.value)) {
       return true;
     }
     return false;
@@ -454,446 +396,453 @@ class ArduinoParser {
 
   private parseTypeName(): string {
     const parts: string[] = [];
-    while (this.peek().kind === 'ident' && MODIFIERS.has(this.peek().value)) {
-      parts.push(this.consume().value);
+    while (this.cur().kind === 'id' && TYPE_QUALIFIERS.has(this.cur().value)) {
+      parts.push(this.next().value);
     }
-    if (this.peek().kind === 'ident') {
-      parts.push(this.consume().value);
+    if (this.cur().kind === 'id') {
+      const base = this.next().value;
+      parts.push(base);
+      if ((base === 'unsigned' || base === 'long' || base === 'short') && this.cur().kind === 'id') {
+        if (BASE_TYPES.has(this.cur().value)) {
+          parts.push(this.next().value);
+        }
+      }
     }
-    // Handle `unsigned long`, `unsigned int`
-    if (parts[parts.length - 1] === 'unsigned' && this.peek().kind === 'ident') {
-      parts.push(this.consume().value);
+    while (this.matchPunc('*') || this.matchPunc('&')) {
+      // pointer/ref suffix
     }
-    // Optional pointer/reference symbols
-    while (this.peek().value === '*' || this.peek().value === '&') {
-      this.consume();
-    }
-    return parts.filter((p) => !MODIFIERS.has(p)).join(' ') || 'int';
+    return parts.join(' ') || 'int';
   }
 
   public parseProgram(): ASTNode {
     const body: ASTNode[] = [];
-    let guard = 0;
-
-    while (this.peek().kind !== 'eof' && guard++ < 10000) {
-      const before = this.pos;
+    while (this.cur().kind !== 'eof') {
       try {
-        if (this.isTypeStart()) {
-          const decls = this.parseDeclarationOrFunction(true);
-          body.push(...decls);
-        } else {
-          const stmt = this.parseStatement();
-          if (stmt) body.push(stmt);
+        if (this.matchPunc(';')) continue;
+        if (this.matchId('struct') || this.matchId('class') || this.matchId('enum')) {
+          this.skipBraceOrSemi();
+          continue;
         }
+        if (this.matchId('typedef') || this.matchId('using')) {
+          this.skipToSemi();
+          continue;
+        }
+
+        if (this.isTypeStart()) {
+          const savedPos = this.pos;
+          const line = this.cur().line;
+          const typeName = this.parseTypeName();
+          if (this.cur().kind !== 'id') {
+            this.pos = savedPos;
+            const t = this.next();
+            this.errors.push({
+              file: this.fileName,
+              line: t.line,
+              column: t.col,
+              message: `Pengisytiharan tidak sah berhampiran '${t.value}'.`,
+            });
+            continue;
+          }
+          const nameTok = this.next();
+
+          // Function declaration vs constructor vs variable
+          if (this.cur().kind === 'punc' && this.cur().value === '(') {
+            if (this.looksLikeFuncDecl()) {
+              body.push(this.parseFuncDecl(typeName, nameTok.value, line));
+              continue;
+            }
+          }
+
+          const decls = this.parseVarDeclRest(typeName, nameTok.value, line, true);
+          for (const d of decls) body.push(d);
+          continue;
+        }
+
+        const stmt = this.parseStatement();
+        if (stmt) body.push(stmt);
       } catch {
         this.synchronize();
       }
-      if (this.pos === before && this.peek().kind !== 'eof') {
-        const unexpected = this.consume();
-        this.errors.push({
-          file: unexpected.file,
-          line: unexpected.line,
-          column: unexpected.column,
-          message: `Token tidak dijangka '${unexpected.value}'.`,
-        });
-      }
     }
-
     return { type: 'Program', body };
   }
 
-  private synchronize() {
-    while (this.peek().kind !== 'eof') {
-      const val = this.consume().value;
-      if (val === ';' || val === '}') return;
-    }
-  }
-
-  private parseDeclarationOrFunction(allowFunction: boolean): ASTNode[] {
-    const startTok = this.peek();
-    const dataType = this.parseTypeName();
-    const nameTok = this.peek();
-    if (nameTok.kind !== 'ident') {
-      this.errors.push({
-        file: nameTok.file,
-        line: nameTok.line,
-        column: nameTok.column,
-        message: `Dijangka nama pembolehubah atau fungsi selepas jenis '${dataType}'.`,
-      });
-      this.synchronize();
-      return [];
-    }
-    const name = this.consume().value;
-
-    // Function declaration or library object constructor: Type name(...)
-    if (this.peek().value === '(') {
-      // Distinguish function decl (`void foo(...) { ... }` or `int add(int a, int b);`)
-      // from constructor call (`Servo s;`, `DHT dht(pin, type);`, `LiquidCrystal_I2C lcd(0x27, 16, 2);`).
-      const lookaheadIsFuncDecl =
-        allowFunction && (this.looksLikeFunctionSignature());
-
-      if (lookaheadIsFuncDecl) {
-        this.consume(); // '('
-        const params: { name: string; dataType: string }[] = [];
-        if (this.peek().value !== ')') {
-          while (this.peek().kind !== 'eof') {
-            if (this.peek().value === 'void' && this.peek(1).value === ')') {
-              this.consume();
-              break;
-            }
-            const pType = this.parseTypeName();
-            let pName = `arg${params.length}`;
-            if (this.peek().kind === 'ident') {
-              pName = this.consume().value;
-            }
-            if (this.peek().value === '[') {
-              this.consume();
-              if (this.peek().value !== ']') this.parseExpression();
-              this.expect(']');
-            }
-            params.push({ name: pName, dataType: pType });
-            if (!this.match(',')) break;
-          }
-        }
-        this.expect(')');
-
-        // Forward prototype declaration e.g. `void blinkLed();`
-        if (this.match(';')) {
-          return [];
-        }
-
-        const block = this.parseBlock();
-        return [
-          {
-            type: 'FuncDecl',
-            name,
-            returnType: dataType,
-            params,
-            body: block.type === 'Block' ? block.statements : [],
-            line: startTok.line,
-          },
-        ];
-      }
-
-      // C++ Object Constructor e.g. LiquidCrystal_I2C lcd(0x27, 16, 2);
-      this.consume(); // '('
-      const ctorArgs: ASTNode[] = [];
-      if (this.peek().value !== ')') {
-        while (this.peek().kind !== 'eof') {
-          ctorArgs.push(this.parseExpression());
-          if (!this.match(',')) break;
-        }
-      }
-      this.expect(')');
-      this.expect(';', `Tertinggal ';' selepas pengisytiharan objek '${name}'.`);
-      return [
-        {
-          type: 'VarDecl',
-          name,
-          dataType,
-          ctorArgs,
-          line: startTok.line,
-        },
-      ];
-    }
-
-    // Variable / Array declarations (possibly comma-separated: int a = 1, b = 2;)
-    const decls: ASTNode[] = [];
-    let currentName = name;
-    let first = true;
-
-    while (true) {
-      if (!first) {
-        if (this.peek().kind !== 'ident') break;
-        currentName = this.consume().value;
-      }
-      first = false;
-
-      if (this.match('[')) {
-        // Array declaration
-        if (this.peek().value !== ']') {
-          this.parseExpression(); // array size
-        }
-        this.expect(']');
-        let arrayElements: ASTNode[] | undefined;
-        if (this.match('=')) {
-          if (this.match('{')) {
-            arrayElements = [];
-            if (this.peek().value !== '}') {
-              while (this.peek().kind !== 'eof') {
-                arrayElements.push(this.parseExpression());
-                if (!this.match(',')) break;
-              }
-            }
-            this.expect('}');
-          } else {
-            const initExpr = this.parseExpression();
-            arrayElements = [initExpr];
-          }
-        }
-        decls.push({
-          type: 'VarDecl',
-          name: currentName,
-          dataType,
-          isArray: true,
-          arrayElements,
-          line: startTok.line,
-        });
-      } else {
-        let init: ASTNode | undefined;
-        if (this.match('=')) {
-          init = this.parseExpression();
-        }
-        const isKnownObject = KNOWN_CLASS_TYPES.has(dataType) || /^[A-Z]/.test(dataType) && dataType !== 'String';
-        decls.push({
-          type: 'VarDecl',
-          name: currentName,
-          dataType,
-          init,
-          ctorArgs: isKnownObject && !init ? [] : undefined,
-          line: startTok.line,
-        });
-      }
-
-      if (!this.match(',')) break;
-    }
-
-    this.expect(';', `Tertinggal ';' selepas pengisytiharan '${currentName}'.`);
-    return decls;
-  }
-
-  private looksLikeFunctionSignature(): boolean {
-    // Scan matching parentheses starting at current '(' token
+  private looksLikeFuncDecl(): boolean {
+    if (this.cur().value !== '(') return false;
     let depth = 0;
-    let offset = 0;
-    while (offset < 200) {
-      const t = this.peek(offset);
-      if (t.kind === 'eof') return false;
-      if (t.value === '(') depth++;
-      else if (t.value === ')') {
-        depth--;
-        if (depth === 0) {
-          const afterParen = this.peek(offset + 1);
-          // `void setup() {` or forward prototype `int calc(int x);` where params started with a type or void
-          if (afterParen.value === '{') return true;
-          if (afterParen.value === ';') {
-            const insideFirst = this.peek(1);
-            return insideFirst.value === ')' || PRIMITIVE_TYPES.has(insideFirst.value) || MODIFIERS.has(insideFirst.value);
+    let j = this.pos;
+    while (j < this.tokens.length && this.tokens[j].kind !== 'eof') {
+      const v = this.tokens[j].value;
+      if (this.tokens[j].kind === 'punc') {
+        if (v === '(') depth++;
+        else if (v === ')') {
+          depth--;
+          if (depth === 0) {
+            const after = this.tokens[j + 1];
+            return Boolean(after && after.kind === 'punc' && after.value === '{');
           }
-          return false;
         }
       }
-      offset++;
+      j++;
     }
     return false;
   }
 
-  private parseBlock(): ASTNode {
-    const startTok = this.expect('{', "Dijangka '{' untuk blok kod.");
-    const statements: ASTNode[] = [];
-    let guard = 0;
-    while (this.peek().value !== '}' && this.peek().kind !== 'eof' && guard++ < 5000) {
-      const before = this.pos;
-      const stmt = this.parseStatement();
-      if (stmt) statements.push(stmt);
-      if (this.pos === before && this.peek().kind !== 'eof') {
-        this.consume();
+  private parseFuncDecl(returnType: string, name: string, line: number): ASTNode {
+    this.expectPunc('(');
+    const params: { name: string; dataType: string }[] = [];
+    while (this.cur().kind !== 'eof' && !(this.cur().kind === 'punc' && this.cur().value === ')')) {
+      const pType = this.parseTypeName();
+      let pName = `arg${params.length}`;
+      if (this.cur().kind === 'id') {
+        pName = this.next().value;
       }
+      if (this.matchPunc('[')) {
+        while (this.cur().kind !== 'eof' && !this.matchPunc(']')) this.next();
+      }
+      params.push({ name: pName, dataType: pType });
+      if (!this.matchPunc(',')) break;
     }
-    this.expect('}', "Tertinggal '}' penutup blok kod.");
-    return { type: 'Block', statements, line: startTok.line };
+    this.expectPunc(')');
+    const block = this.parseBlock();
+    return {
+      type: 'FuncDecl',
+      name,
+      returnType,
+      params,
+      body: block.type === 'Block' ? block.statements : [block],
+      line,
+    };
+  }
+
+  private parseVarDeclRest(
+    dataType: string,
+    firstName: string,
+    line: number,
+    expectSemi: boolean
+  ): ASTNode[] {
+    const out: ASTNode[] = [];
+    let curName = firstName;
+
+    while (true) {
+      let isArray = false;
+      let arrayElements: ASTNode[] | undefined;
+      let ctorArgs: ASTNode[] | undefined;
+      let init: ASTNode | undefined;
+
+      if (this.matchPunc('(')) {
+        // Object constructor like LiquidCrystal_I2C lcd(0x27, 16, 2);
+        ctorArgs = [];
+        while (
+          this.cur().kind !== 'eof' &&
+          !(this.cur().kind === 'punc' && this.cur().value === ')')
+        ) {
+          ctorArgs.push(this.parseExpr());
+          if (!this.matchPunc(',')) break;
+        }
+        this.expectPunc(')');
+      } else {
+        while (this.matchPunc('[')) {
+          isArray = true;
+          if (!(this.cur().kind === 'punc' && this.cur().value === ']')) {
+            this.parseExpr();
+          }
+          this.expectPunc(']');
+        }
+
+        if (this.matchPunc('=')) {
+          if (this.matchPunc('{')) {
+            isArray = true;
+            arrayElements = [];
+            while (
+              this.cur().kind !== 'eof' &&
+              !(this.cur().kind === 'punc' && this.cur().value === '}')
+            ) {
+              arrayElements.push(this.parseExpr());
+              if (!this.matchPunc(',')) break;
+            }
+            this.expectPunc('}');
+          } else {
+            init = this.parseExpr();
+          }
+        }
+      }
+
+      out.push({
+        type: 'VarDecl',
+        dataType,
+        name: curName,
+        init,
+        isArray,
+        arrayElements,
+        ctorArgs,
+        line,
+      });
+
+      if (this.matchPunc(',') && this.cur().kind === 'id') {
+        curName = this.next().value;
+        continue;
+      }
+      break;
+    }
+
+    if (expectSemi) {
+      this.expectPunc(';', `Dijangka ';' selepas pengisytiharan '${firstName}'.`);
+    }
+    return out;
+  }
+
+  private parseBlock(): ASTNode {
+    const line = this.cur().line;
+    this.expectPunc('{');
+    const statements: ASTNode[] = [];
+    while (this.cur().kind !== 'eof' && !(this.cur().kind === 'punc' && this.cur().value === '}')) {
+      const beforePos = this.pos;
+      const st = this.parseStatement();
+      if (st) statements.push(st);
+      if (this.pos === beforePos) this.next();
+    }
+    this.expectPunc('}', "Dijangka '}' untuk menutup blok kod.");
+    return { type: 'Block', statements, line };
   }
 
   private parseStatement(): ASTNode | null {
-    const tok = this.peek();
+    if (this.cur().kind === 'eof') return null;
+    if (this.matchPunc(';')) return null;
 
-    if (tok.value === ';') {
-      this.consume();
-      return null;
-    }
+    const line = this.cur().line;
 
-    if (tok.value === '{') {
+    if (this.cur().kind === 'punc' && this.cur().value === '{') {
       return this.parseBlock();
     }
 
-    if (tok.kind === 'ident') {
-      if (tok.value === 'if') {
-        this.consume();
-        this.expect('(');
-        const test = this.parseExpression();
-        this.expect(')');
-        const consequent = this.parseStatement() || { type: 'Block', statements: [], line: tok.line };
-        let alternate: ASTNode | undefined;
-        if (this.peek().kind === 'ident' && this.peek().value === 'else') {
-          this.consume();
-          alternate = this.parseStatement() || { type: 'Block', statements: [], line: this.peek().line };
-        }
-        return { type: 'If', test, consequent, alternate, line: tok.line };
+    if (this.matchId('if')) {
+      this.expectPunc('(');
+      const test = this.parseExpr();
+      this.expectPunc(')');
+      const consequent = this.parseStatement() || { type: 'Block', statements: [], line };
+      let alternate: ASTNode | undefined;
+      if (this.matchId('else')) {
+        alternate = this.parseStatement() || { type: 'Block', statements: [], line };
       }
+      return { type: 'If', test, consequent, alternate, line };
+    }
 
-      if (tok.value === 'for') {
-        this.consume();
-        this.expect('(');
-        let init: ASTNode | undefined;
-        if (this.peek().value !== ';') {
-          if (this.isTypeStart()) {
-            const decls = this.parseDeclarationOrFunction(false);
-            init = decls[0];
-          } else {
-            init = this.parseExpression();
-            this.expect(';');
-          }
+    if (this.matchId('for')) {
+      this.expectPunc('(');
+      let init: ASTNode | undefined;
+      if (!this.matchPunc(';')) {
+        if (this.isTypeStart()) {
+          const dt = this.parseTypeName();
+          const nm = this.cur().kind === 'id' ? this.next().value : 'i';
+          const decls = this.parseVarDeclRest(dt, nm, line, false);
+          init = decls[0];
         } else {
-          this.consume();
+          init = this.parseExpr();
         }
-
-        let test: ASTNode | undefined;
-        if (this.peek().value !== ';') {
-          test = this.parseExpression();
-        }
-        this.expect(';');
-
-        let update: ASTNode | undefined;
-        if (this.peek().value !== ')') {
-          update = this.parseExpression();
-        }
-        this.expect(')');
-
-        const body = this.parseStatement() || { type: 'Block', statements: [], line: tok.line };
-        return { type: 'For', init, test, update, body, line: tok.line };
+        this.expectPunc(';');
       }
-
-      if (tok.value === 'while') {
-        this.consume();
-        this.expect('(');
-        const test = this.parseExpression();
-        this.expect(')');
-        const body = this.parseStatement() || { type: 'Block', statements: [], line: tok.line };
-        return { type: 'While', test, body, line: tok.line };
+      let test: ASTNode | undefined;
+      if (!this.matchPunc(';')) {
+        test = this.parseExpr();
+        this.expectPunc(';');
       }
-
-      if (tok.value === 'do') {
-        this.consume();
-        const body = this.parseStatement() || { type: 'Block', statements: [], line: tok.line };
-        if (this.peek().value === 'while') this.consume();
-        this.expect('(');
-        const test = this.parseExpression();
-        this.expect(')');
-        this.expect(';');
-        return {
-          type: 'Block',
-          statements: [body, { type: 'While', test, body, line: tok.line }],
-          line: tok.line,
-        };
+      let update: ASTNode | undefined;
+      if (!(this.cur().kind === 'punc' && this.cur().value === ')')) {
+        update = this.parseExpr();
       }
+      this.expectPunc(')');
+      const body = this.parseStatement() || { type: 'Block', statements: [], line };
+      return { type: 'For', init, test, update, body, line };
+    }
 
-      if (tok.value === 'break') {
-        this.consume();
-        this.expect(';');
-        return { type: 'Break', line: tok.line };
+    if (this.matchId('while')) {
+      this.expectPunc('(');
+      const test = this.parseExpr();
+      this.expectPunc(')');
+      const body = this.parseStatement() || { type: 'Block', statements: [], line };
+      return { type: 'While', test, body, line };
+    }
+
+    if (this.matchId('do')) {
+      const body = this.parseStatement() || { type: 'Block', statements: [], line };
+      this.matchId('while');
+      this.expectPunc('(');
+      const test = this.parseExpr();
+      this.expectPunc(')');
+      this.expectPunc(';');
+      return { type: 'While', test, body, line };
+    }
+
+    if (this.matchId('switch')) {
+      return this.parseSwitchAsIf(line);
+    }
+
+    if (this.matchId('break')) {
+      this.expectPunc(';');
+      return { type: 'Break', line };
+    }
+
+    if (this.matchId('continue')) {
+      this.expectPunc(';');
+      return { type: 'Continue', line };
+    }
+
+    if (this.matchId('return')) {
+      let argument: ASTNode | undefined;
+      if (!(this.cur().kind === 'punc' && this.cur().value === ';')) {
+        argument = this.parseExpr();
       }
+      this.expectPunc(';');
+      return { type: 'Return', argument, line };
+    }
 
-      if (tok.value === 'continue') {
-        this.consume();
-        this.expect(';');
-        return { type: 'Continue', line: tok.line };
-      }
-
-      if (tok.value === 'return') {
-        this.consume();
-        let argument: ASTNode | undefined;
-        if (this.peek().value !== ';') {
-          argument = this.parseExpression();
-        }
-        this.expect(';');
-        return { type: 'Return', argument, line: tok.line };
-      }
-
-      if (this.isTypeStart()) {
-        const decls = this.parseDeclarationOrFunction(false);
+    if (this.isTypeStart()) {
+      const dt = this.parseTypeName();
+      if (this.cur().kind === 'id') {
+        const nm = this.next().value;
+        const decls = this.parseVarDeclRest(dt, nm, line, true);
         if (decls.length === 1) return decls[0];
-        return { type: 'Block', statements: decls, line: tok.line };
+        return { type: 'Block', statements: decls, line };
       }
     }
 
-    const expr = this.parseExpression();
-    this.expect(';', `Tertinggal ';' pada baris ${tok.line}.`);
-    return { type: 'ExprStmt', expression: expr, line: tok.line };
+    const expression = this.parseExpr();
+    this.expectPunc(';', `Dijangka ';' pada akhir penyataan.`);
+    return { type: 'ExprStmt', expression, line };
   }
 
-  private parseExpression(): ASTNode {
+  private parseSwitchAsIf(line: number): ASTNode {
+    this.expectPunc('(');
+    const disc = this.parseExpr();
+    this.expectPunc(')');
+    this.expectPunc('{');
+    const branches: { test: ASTNode | null; stmts: ASTNode[] }[] = [];
+    let current: { test: ASTNode | null; stmts: ASTNode[] } | null = null;
+    while (this.cur().kind !== 'eof' && !(this.cur().kind === 'punc' && this.cur().value === '}')) {
+      if (this.matchId('case')) {
+        const val = this.parseExpr();
+        this.expectPunc(':');
+        current = {
+          test: { type: 'Binary', operator: '==', left: disc, right: val, line },
+          stmts: [],
+        };
+        branches.push(current);
+      } else if (this.matchId('default')) {
+        this.expectPunc(':');
+        current = { test: null, stmts: [] };
+        branches.push(current);
+      } else {
+        const st = this.parseStatement();
+        if (st && current && st.type !== 'Break') {
+          current.stmts.push(st);
+        }
+      }
+    }
+    this.expectPunc('}');
+
+    let chain: ASTNode = { type: 'Block', statements: [], line };
+    for (let i = branches.length - 1; i >= 0; i--) {
+      const b = branches[i];
+      const block: ASTNode = { type: 'Block', statements: b.stmts, line };
+      if (!b.test) {
+        chain = block;
+      } else {
+        chain = { type: 'If', test: b.test, consequent: block, alternate: chain, line };
+      }
+    }
+    return chain;
+  }
+
+  private parseExpr(): ASTNode {
     return this.parseAssign();
   }
 
   private parseAssign(): ASTNode {
     const left = this.parseTernary();
-    const op = this.peek().value;
-    if (op === '=' || op === '+=' || op === '-=' || op === '*=' || op === '/=') {
-      const opTok = this.consume();
+    const cur = this.cur();
+    if (
+      cur.kind === 'punc' &&
+      ['=', '+=', '-=', '*=', '/=', '%='].includes(cur.value)
+    ) {
+      const op = this.next().value;
       const right = this.parseAssign();
-      return { type: 'Assign', operator: op, left, right, line: opTok.line };
+      return { type: 'Assign', operator: op, left, right, line: cur.line };
     }
     return left;
   }
 
   private parseTernary(): ASTNode {
-    const cond = this.parseLogicalOr();
-    if (this.peek().value === '?') {
-      const qTok = this.consume();
-      const consequent = this.parseExpression();
-      this.expect(':');
+    const test = this.parseLogicalOr();
+    if (this.matchPunc('?')) {
+      const line = this.cur().line;
+      const consequent = this.parseExpr();
+      this.expectPunc(':');
       const alternate = this.parseTernary();
-      return { type: 'Ternary', test: cond, consequent, alternate, line: qTok.line };
+      return { type: 'Ternary', test, consequent, alternate, line };
     }
-    return cond;
+    return test;
   }
 
   private parseLogicalOr(): ASTNode {
     let left = this.parseLogicalAnd();
-    while (this.peek().value === '||') {
-      const op = this.consume();
+    while (this.cur().kind === 'punc' && this.cur().value === '||') {
+      const op = this.next().value;
       const right = this.parseLogicalAnd();
-      left = { type: 'Binary', operator: '||', left, right, line: op.line };
+      left = { type: 'Binary', operator: op, left, right, line: left.line };
     }
     return left;
   }
 
   private parseLogicalAnd(): ASTNode {
-    let left = this.parseBitwiseOr();
-    while (this.peek().value === '&&') {
-      const op = this.consume();
-      const right = this.parseBitwiseOr();
-      left = { type: 'Binary', operator: '&&', left, right, line: op.line };
+    let left = this.parseBitOr();
+    while (this.cur().kind === 'punc' && this.cur().value === '&&') {
+      const op = this.next().value;
+      const right = this.parseBitOr();
+      left = { type: 'Binary', operator: op, left, right, line: left.line };
     }
     return left;
   }
 
-  private parseBitwiseOr(): ASTNode {
-    let left = this.parseBitwiseAnd();
-    while (this.peek().value === '|') {
-      const op = this.consume();
-      const right = this.parseBitwiseAnd();
-      left = { type: 'Binary', operator: '|', left, right, line: op.line };
+  private parseBitOr(): ASTNode {
+    let left = this.parseBitXor();
+    while (this.cur().kind === 'punc' && this.cur().value === '|') {
+      const op = this.next().value;
+      const right = this.parseBitXor();
+      left = { type: 'Binary', operator: op, left, right, line: left.line };
     }
     return left;
   }
 
-  private parseBitwiseAnd(): ASTNode {
+  private parseBitXor(): ASTNode {
+    let left = this.parseBitAnd();
+    while (this.cur().kind === 'punc' && this.cur().value === '^') {
+      const op = this.next().value;
+      const right = this.parseBitAnd();
+      left = { type: 'Binary', operator: op, left, right, line: left.line };
+    }
+    return left;
+  }
+
+  private parseBitAnd(): ASTNode {
     let left = this.parseEquality();
-    while (this.peek().value === '&') {
-      const op = this.consume();
+    while (this.cur().kind === 'punc' && this.cur().value === '&') {
+      const op = this.next().value;
       const right = this.parseEquality();
-      left = { type: 'Binary', operator: '&', left, right, line: op.line };
+      left = { type: 'Binary', operator: op, left, right, line: left.line };
     }
     return left;
   }
 
   private parseEquality(): ASTNode {
     let left = this.parseRelational();
-    while (this.peek().value === '==' || this.peek().value === '!=') {
-      const op = this.consume();
+    while (
+      this.cur().kind === 'punc' &&
+      (this.cur().value === '==' || this.cur().value === '!=')
+    ) {
+      const op = this.next().value;
       const right = this.parseRelational();
-      left = { type: 'Binary', operator: op.value, left, right, line: op.line };
+      left = { type: 'Binary', operator: op, left, right, line: left.line };
     }
     return left;
   }
@@ -901,84 +850,75 @@ class ArduinoParser {
   private parseRelational(): ASTNode {
     let left = this.parseShift();
     while (
-      this.peek().value === '<' ||
-      this.peek().value === '<=' ||
-      this.peek().value === '>' ||
-      this.peek().value === '>='
+      this.cur().kind === 'punc' &&
+      ['<', '<=', '>', '>='].includes(this.cur().value)
     ) {
-      const op = this.consume();
+      const op = this.next().value;
       const right = this.parseShift();
-      left = { type: 'Binary', operator: op.value, left, right, line: op.line };
+      left = { type: 'Binary', operator: op, left, right, line: left.line };
     }
     return left;
   }
 
   private parseShift(): ASTNode {
     let left = this.parseAdditive();
-    while (this.peek().value === '<<' || this.peek().value === '>>') {
-      const op = this.consume();
+    while (
+      this.cur().kind === 'punc' &&
+      (this.cur().value === '<<' || this.cur().value === '>>')
+    ) {
+      const op = this.next().value;
       const right = this.parseAdditive();
-      left = { type: 'Binary', operator: op.value, left, right, line: op.line };
+      left = { type: 'Binary', operator: op, left, right, line: left.line };
     }
     return left;
   }
 
   private parseAdditive(): ASTNode {
     let left = this.parseMultiplicative();
-    while (this.peek().value === '+' || this.peek().value === '-') {
-      const op = this.consume();
+    while (
+      this.cur().kind === 'punc' &&
+      (this.cur().value === '+' || this.cur().value === '-')
+    ) {
+      const op = this.next().value;
       const right = this.parseMultiplicative();
-      left = { type: 'Binary', operator: op.value, left, right, line: op.line };
+      left = { type: 'Binary', operator: op, left, right, line: left.line };
     }
     return left;
   }
 
   private parseMultiplicative(): ASTNode {
     let left = this.parseUnary();
-    while (this.peek().value === '*' || this.peek().value === '/' || this.peek().value === '%') {
-      const op = this.consume();
+    while (
+      this.cur().kind === 'punc' &&
+      (this.cur().value === '*' || this.cur().value === '/' || this.cur().value === '%')
+    ) {
+      const op = this.next().value;
       const right = this.parseUnary();
-      left = { type: 'Binary', operator: op.value, left, right, line: op.line };
+      left = { type: 'Binary', operator: op, left, right, line: left.line };
     }
     return left;
   }
 
   private parseUnary(): ASTNode {
-    const tok = this.peek();
-    // Handle C-style cast like (float)x or (int)y
-    if (
-      tok.value === '(' &&
-      this.peek(1).kind === 'ident' &&
-      PRIMITIVE_TYPES.has(this.peek(1).value) &&
-      this.peek(2).value === ')'
-    ) {
-      this.consume(); // (
-      const targetType = this.consume().value;
-      this.consume(); // )
-      const arg = this.parseUnary();
-      return {
-        type: 'Call',
-        callee: { type: 'Identifier', name: targetType === 'int' ? 'int' : 'float', line: tok.line },
-        args: [arg],
-        line: tok.line,
-      };
-    }
-
-    if (tok.value === '&' || tok.value === '*') {
-      this.consume();
-      return this.parseUnary();
+    const cur = this.cur();
+    // Handle C-style cast like (int)expr or (float)expr
+    if (cur.kind === 'punc' && cur.value === '(' && this.isTypeStart(this.pos + 1)) {
+      const saved = this.pos;
+      this.next();
+      this.parseTypeName();
+      if (this.matchPunc(')')) {
+        return this.parseUnary();
+      }
+      this.pos = saved;
     }
 
     if (
-      tok.value === '!' ||
-      tok.value === '-' ||
-      tok.value === '+' ||
-      tok.value === '++' ||
-      tok.value === '--'
+      cur.kind === 'punc' &&
+      ['!', '-', '+', '~', '++', '--', '&', '*'].includes(cur.value)
     ) {
-      this.consume();
+      const op = this.next().value;
       const arg = this.parseUnary();
-      return { type: 'Unary', operator: tok.value, argument: arg, prefix: true, line: tok.line };
+      return { type: 'Unary', operator: op, argument: arg, prefix: true, line: cur.line };
     }
 
     return this.parsePostfix();
@@ -987,88 +927,121 @@ class ArduinoParser {
   private parsePostfix(): ASTNode {
     let expr = this.parsePrimary();
     while (true) {
-      const tok = this.peek();
-      if (tok.value === '(') {
-        this.consume();
+      const cur = this.cur();
+      if (this.matchPunc('(')) {
         const args: ASTNode[] = [];
-        if (this.peek().value !== ')') {
-          while (this.peek().kind !== 'eof') {
-            args.push(this.parseExpression());
-            if (!this.match(',')) break;
-          }
+        while (
+          this.cur().kind !== 'eof' &&
+          !(this.cur().kind === 'punc' && this.cur().value === ')')
+        ) {
+          args.push(this.parseExpr());
+          if (!this.matchPunc(',')) break;
         }
-        this.expect(')');
-        expr = { type: 'Call', callee: expr, args, line: tok.line };
-      } else if (tok.value === '[') {
-        this.consume();
-        const index = this.parseExpression();
-        this.expect(']');
-        expr = { type: 'Index', object: expr, index, line: tok.line };
-      } else if (tok.value === '.') {
-        this.consume();
-        const prop = this.peek().kind === 'ident' ? this.consume().value : '';
-        expr = { type: 'Member', object: expr, property: prop, line: tok.line };
-      } else if (tok.value === '++' || tok.value === '--') {
-        this.consume();
-        expr = { type: 'Unary', operator: tok.value, argument: expr, prefix: false, line: tok.line };
-      } else {
-        break;
+        this.expectPunc(')');
+        expr = { type: 'Call', callee: expr, args, line: cur.line };
+        continue;
       }
+      if (this.matchPunc('[')) {
+        const idx = this.parseExpr();
+        this.expectPunc(']');
+        expr = { type: 'Index', object: expr, index: idx, line: cur.line };
+        continue;
+      }
+      if (this.matchPunc('.') || this.matchPunc('->') || this.matchPunc('::')) {
+        const prop = this.cur().kind === 'id' ? this.next().value : '';
+        expr = { type: 'Member', object: expr, property: prop, line: cur.line };
+        continue;
+      }
+      if (cur.kind === 'punc' && (cur.value === '++' || cur.value === '--')) {
+        const op = this.next().value;
+        expr = { type: 'Unary', operator: op, argument: expr, prefix: false, line: cur.line };
+        continue;
+      }
+      break;
     }
     return expr;
   }
 
   private parsePrimary(): ASTNode {
-    const tok = this.peek();
-
-    if (tok.kind === 'number') {
-      this.consume();
-      const val = tok.value.startsWith('0x') || tok.value.startsWith('0X')
-        ? parseInt(tok.value, 16)
-        : Number(tok.value);
-      return { type: 'Literal', value: Number.isNaN(val) ? 0 : val, line: tok.line };
+    const cur = this.cur();
+    if (cur.kind === 'num') {
+      this.next();
+      const cleaned = cur.value.replace(/[uUlLfF]+$/, '');
+      const val = cleaned.startsWith('0b') || cleaned.startsWith('0B')
+        ? parseInt(cleaned.slice(2), 2)
+        : Number(cleaned);
+      return { type: 'Literal', value: Number.isNaN(val) ? 0 : val, line: cur.line };
     }
-
-    if (tok.kind === 'string') {
-      this.consume();
-      return { type: 'Literal', value: tok.value, line: tok.line };
+    if (cur.kind === 'str') {
+      this.next();
+      return { type: 'Literal', value: cur.value, line: cur.line };
     }
-
-    if (tok.kind === 'ident') {
-      this.consume();
-      if (tok.value === 'true') return { type: 'Literal', value: true, line: tok.line };
-      if (tok.value === 'false') return { type: 'Literal', value: false, line: tok.line };
-      return { type: 'Identifier', name: tok.value, line: tok.line };
-    }
-
-    if (tok.value === '(') {
-      this.consume();
-      const inner = this.parseExpression();
-      this.expect(')');
-      return inner;
-    }
-
-    if (tok.value === '{') {
-      this.consume();
-      const elements: ASTNode[] = [];
-      if (this.peek().value !== '}') {
-        while (this.peek().kind !== 'eof') {
-          elements.push(this.parseExpression());
-          if (!this.match(',')) break;
-        }
+    if (cur.kind === 'id') {
+      this.next();
+      if (cur.value === 'true') return { type: 'Literal', value: true, line: cur.line };
+      if (cur.value === 'false') return { type: 'Literal', value: false, line: cur.line };
+      if (cur.value === 'NULL' || cur.value === 'nullptr') {
+        return { type: 'Literal', value: 0, line: cur.line };
       }
-      this.expect('}');
-      return { type: 'ArrayLiteral', elements, line: tok.line };
+      return { type: 'Identifier', name: cur.value, line: cur.line };
+    }
+    if (this.matchPunc('(')) {
+      const expr = this.parseExpr();
+      this.expectPunc(')');
+      return expr;
+    }
+    if (this.matchPunc('{')) {
+      const elements: ASTNode[] = [];
+      while (
+        this.cur().kind !== 'eof' &&
+        !(this.cur().kind === 'punc' && this.cur().value === '}')
+      ) {
+        elements.push(this.parseExpr());
+        if (!this.matchPunc(',')) break;
+      }
+      this.expectPunc('}');
+      return { type: 'ArrayLiteral', elements, line: cur.line };
     }
 
     this.errors.push({
-      file: tok.file,
-      line: tok.line,
-      column: tok.column,
-      message: `Ungkapan tidak sah berhampiran '${tok.value || 'EOF'}'.`,
+      file: this.fileName,
+      line: cur.line,
+      column: cur.col,
+      message: `Token tidak dijangka '${cur.value || 'EOF'}'.`,
     });
-    if (tok.kind !== 'eof') this.consume();
-    return { type: 'Literal', value: 0, line: tok.line };
+    this.next();
+    return { type: 'Literal', value: 0, line: cur.line };
+  }
+
+  private skipToSemi() {
+    while (this.cur().kind !== 'eof' && !this.matchPunc(';')) {
+      this.next();
+    }
+  }
+
+  private skipBraceOrSemi() {
+    while (this.cur().kind !== 'eof') {
+      if (this.matchPunc(';')) return;
+      if (this.matchPunc('{')) {
+        let depth = 1;
+        while (this.cur().kind !== 'eof' && depth > 0) {
+          if (this.matchPunc('{')) depth++;
+          else if (this.matchPunc('}')) depth--;
+          else this.next();
+        }
+        this.matchPunc(';');
+        return;
+      }
+      this.next();
+    }
+  }
+
+  private synchronize() {
+    while (this.cur().kind !== 'eof') {
+      if (this.matchPunc(';')) return;
+      if (this.cur().kind === 'punc' && this.cur().value === '}') return;
+      this.next();
+    }
   }
 }
 
@@ -1079,244 +1052,151 @@ export function compileArduinoSketch(
 ): CompileResult {
   const errors: CompileError[] = [];
   const warnings: CompileError[] = [];
-  const defines: Record<string, string> = {};
-  const includes: string[] = [];
-
-  const tokens = preprocessAndTokenize(files, defines, includes, errors);
-  const parser = new ArduinoParser(tokens, errors);
-  const ast = parser.parseProgram();
-
-  // Check missing/uninstalled libraries from #include directives
+  const allIncludes: string[] = [];
   const missingLibraries: string[] = [];
-  const uniqueIncludes = Array.from(new Set(includes));
-  for (const hdr of uniqueIncludes) {
-    if (CORE_BUILTINS.has(hdr)) continue;
-    const matchedLib = libraries.find((lib) =>
-      lib.headers.some((h) => h.toLowerCase() === hdr.toLowerCase())
-    );
-    if (matchedLib) {
-      if (!matchedLib.installed) {
-        missingLibraries.push(hdr);
-        errors.push({
-          file: files[0]?.name || 'Sketch.ino',
-          line: 1,
-          column: 1,
-          message: `Pustaka '${hdr}' belum dipasang (${matchedLib.name}).`,
-        });
-      } else if (matchedLib.status === 'unsupported') {
+  const defines: Record<string, string> = {};
+
+  const localHeaderNames = new Set(
+    files.map((f) => f.name.toLowerCase())
+  );
+
+  // Known custom library classes from installed libraries
+  const extraTypes = new Set<string>();
+  for (const lib of libraries) {
+    extraTypes.add(lib.name.replace(/\s+/g, '_'));
+  }
+
+  const programBodies: ASTNode[] = [];
+
+  for (const file of files) {
+    const tokRes = tokenizeCpp(file.content, file.name, errors);
+    Object.assign(defines, tokRes.defines);
+
+    for (const inc of tokRes.includes) {
+      if (!allIncludes.includes(inc.header)) {
+        allIncludes.push(inc.header);
+      }
+      const lower = inc.header.toLowerCase();
+      if (CORE_BUILTIN_HEADERS.has(lower) || localHeaderNames.has(lower)) {
+        continue;
+      }
+
+      const matchedLib = libraries.find((l) =>
+        l.headers.some((h) => h.toLowerCase() === lower)
+      );
+      if (matchedLib) {
+        if (!matchedLib.installed && !missingLibraries.includes(inc.header)) {
+          missingLibraries.push(inc.header);
+          warnings.push({
+            file: file.name,
+            line: inc.line,
+            column: 1,
+            message: `Library '${matchedLib.name}' (${inc.header}) belum dipasang.`,
+          });
+        } else if (matchedLib.status === 'unsupported') {
+          warnings.push({
+            file: file.name,
+            line: inc.line,
+            column: 1,
+            message: `Library '${matchedLib.name}' disokong untuk papan asal sahaja (stub dalam simulator).`,
+          });
+        }
+      } else if (!missingLibraries.includes(inc.header)) {
+        missingLibraries.push(inc.header);
         warnings.push({
-          file: files[0]?.name || 'Sketch.ino',
-          line: 1,
+          file: file.name,
+          line: inc.line,
           column: 1,
-          message: `Pustaka '${hdr}' hanya disokong separa dalam simulator luar talian.`,
-          severity: 'warning',
+          message: `Header '${inc.header}' tiada dalam senarai library terpasang.`,
         });
       }
     }
-  }
 
-  // Verify setup() and loop() entry points exist
-  const fnNames = new Set<string>();
-  let globalVarCount = 0;
-  let stmtCount = 0;
-
-  if (ast.type === 'Program') {
-    for (const node of ast.body) {
-      if (node.type === 'FuncDecl') {
-        fnNames.add(node.name);
-        stmtCount += node.body.length;
-      } else if (node.type === 'VarDecl') {
-        globalVarCount++;
-      }
+    const parser = new Parser(tokRes.tokens, file.name, errors, extraTypes);
+    const parsed = parser.parseProgram();
+    if (parsed.type === 'Program') {
+      programBodies.push(...parsed.body);
     }
   }
 
-  if (!fnNames.has('setup')) {
+  const combinedAst: ASTNode = { type: 'Program', body: programBodies };
+
+  // Check for setup() and loop()
+  const funcNames = new Set(
+    programBodies
+      .filter((n): n is Extract<ASTNode, { type: 'FuncDecl' }> => n.type === 'FuncDecl')
+      .map((n) => n.name)
+  );
+  const mainFile = files[0]?.name || 'sketch.ino';
+  if (!funcNames.has('setup')) {
     errors.push({
-      file: files[0]?.name || 'Sketch.ino',
+      file: mainFile,
       line: 1,
       column: 1,
-      message: "Fungsi wajib 'void setup()' tidak ditemui dalam sketch.",
+      message: `Fungsi wajib 'void setup()' tidak ditemui.`,
     });
   }
-  if (!fnNames.has('loop')) {
+  if (!funcNames.has('loop')) {
     errors.push({
-      file: files[0]?.name || 'Sketch.ino',
+      file: mainFile,
       line: 1,
       column: 1,
-      message: "Fungsi wajib 'void loop()' tidak ditemui dalam sketch.",
+      message: `Fungsi wajib 'void loop()' tidak ditemui.`,
     });
   }
 
-  // Board-specific Verify checks for pin numbers & capabilities (DAC, PWM, Digital/Analog)
-  const mainFileName = files[0]?.name || 'Sketch.ino';
-  const digitalSet = new Set(board.digitalPins.map((p) => String(p)));
-  const pwmSet = new Set(board.pwmPins.map((p) => String(p)));
-  const analogSet = new Set(board.analogPins);
-  const dacSet = new Set((board.dacPins || []).map((p) => String(p)));
-
-  const extractPinToken = (arg: ASTNode | undefined): string | null => {
-    if (!arg) return null;
-    if (arg.type === 'Literal' && typeof arg.value === 'number') {
-      return String(arg.value);
-    }
-    if (arg.type === 'Identifier' && (/^A\d{1,2}$/.test(arg.name) || /^DAC\d$/.test(arg.name))) {
-      return arg.name;
-    }
-    return null;
-  };
-
-  const inspectAstPins = (node: ASTNode | undefined) => {
-    if (!node) return;
-    if (node.type === 'Call' && node.callee.type === 'Identifier') {
-      const fn = node.callee.name;
-      const pinTok = extractPinToken(node.args[0]);
-      if (fn === 'dacWrite') {
-        if (dacSet.size === 0) {
-          errors.push({
-            file: mainFileName,
-            line: node.line || 1,
-            column: 1,
-            message: `Board ${board.name} tiada pin DAC perkakasan. Gunakan pin ~PWM (analogWrite) atau tukar ke ESP32 / Uno R4 / Due.`,
-          });
-        } else if (pinTok && !dacSet.has(pinTok)) {
-          errors.push({
-            file: mainFileName,
-            line: node.line || 1,
-            column: 1,
-            message: `Pin '${pinTok}' bukan pin DAC untuk ${board.name}. Pin DAC sah: ${(board.dacPins || []).join(', ')}.`,
-          });
-        }
-      } else if (fn === 'analogWrite' && pinTok) {
-        if (!pwmSet.has(pinTok)) {
-          warnings.push({
-            file: mainFileName,
-            line: node.line || 1,
-            column: 1,
-            message: `Pin '${pinTok}' bukan pin Output (~PWM) bagi ${board.name}. Pin PWM sah: ${board.pwmPins.join(', ')}.`,
-            severity: 'warning',
-          });
-        }
-      } else if ((fn === 'digitalWrite' || fn === 'digitalRead' || fn === 'pinMode') && pinTok) {
-        if (!digitalSet.has(pinTok) && !analogSet.has(pinTok)) {
-          warnings.push({
-            file: mainFileName,
-            line: node.line || 1,
-            column: 1,
-            message: `Pin '${pinTok}' tiada dalam senarai pin Digital rasmi ${board.name}.`,
-            severity: 'warning',
-          });
-        }
-      } else if (fn === 'analogRead' && pinTok) {
-        if (pinTok.startsWith('A') && !analogSet.has(pinTok)) {
-          warnings.push({
-            file: mainFileName,
-            line: node.line || 1,
-            column: 1,
-            message: `Pin '${pinTok}' tiada dalam senarai Analog ADC ${board.name} (${board.analogPins.join(', ')}).`,
-            severity: 'warning',
-          });
+  // Board-specific static safety checks (ESP32 input-only pins, etc.)
+  if (board.family === 'esp32') {
+    const inputOnly = new Set(['34', '35', '36', '39']);
+    const visitCalls = (node: ASTNode) => {
+      if (node.type === 'Call' && node.callee.type === 'Identifier') {
+        const fn = node.callee.name;
+        if ((fn === 'digitalWrite' || fn === 'analogWrite') && node.args[0]?.type === 'Literal') {
+          const pinStr = String(node.args[0].value);
+          if (inputOnly.has(pinStr)) {
+            warnings.push({
+              file: mainFile,
+              line: node.line || 1,
+              column: 1,
+              message: `ESP32 GPIO${pinStr} ialah pin Input Sahaja (ADC) — tidak menyokong output.`,
+            });
+          }
         }
       }
-    }
+      for (const val of Object.values(node)) {
+        if (Array.isArray(val)) {
+          val.forEach((v) => {
+            if (v && typeof v === 'object' && 'type' in v) visitCalls(v as ASTNode);
+          });
+        } else if (val && typeof val === 'object' && 'type' in val) {
+          visitCalls(val as ASTNode);
+        }
+      }
+    };
+    visitCalls(combinedAst);
+  }
 
-    switch (node.type) {
-      case 'Program':
-        node.body.forEach(inspectAstPins);
-        break;
-      case 'FuncDecl':
-        node.body.forEach(inspectAstPins);
-        break;
-      case 'Block':
-        node.statements.forEach(inspectAstPins);
-        break;
-      case 'If':
-        inspectAstPins(node.test);
-        inspectAstPins(node.consequent);
-        inspectAstPins(node.alternate);
-        break;
-      case 'For':
-        inspectAstPins(node.init);
-        inspectAstPins(node.test);
-        inspectAstPins(node.update);
-        inspectAstPins(node.body);
-        break;
-      case 'While':
-        inspectAstPins(node.test);
-        inspectAstPins(node.body);
-        break;
-      case 'VarDecl':
-        inspectAstPins(node.init);
-        break;
-      case 'ExprStmt':
-        inspectAstPins(node.expression);
-        break;
-      case 'Assign':
-        inspectAstPins(node.left);
-        inspectAstPins(node.right);
-        break;
-      case 'Binary':
-        inspectAstPins(node.left);
-        inspectAstPins(node.right);
-        break;
-      case 'Ternary':
-        inspectAstPins(node.test);
-        inspectAstPins(node.consequent);
-        inspectAstPins(node.alternate);
-        break;
-      case 'Unary':
-        inspectAstPins(node.argument);
-        break;
-      case 'Call':
-        inspectAstPins(node.callee);
-        node.args.forEach(inspectAstPins);
-        break;
-      case 'Return':
-        inspectAstPins(node.argument);
-        break;
-      default:
-        break;
-    }
-  };
-  inspectAstPins(ast);
-
-  // Footprints scaled realistically for target MCU family
+  // Realistic Flash & SRAM estimation scaled by board architecture
   const totalChars = files.reduce((sum, f) => sum + f.content.length, 0);
-  const baseFlash = board.family === 'esp32' ? 218000 : board.family === 'other' ? 24500 : 1240;
-  const baseSram = board.family === 'esp32' ? 38400 : board.family === 'other' ? 6200 : 188;
-  const flashBytes = Math.round(baseFlash + totalChars * 2.4 + uniqueIncludes.length * 1450 + stmtCount * 42);
-  const sramBytes = Math.round(baseSram + globalVarCount * 16 + uniqueIncludes.length * 140);
+  const baseOverhead = board.family === 'esp32' ? 245760 : board.family === 'other' ? 14200 : 1080;
+  const codeSize = Math.round(totalChars * 2.4 + programBodies.length * 44);
+  const flashBytes = Math.min(board.flashKB * 1024, baseOverhead + codeSize);
 
-  const flashMaxBytes = Math.max(1024, Math.round(board.flashKB * 1024));
-  const sramMaxBytes = Math.max(256, Math.round(board.sramKB * 1024));
-
-  if (flashBytes > flashMaxBytes) {
-    errors.push({
-      file: files[0]?.name || 'Sketch.ino',
-      line: 1,
-      column: 1,
-      message: `Sketch melebihi kapasiti Flash ${board.name} (${flashBytes} / ${flashMaxBytes} B).`,
-    });
-  } else if (flashBytes > flashMaxBytes * 0.85) {
-    warnings.push({
-      file: files[0]?.name || 'Sketch.ino',
-      line: 1,
-      column: 1,
-      message: `Penggunaan Flash tinggi pada ${board.name} (>85%).`,
-      severity: 'warning',
-    });
-  }
+  const baseSram = board.family === 'esp32' ? 28400 : 188;
+  const varCount = programBodies.filter((n) => n.type === 'VarDecl').length;
+  const sramBytes = Math.min(board.sramKB * 1024, baseSram + varCount * 18 + allIncludes.length * 24);
 
   return {
     success: errors.length === 0,
     errors,
     warnings,
-    flashBytes,
-    flashMaxBytes,
-    sramBytes,
-    sramMaxBytes,
     missingLibraries,
+    includes: allIncludes,
     defines,
-    ast,
+    ast: combinedAst,
+    flashBytes,
+    flashMaxBytes: board.flashKB * 1024,
+    sramBytes,
+    sramMaxBytes: board.sramKB * 1024,
   };
 }
