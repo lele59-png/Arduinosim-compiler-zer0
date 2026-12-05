@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Code2,
+  Columns2,
   Cpu,
   FolderOpen,
+  GraduationCap,
   Maximize2,
   PackagePlus,
   Play,
@@ -10,7 +13,6 @@ import {
   Save,
   Settings,
   Usb,
-  X,
 } from 'lucide-react';
 import boardsJson from './boards/boards.json';
 import type { BoardDefinition } from './boards/types';
@@ -24,6 +26,7 @@ import { getTranslation, type LanguageCode } from './i18n';
 import { DEFAULT_LIBRARIES, type ArduinoLibrary } from './libs/libraries';
 import { SerialPanel } from './serial/SerialPanel';
 import { BreadboardCanvas } from './sim/BreadboardCanvas';
+import { findFreeBreadboardPlacement } from './sim/breadboardLayout';
 import { Simulator3DViewport } from './sim3d/Simulator3DViewport';
 import { ArduinoVM, type SerialOutputLine } from './sim/engine';
 import { solveCircuitNetlist, type BoardPinElectricalState } from './sim/netlist';
@@ -35,6 +38,7 @@ import {
   type SavedSketch,
 } from './storage/sketchStorage';
 import { ManagersModal, type ActiveModalType } from './ui/ManagersModal';
+import { TeachingModal } from './ui/TeachingModal';
 
 const BOARDS = boardsJson as BoardDefinition[];
 
@@ -93,30 +97,39 @@ export default function App() {
 
   // Navigation / Responsive Landscape Split / Modals
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
+  const [showTeaching, setShowTeaching] = useState<boolean>(false);
   const [showHardwareUpload, setShowHardwareUpload] = useState<boolean>(false);
   const [serialCollapsed, setSerialCollapsed] = useState<boolean>(false);
   const [splitPct, setSplitPct] = useState<number>(36); // Coding left 36%, Simulator right 64%
-  const [isPortraitPhone, setIsPortraitPhone] = useState<boolean>(false);
-  const [landscapeHintDismissed, setLandscapeHintDismissed] = useState<boolean>(false);
+  const [vSplitPct, setVSplitPct] = useState<number>(50); // Portrait phone: Simulator top 50%, Coding bottom 50%
+  const [paneView, setPaneView] = useState<'split' | 'code' | 'sim'>('split');
+  const [viewport, setViewport] = useState<{ width: number; height: number }>(() =>
+    typeof window !== 'undefined'
+      ? { width: window.innerWidth, height: window.innerHeight }
+      : { width: 1024, height: 640 }
+  );
   const workspaceRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const checkOrient = () => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      setIsPortraitPhone(w < h && w < 560);
+    const updateViewport = () => {
+      setViewport({
+        width: window.innerWidth,
+        height: window.innerHeight,
+      });
     };
-    checkOrient();
-    window.addEventListener('resize', checkOrient);
-    window.addEventListener('orientationchange', checkOrient);
+    updateViewport();
+    window.addEventListener('resize', updateViewport);
+    window.addEventListener('orientationchange', updateViewport);
     return () => {
-      window.removeEventListener('resize', checkOrient);
-      window.removeEventListener('orientationchange', checkOrient);
+      window.removeEventListener('resize', updateViewport);
+      window.removeEventListener('orientationchange', updateViewport);
     };
   }, []);
 
+  const isPortraitStack = viewport.width < 680 && viewport.height >= viewport.width;
+
   useEffect(() => {
-    setSplitPct(layoutMode === 'phone' ? 33 : 36);
+    setSplitPct(layoutMode === 'phone' ? 34 : 36);
   }, [layoutMode]);
 
   const selectedBoard = useMemo(
@@ -505,7 +518,11 @@ export default function App() {
     handleStopSim();
     setSketchId(`ex_${ex.id}`);
     setSketchName(ex.id);
-    setSelectedBoardId(ex.boardId);
+    const keepCurrent =
+      ex.boardId === selectedBoardId || Boolean(ex.boardIds?.includes(selectedBoardId));
+    if (!keepCurrent) {
+      setSelectedBoardId(ex.boardId);
+    }
     setFiles(ex.files.map((f) => ({ ...f })));
     setActiveFileIndex(0);
     setComponents(ex.circuit.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })));
@@ -548,15 +565,18 @@ export default function App() {
   };
 
   // Component & Wire Circuit Handlers
-  const handleAddComponent = (defId: string, x = 390, y = 210) => {
+  const handleAddComponent = (defId: string, x?: number, y?: number) => {
     const def = definitions.find((d) => d.id === defId);
     if (!def) return;
-    const jitter = (components.length % 5) * 18;
+    const pos =
+      x !== undefined && y !== undefined
+        ? { x, y }
+        : findFreeBreadboardPlacement(def, components, definitions);
     const nextComp: PlacedComponent = {
       instanceId: `comp_${Date.now().toString(36)}_${components.length + 1}`,
       defId,
-      x: x + jitter,
-      y: y + jitter,
+      x: pos.x,
+      y: pos.y,
       rotation: 0,
       params: { ...def.params },
       runtimeState: {
@@ -655,10 +675,16 @@ export default function App() {
 
     const onMove = (ev: PointerEvent) => {
       const rect = container.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
-      // Keep simulator strictly larger (55% - 75%) than coding (25% - 45%)
-      setSplitPct(Math.max(25, Math.min(44, Math.round(pct))));
+      if (isPortraitStack) {
+        if (rect.height <= 0) return;
+        const pct = ((ev.clientY - rect.top) / rect.height) * 100;
+        setVSplitPct(Math.max(28, Math.min(72, Math.round(pct))));
+      } else {
+        if (rect.width <= 0) return;
+        const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+        // Keep simulator larger (55% - 75%) than coding (25% - 45%)
+        setSplitPct(Math.max(25, Math.min(45, Math.round(pct))));
+      }
     };
 
     const onUp = () => {
@@ -670,12 +696,15 @@ export default function App() {
     window.addEventListener('pointerup', onUp);
   };
 
+  const showCodePane = paneView === 'split' || paneView === 'code';
+  const showSimPane = paneView === 'split' || paneView === 'sim';
+
   return (
-    <div className="h-[100dvh] w-full flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden">
-      {/* Unified Compact Single-Row Top Bar (Fits short landscape Android & phone screens) */}
-      <header className="h-10 sm:h-11 shrink-0 flex items-center justify-between gap-2 px-2 sm:px-3 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar">
+    <div className="h-[100dvh] w-full max-w-full flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden m-0 p-0">
+      {/* Unified Edge-to-Edge Compact Single-Row Top Bar */}
+      <header className="safe-top safe-x min-h-10 sm:min-h-11 shrink-0 flex items-center justify-between gap-1.5 sm:gap-2 px-2 sm:px-3 py-1 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar">
         {/* Left: Brand + Active Sketch + Active Board */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <span className="text-xs sm:text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
             {t.appName}
           </span>
@@ -683,7 +712,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveModal('sketches')}
-            className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-slate-100 dark:bg-slate-800/80 hover:text-teal-600 text-[11px] font-medium max-w-[100px] sm:max-w-[150px]"
+            className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-slate-100 dark:bg-slate-800/80 hover:text-teal-600 text-[11px] font-medium max-w-[84px] sm:max-w-[150px]"
             title={t.nav.sketches}
           >
             <FolderOpen className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
@@ -692,7 +721,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveModal('boards')}
-            className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-slate-100 dark:bg-slate-800/80 hover:text-teal-600 text-[11px] font-mono max-w-[110px] sm:max-w-[170px]"
+            className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-slate-100 dark:bg-slate-800/80 hover:text-teal-600 text-[11px] font-mono max-w-[92px] sm:max-w-[170px]"
             title={t.nav.boards}
           >
             <Cpu className="w-3 h-3 text-sky-600 dark:text-sky-400 shrink-0" />
@@ -703,8 +732,51 @@ export default function App() {
           </span>
         </div>
 
-        {/* Right: Compile, Real Board Upload, Run Simulator, Landscape & Managers */}
+        {/* Right: Adaptive Pane Switcher + Actions + Managers */}
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+          {/* Quick Full-Screen / Split View Toggle for All Phones & Tablets */}
+          <div className="flex items-center p-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+            <button
+              type="button"
+              onClick={() => setPaneView('code')}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                paneView === 'code'
+                  ? 'bg-teal-600 text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title={lang === 'ms' ? 'Paparan Kod Penuh' : 'Full Code View'}
+            >
+              <Code2 className="w-3 h-3" />
+              <span className="hidden sm:inline">{lang === 'ms' ? 'Kod' : 'Code'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaneView('split')}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                paneView === 'split'
+                  ? 'bg-teal-600 text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title={lang === 'ms' ? 'Paparan Pisah' : 'Split View'}
+            >
+              <Columns2 className="w-3 h-3" />
+              <span className="hidden sm:inline">{lang === 'ms' ? 'Pisah' : 'Split'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaneView('sim')}
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                paneView === 'sim'
+                  ? 'bg-teal-600 text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+              title={lang === 'ms' ? 'Paparan Litar Penuh' : 'Full Circuit View'}
+            >
+              <Cpu className="w-3 h-3" />
+              <span className="hidden sm:inline">{lang === 'ms' ? 'Litar' : 'Circuit'}</span>
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => {
@@ -712,6 +784,9 @@ export default function App() {
               if (res.success) {
                 setSerialTab('compile');
                 setSerialCollapsed(false);
+                if (paneView === 'sim') setPaneView('code');
+              } else if (paneView === 'sim') {
+                setPaneView('split');
               }
             }}
             className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[11px] font-medium whitespace-nowrap"
@@ -728,13 +803,13 @@ export default function App() {
             title="Kompil & Muat Naik ke Board Arduino Asli (USB OTG)"
           >
             <Usb className="w-3 h-3" />
-            <span>{t.actions.uploadBoard}</span>
+            <span className="hidden xs:inline sm:inline">{t.actions.uploadBoard}</span>
           </button>
 
           <button
             type="button"
             onClick={handleRunSimulator}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold whitespace-nowrap transition-colors"
           >
             <Play className="w-3 h-3" />
             <span>{t.actions.runSim}</span>
@@ -743,11 +818,11 @@ export default function App() {
           <button
             type="button"
             onClick={handleEnterLandscape}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[11px] font-medium whitespace-nowrap"
+            className="inline-flex items-center gap-1 px-1.5 sm:px-2 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-[11px] font-medium whitespace-nowrap"
             title="Skrin Penuh & Kunci Landskap"
           >
             <Maximize2 className="w-3 h-3 text-teal-600 dark:text-teal-400" />
-            <span className="hidden md:inline">{t.actions.fullscreenLandscape}</span>
+            <span className="hidden lg:inline">{t.actions.fullscreenLandscape}</span>
           </button>
 
           <button
@@ -757,6 +832,15 @@ export default function App() {
             title={t.actions.save}
           >
             <Save className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowTeaching(true)}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-[11px] font-semibold whitespace-nowrap transition-colors"
+            title={lang === 'ms' ? 'Halaman Pembelajaran & Rujukan Pin' : 'Teaching Page & Pin Reference'}
+          >
+            <GraduationCap className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">{t.nav.teaching}</span>
           </button>
           <button
             type="button"
@@ -785,172 +869,200 @@ export default function App() {
         </div>
       </header>
 
-      {/* Non-blocking Portrait Orientation Helper Strip (keeps side-by-side coding-left + simulator-right active) */}
-      {isPortraitPhone && !landscapeHintDismissed && (
-        <div className="shrink-0 flex items-center justify-between gap-2 px-2.5 py-1 bg-teal-600/15 border-b border-teal-500/30 text-[11px] text-teal-800 dark:text-teal-200">
-          <span className="truncate">
-            {lang === 'ms'
-              ? 'Putar telefon ke mod landskap untuk paparan lebih luas.'
-              : 'Rotate phone to landscape for wider workspace.'}
-          </span>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleEnterLandscape}
-              className="px-2 py-0.5 rounded bg-teal-600 text-white font-medium whitespace-nowrap"
-            >
-              {t.actions.fullscreenLandscape}
-            </button>
-            <button
-              type="button"
-              onClick={() => setLandscapeHintDismissed(true)}
-              className="p-0.5 hover:opacity-70"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Main Landscape Split Workspace: Coding Left (36% default) | Simulator Right (64% default — always larger) */}
+      {/* Main Full-Bleed Edge-to-Edge Workspace (Zero side gaps; adaptive horizontal/vertical across all devices) */}
       <main
         ref={workspaceRef}
-        className="flex-1 min-h-0 flex flex-row overflow-hidden p-1 sm:p-2 gap-0"
+        className={`flex-1 w-full min-h-0 flex overflow-hidden p-0 m-0 gap-0 ${
+          isPortraitStack ? 'flex-col-reverse' : 'flex-row'
+        }`}
       >
-        {/* Left Column: Coding Editor + Collapsible Serial / Compiler Console */}
-        <div
-          style={{ width: `${splitPct}%` }}
-          className="shrink-0 min-w-[140px] sm:min-w-[210px] flex flex-col gap-1 sm:gap-1.5 min-h-0 pr-0.5"
-        >
-          <div className={serialCollapsed ? 'flex-1 min-h-0' : 'flex-[3] min-h-0'}>
-            <CodeEditor
-              files={files}
-              activeFileIndex={activeFileIndex}
-              onSelectFile={setActiveFileIndex}
-              onChangeCode={handleCodeChange}
-              onAddFile={handleAddFileTab}
-              onDeleteFile={handleDeleteFileTab}
-              errors={compileResult?.errors || []}
-              jumpToLine={jumpToLine}
-              activeSimLine={simRunning ? activeSimLine : null}
-              fontSize={fontSize}
-              t={t}
+        {/* Coding Editor + Collapsible Serial / Compiler Console */}
+        {showCodePane && (
+          <div
+            style={
+              paneView === 'code'
+                ? { width: '100%', height: '100%' }
+                : isPortraitStack
+                  ? { height: `${100 - vSplitPct}%`, width: '100%' }
+                  : { width: `${splitPct}%`, height: '100%' }
+            }
+            className={`shrink-0 min-w-0 flex flex-col gap-0 min-h-0 ${
+              paneView === 'split' && !isPortraitStack ? 'md:min-w-[200px]' : ''
+            }`}
+          >
+            <div className={serialCollapsed ? 'flex-1 min-h-0' : 'flex-[3] min-h-0'}>
+              <CodeEditor
+                files={files}
+                activeFileIndex={activeFileIndex}
+                onSelectFile={setActiveFileIndex}
+                onChangeCode={handleCodeChange}
+                onAddFile={handleAddFileTab}
+                onDeleteFile={handleDeleteFileTab}
+                errors={compileResult?.errors || []}
+                jumpToLine={jumpToLine}
+                activeSimLine={simRunning ? activeSimLine : null}
+                fontSize={fontSize}
+                t={t}
+              />
+            </div>
+
+            <div className={serialCollapsed ? 'shrink-0' : 'flex-[2] min-h-0'}>
+              <SerialPanel
+                serialLines={serialLines}
+                compileResult={compileResult}
+                baudRate={baudRate}
+                onChangeBaudRate={setBaudRate}
+                onSendSerial={(txt) => {
+                  for (let i = 0; i < txt.length; i++) {
+                    serialRxQueueRef.current.push(txt.charCodeAt(i));
+                  }
+                }}
+                onHardwareSerialLine={(line) => {
+                  const id = serialCounterRef.current++;
+                  setSerialLines((prev) => [
+                    ...prev.slice(-200),
+                    { id, text: line, timestampMs: Date.now() },
+                  ]);
+                }}
+                onClearSerial={() => {
+                  setSerialLines([]);
+                  partialLineIdRef.current = null;
+                }}
+                onJumpToLine={(line) => {
+                  setJumpToLine({ line, token: Date.now() });
+                }}
+                onInstallMissingLib={handleInstallLibByHeader}
+                onOpenHardwareUpload={() => setShowHardwareUpload(true)}
+                collapsed={serialCollapsed}
+                onToggleCollapse={() => setSerialCollapsed((c) => !c)}
+                activeTab={serialTab}
+                onChangeTab={setSerialTab}
+                t={t}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Draggable Splitter (Horizontal in Landscape/Desktop, Vertical in Portrait Phone) */}
+        {paneView === 'split' && (
+          <div
+            onPointerDown={handleSplitterPointerDown}
+            className={`shrink-0 touch-none flex items-center justify-center group select-none bg-slate-200/70 dark:bg-slate-800/80 hover:bg-teal-500/30 transition-colors ${
+              isPortraitStack
+                ? 'h-2.5 w-full cursor-row-resize border-y border-slate-300 dark:border-slate-700'
+                : 'w-2 h-full cursor-col-resize border-x border-slate-300 dark:border-slate-700'
+            }`}
+            title="Seret untuk laras saiz Coding / Simulator"
+          >
+            <div
+              className={`rounded-full bg-slate-400 dark:bg-slate-600 group-hover:bg-teal-400 transition-colors ${
+                isPortraitStack ? 'h-0.5 w-10' : 'w-0.5 h-10'
+              }`}
             />
           </div>
+        )}
 
-          <div className={serialCollapsed ? 'shrink-0' : 'flex-[2] min-h-0'}>
-            <SerialPanel
-              serialLines={serialLines}
-              compileResult={compileResult}
-              baudRate={baudRate}
-              onChangeBaudRate={setBaudRate}
-              onSendSerial={(txt) => {
-                for (let i = 0; i < txt.length; i++) {
-                  serialRxQueueRef.current.push(txt.charCodeAt(i));
-                }
-              }}
-              onHardwareSerialLine={(line) => {
-                const id = serialCounterRef.current++;
-                setSerialLines((prev) => [
-                  ...prev.slice(-200),
-                  { id, text: line, timestampMs: Date.now() },
-                ]);
-              }}
-              onClearSerial={() => {
-                setSerialLines([]);
-                partialLineIdRef.current = null;
-              }}
-              onJumpToLine={(line) => {
-                setJumpToLine({ line, token: Date.now() });
-              }}
-              onInstallMissingLib={handleInstallLibByHeader}
-              onOpenHardwareUpload={() => setShowHardwareUpload(true)}
-              collapsed={serialCollapsed}
-              onToggleCollapse={() => setSerialCollapsed((c) => !c)}
-              activeTab={serialTab}
-              onChangeTab={setSerialTab}
-              t={t}
-            />
+        {/* 3D / 2D Circuit Simulator */}
+        {showSimPane && (
+          <div
+            style={
+              paneView === 'sim'
+                ? { width: '100%', height: '100%' }
+                : isPortraitStack
+                  ? { height: `${vSplitPct}%`, width: '100%' }
+                  : undefined
+            }
+            className="flex-1 min-w-0 min-h-0 flex flex-col"
+          >
+            {simViewMode === '3d' ? (
+              <Simulator3DViewport
+                board={selectedBoard}
+                definitions={definitions}
+                components={components}
+                wires={wires}
+                pinStates={pinStates}
+                netlist={netlist}
+                simRunning={simRunning}
+                simPaused={simPaused}
+                simSpeed={simSpeed}
+                simTimeMs={simTimeMs}
+                onRunSim={handleRunSimulator}
+                onPauseSim={handlePauseSim}
+                onStopSim={handleStopSim}
+                onStepSim={handleStepSim}
+                onResetSim={handleResetSim}
+                onChangeSpeed={setSimSpeed}
+                onUpdateComponentRuntime={handleUpdateComponentRuntime}
+                onSwitchTo2D={() => setSimViewMode('2d')}
+                lang={lang}
+                t={t}
+              />
+            ) : (
+              <BreadboardCanvas
+                board={selectedBoard}
+                definitions={definitions}
+                components={components}
+                wires={wires}
+                pinStates={pinStates}
+                netlist={netlist}
+                simRunning={simRunning}
+                simPaused={simPaused}
+                simSpeed={simSpeed}
+                simTimeMs={simTimeMs}
+                onRunSim={handleRunSimulator}
+                onPauseSim={handlePauseSim}
+                onStopSim={handleStopSim}
+                onStepSim={handleStepSim}
+                onResetSim={handleResetSim}
+                onChangeSpeed={setSimSpeed}
+                onAddComponent={handleAddComponent}
+                onMoveComponent={handleMoveComponent}
+                onRotateComponent={handleRotateComponent}
+                onRemoveComponent={handleRemoveComponent}
+                onUpdateComponentParams={handleUpdateComponentParams}
+                onUpdateComponentRuntime={handleUpdateComponentRuntime}
+                onAddWire={handleAddWire}
+                onRemoveWire={(id) => setWires((prev) => prev.filter((w) => w.id !== id))}
+                onClearWires={() => setWires([])}
+                onSwitchTo3D={() => setSimViewMode('3d')}
+                lang={lang}
+                t={t}
+              />
+            )}
           </div>
-        </div>
-
-        {/* Draggable Horizontal Splitter (Simulator always stays larger than Coding) */}
-        <div
-          onPointerDown={handleSplitterPointerDown}
-          className="w-2 sm:w-2.5 shrink-0 cursor-col-resize touch-none flex items-center justify-center group select-none"
-          title="Seret untuk laras saiz Coding / Simulator"
-        >
-          <div className="w-0.5 h-10 rounded-full bg-slate-300 dark:bg-slate-700 group-hover:bg-teal-500 transition-colors" />
-        </div>
-
-        {/* Right Column: Larger 3D / 2D Circuit Simulator (64% default) */}
-        <div className="flex-1 min-w-0 min-h-0 pl-0.5 flex flex-col">
-          {simViewMode === '3d' ? (
-            <Simulator3DViewport
-              board={selectedBoard}
-              definitions={definitions}
-              components={components}
-              wires={wires}
-              pinStates={pinStates}
-              netlist={netlist}
-              simRunning={simRunning}
-              simPaused={simPaused}
-              simSpeed={simSpeed}
-              simTimeMs={simTimeMs}
-              onRunSim={handleRunSimulator}
-              onPauseSim={handlePauseSim}
-              onStopSim={handleStopSim}
-              onStepSim={handleStepSim}
-              onResetSim={handleResetSim}
-              onChangeSpeed={setSimSpeed}
-              onUpdateComponentRuntime={handleUpdateComponentRuntime}
-              onSwitchTo2D={() => setSimViewMode('2d')}
-              lang={lang}
-              t={t}
-            />
-          ) : (
-            <BreadboardCanvas
-              board={selectedBoard}
-              definitions={definitions}
-              components={components}
-              wires={wires}
-              pinStates={pinStates}
-              netlist={netlist}
-              simRunning={simRunning}
-              simPaused={simPaused}
-              simSpeed={simSpeed}
-              simTimeMs={simTimeMs}
-              onRunSim={handleRunSimulator}
-              onPauseSim={handlePauseSim}
-              onStopSim={handleStopSim}
-              onStepSim={handleStepSim}
-              onResetSim={handleResetSim}
-              onChangeSpeed={setSimSpeed}
-              onAddComponent={handleAddComponent}
-              onMoveComponent={handleMoveComponent}
-              onRotateComponent={handleRotateComponent}
-              onRemoveComponent={handleRemoveComponent}
-              onUpdateComponentParams={handleUpdateComponentParams}
-              onUpdateComponentRuntime={handleUpdateComponentRuntime}
-              onAddWire={handleAddWire}
-              onRemoveWire={(id) => setWires((prev) => prev.filter((w) => w.id !== id))}
-              onClearWires={() => setWires([])}
-              onSwitchTo3D={() => setSimViewMode('3d')}
-              lang={lang}
-              t={t}
-            />
-          )}
-        </div>
+        )}
       </main>
 
-      {/* Real Hardware Compile & Upload Modal (USB OTG STK500v1 / ESP / UF2 / arduino-cli) */}
+      {/* Real Hardware Verify, Compile & Upload Modal (USB OTG STK500v1 / ESP32 SLIP / UF2 / arduino-cli) */}
       <HardwareUploadModal
         open={showHardwareUpload}
         onClose={() => setShowHardwareUpload(false)}
         board={selectedBoard}
+        boards={BOARDS}
+        onSelectBoard={(id) => {
+          handleStopSim();
+          setSelectedBoardId(id);
+        }}
         files={files}
         sketchName={sketchName}
         onVerifyLocal={handleVerify}
+        lang={lang}
+      />
+
+      {/* Always-Ready Teaching Page (Pin Reference, Installed Library Guides & Upload Guide) */}
+      <TeachingModal
+        open={showTeaching}
+        onClose={() => setShowTeaching(false)}
+        boards={BOARDS}
+        selectedBoard={selectedBoard}
+        onSelectBoard={(id) => {
+          handleStopSim();
+          setSelectedBoardId(id);
+        }}
+        libraries={libraries}
+        examples={BUILTIN_EXAMPLES}
+        onLoadExample={handleLoadExample}
+        onOpenUploadModal={() => setShowHardwareUpload(true)}
         lang={lang}
       />
 
@@ -1001,6 +1113,7 @@ export default function App() {
         onChangeLayoutMode={setLayoutMode}
         buzzerAudio={buzzerAudio}
         onChangeBuzzerAudio={setBuzzerAudio}
+        onOpenTeaching={() => setShowTeaching(true)}
         t={t}
       />
     </div>

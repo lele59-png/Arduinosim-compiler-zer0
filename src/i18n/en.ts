@@ -10,6 +10,7 @@ export const en: TranslationDictionary = {
     libraries: 'Libraries',
     sketches: 'Sketches',
     plugins: 'Plugins',
+    teaching: 'Learn',
     settings: 'Settings',
   },
   actions: {

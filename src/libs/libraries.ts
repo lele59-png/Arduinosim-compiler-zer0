@@ -136,7 +136,7 @@ export const DEFAULT_LIBRARIES: ArduinoLibrary[] = [
     descriptionMs: 'Pengukuran jarak ultrasonik HC-SR04 yang pantas (ping_cm()).',
     descriptionEn: 'Fast HC-SR04 ultrasonic distance measurement (ping_cm()).',
     status: 'simulated',
-    installed: false,
+    installed: true,
     source: 'registry',
   },
   {

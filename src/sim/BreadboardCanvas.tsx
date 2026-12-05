@@ -11,10 +11,12 @@ import {
   Square,
   Trash2,
   Undo2,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import type { BoardDefinition } from '../boards/types';
+import { getBoardPinReference } from '../boards/pinReference';
 import type { ComponentDefinition, PlacedComponent, WireConnection } from '../comp/types';
 import type { TranslationDictionary } from '../i18n';
 import type { LanguageCode } from '../i18n';
@@ -113,6 +115,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
   const [pointerWorld, setPointerWorld] = useState<{ x: number; y: number } | null>(null);
   const [hoveredHoleStrip, setHoveredHoleStrip] = useState<string | null>(null);
   const [hoveredRef, setHoveredRef] = useState<string | null>(null);
+  const [hoveredBoardPin, setHoveredBoardPin] = useState<{ ref: string; pinName: string } | null>(null);
   const [selectedCompId, setSelectedCompId] = useState<string | null>(null);
   const [showPalette, setShowPalette] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 960 : true
@@ -164,9 +167,20 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
   const clientToWorld = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
     if (!svg) return { x: 0, y: 0 };
+    const ctm = svg.getScreenCTM();
+    if (ctm) {
+      const pt = svg.createSVGPoint();
+      pt.x = clientX;
+      pt.y = clientY;
+      const svgPt = pt.matrixTransform(ctm.inverse());
+      return {
+        x: (svgPt.x - pan.x) / zoom,
+        y: (svgPt.y - pan.y) / zoom,
+      };
+    }
     const rect = svg.getBoundingClientRect();
-    const vx = ((clientX - rect.left) / rect.width) * 840;
-    const vy = ((clientY - rect.top) / rect.height) * 620;
+    const vx = ((clientX - rect.left) / Math.max(1, rect.width)) * 840;
+    const vy = ((clientY - rect.top) / Math.max(1, rect.height)) * 620;
     return {
       x: (vx - pan.x) / zoom,
       y: (vy - pan.y) / zoom,
@@ -218,12 +232,11 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
 
   const handleSvgMouseUp = () => {
     if (dragRef.current?.type === 'comp' && dragRef.current.instanceId) {
-      // Snap pin 0 to breadboard hole if nearby
       const comp = components.find((c) => c.instanceId === dragRef.current?.instanceId);
       const def = comp ? definitions.find((d) => d.id === comp.defId) : null;
       if (comp && def && def.pins.length > 0) {
         const p0 = getRotatedComponentPinPos(comp, def, def.pins[0].name);
-        const hole = findNearestBreadboardHole(p0.x, p0.y, 10);
+        const hole = findNearestBreadboardHole(p0.x, p0.y, 26);
         if (hole) {
           const dx = hole.x - p0.x;
           const dy = hole.y - p0.y;
@@ -303,11 +316,14 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
   }, [definitions, paletteSearch]);
 
   const hoveredNet = hoveredRef ? netlist.nets[netlist.refToNetId[hoveredRef]] : undefined;
+  const hoveredBoardPinInfo = hoveredBoardPin
+    ? getBoardPinReference(board, hoveredBoardPin.pinName)
+    : null;
 
   return (
-    <div className="flex flex-col h-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+    <div className="flex flex-col h-full w-full bg-white dark:bg-slate-900 rounded-none overflow-hidden">
       {/* Compact Simulation Time & Wiring Toolbar */}
-      <div className="flex items-center justify-between gap-1.5 px-2 py-1 bg-slate-100 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar shrink-0">
+      <div className="safe-x flex items-center justify-between gap-1.5 px-2 py-1 bg-slate-100 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar shrink-0">
         <div className="flex items-center gap-1 shrink-0">
           {!simRunning || simPaused ? (
             <button
@@ -449,17 +465,25 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
 
       {/* Main Canvas + Component Palette + Inspector */}
       <div className="relative flex-1 flex overflow-hidden">
-        {/* Left Drawer: Component Palette */}
+        {/* Left Drawer: Component Palette (Overlay on mobile so canvas keeps full width) */}
         {showPalette && (
-          <aside className="w-48 sm:w-56 shrink-0 flex flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 overflow-hidden">
-            <div className="p-2 border-b border-slate-200 dark:border-slate-800">
+          <aside className="absolute inset-y-0 left-0 z-20 w-56 shadow-2xl md:static md:w-52 md:shadow-none shrink-0 flex flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 overflow-hidden">
+            <div className="p-2 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1.5">
               <input
                 type="text"
                 value={paletteSearch}
                 onChange={(e) => setPaletteSearch(e.target.value)}
                 placeholder={t.libs.searchPlaceholder}
-                className="w-full px-2.5 py-1.5 text-xs rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-teal-500"
+                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 outline-none focus:border-teal-500"
               />
+              <button
+                type="button"
+                onClick={() => setShowPalette(false)}
+                className="md:hidden p-1.5 rounded text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800 shrink-0"
+                title="Tutup"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
             <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
               {filteredDefs.map((def) => (
@@ -495,7 +519,8 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
           <svg
             ref={svgRef}
             viewBox="0 0 840 620"
-            className="w-full h-full touch-none cursor-grab active:cursor-grabbing"
+            preserveAspectRatio="xMidYMid meet"
+            className="w-full h-full block touch-none cursor-grab active:cursor-grabbing"
             onMouseDown={handleSvgMouseDown}
             onMouseMove={handleSvgMouseMove}
             onMouseUp={handleSvgMouseUp}
@@ -516,7 +541,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
               </pattern>
             </defs>
 
-            <rect width="840" height="620" fill="url(#benchGrid)" className="text-slate-500" />
+            <rect x="-3000" y="-3000" width="7600" height="7600" fill="url(#benchGrid)" className="text-slate-500" />
 
             <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
               {/* Breadboard Base */}
@@ -628,6 +653,10 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
                 pinStates={pinStates}
                 selectedWireStart={wireStart?.ref || null}
                 onPinClick={(ref, x, y, label) => handlePinClick(ref, x, y, label)}
+                onPinHover={(pin) => {
+                  setHoveredBoardPin(pin);
+                  setHoveredRef(pin ? pin.ref : null);
+                }}
               />
 
               {/* Placed Components */}
@@ -786,29 +815,44 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
             </button>
           </div>
 
-          {/* Live Hovered Net Voltage Probe */}
-          {hoveredNet && (
-            <div className="absolute bottom-2 left-2 px-2.5 py-1.5 rounded-md bg-slate-900/90 text-slate-100 text-xs font-mono tabular-nums pointer-events-none">
-              {t.sim.netLabel} {hoveredNet.netId} ·{' '}
-              {hoveredNet.voltage !== null ? `${hoveredNet.voltage.toFixed(2)}V` : 'FLOAT'}
-              {hoveredNet.boardPins.length > 0 ? ` · Pin ${hoveredNet.boardPins.join(', ')}` : ''}
+          {/* Live Hovered Board Pin Reference & Net Voltage Probe */}
+          {(hoveredBoardPinInfo || hoveredNet) && (
+            <div className="absolute bottom-2 left-2 max-w-[90%] px-2.5 py-1.5 rounded-md bg-slate-900/95 border border-slate-700 text-slate-100 text-[11px] font-mono tabular-nums pointer-events-none space-y-0.5 shadow-lg">
+              {hoveredBoardPinInfo && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="px-1.5 py-0.5 rounded bg-teal-600/30 text-teal-300 font-semibold text-[10px]">
+                    {lang === 'ms' ? hoveredBoardPinInfo.sectionLabelMs : hoveredBoardPinInfo.sectionLabelEn}
+                  </span>
+                  <span className="font-semibold text-white">{hoveredBoardPinInfo.refCode}</span>
+                  <span className="text-slate-300 text-[10px]">
+                    — {lang === 'ms' ? hoveredBoardPinInfo.noteMs : hoveredBoardPinInfo.noteEn}
+                  </span>
+                </div>
+              )}
+              {hoveredNet && (
+                <div className="text-slate-300">
+                  {t.sim.netLabel} {hoveredNet.netId} ·{' '}
+                  {hoveredNet.voltage !== null ? `${hoveredNet.voltage.toFixed(2)}V` : 'FLOAT'}
+                  {hoveredNet.boardPins.length > 0 ? ` · Pin ${hoveredNet.boardPins.join(', ')}` : ''}
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* Right / Bottom Inspector Panel when a component is selected */}
+        {/* Right / Overlay Inspector Panel when a component is selected */}
         {selectedComp && selectedDef && (
-          <aside className="w-60 shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-col gap-3 overflow-y-auto">
+          <aside className="absolute inset-y-0 right-0 z-20 w-64 shadow-2xl md:static md:w-60 md:shadow-none shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-col gap-3 overflow-y-auto">
             <div className="flex items-start justify-between gap-2">
-              <div>
-                <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              <div className="min-w-0">
+                <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                   {lang === 'ms' ? selectedDef.nameMs : selectedDef.name}
                 </h4>
-                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
                   {selectedComp.instanceId}
                 </p>
               </div>
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => onRotateComponent(selectedComp.instanceId)}
@@ -827,6 +871,14 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
                   title={t.sim.removeComponent}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCompId(null)}
+                  className="md:hidden p-1.5 rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  title="Tutup"
+                >
+                  <X className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -995,10 +1047,11 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
             {selectedDef.model === 'pushbutton' && (
               <button
                 type="button"
-                onMouseDown={() => onUpdateComponentRuntime(selectedComp.instanceId, { pressed: true })}
-                onMouseUp={() => onUpdateComponentRuntime(selectedComp.instanceId, { pressed: false })}
-                onMouseLeave={() => onUpdateComponentRuntime(selectedComp.instanceId, { pressed: false })}
-                className="w-full py-2 px-3 rounded-md bg-teal-600 active:bg-teal-700 text-white text-xs font-medium"
+                onPointerDown={() => onUpdateComponentRuntime(selectedComp.instanceId, { pressed: true })}
+                onPointerUp={() => onUpdateComponentRuntime(selectedComp.instanceId, { pressed: false })}
+                onPointerCancel={() => onUpdateComponentRuntime(selectedComp.instanceId, { pressed: false })}
+                onPointerLeave={() => onUpdateComponentRuntime(selectedComp.instanceId, { pressed: false })}
+                className="w-full py-2 px-3 rounded-md bg-teal-600 active:bg-teal-700 text-white text-xs font-medium touch-none select-none"
               >
                 {t.sim.pressButton}
               </button>
@@ -1106,7 +1159,7 @@ export const BreadboardCanvas: React.FC<BreadboardCanvasProps> = ({
       </div>
 
       {/* Concise Breadboard & Wire Footer */}
-      <div className="flex items-center justify-between px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+      <div className="safe-x safe-bottom flex items-center justify-between px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
         <span className="truncate">{t.sim.wireHint}</span>
         {wires.length > 0 && (
           <button

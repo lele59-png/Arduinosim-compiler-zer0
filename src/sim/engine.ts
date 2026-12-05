@@ -108,6 +108,13 @@ export class ArduinoVM {
       this.globalEnv.set(aPin, aPin);
     }
 
+    for (const dPin of this.bridge.board.dacPins || []) {
+      const key = String(dPin);
+      if (/^[A-Za-z_]/.test(key)) {
+        this.globalEnv.set(key, key);
+      }
+    }
+
     for (const [k, v] of Object.entries(this.defines)) {
       const num = Number(v);
       this.globalEnv.set(k, Number.isNaN(num) ? v.replace(/^"|"$/g, '') : num);
@@ -542,12 +549,29 @@ export class ArduinoVM {
           const pin = String(args[0]);
           const raw = Math.max(0, Math.min(255, Number(args[1]) || 0));
           const duty = raw / 255;
+          const isDacPin = (this.bridge.board.dacPins || []).some((p) => String(p) === pin);
           const prev = this.pinStates[pin] || { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
           this.pinStates[pin] = {
             ...prev,
             mode: 'OUTPUT',
             digitalOut: raw > 127 ? 1 : 0,
             pwmDuty: duty,
+            analogOutVoltage: isDacPin ? Number((duty * this.bridge.board.voltage).toFixed(3)) : undefined,
+          };
+          return 0;
+        }
+
+        case 'dacWrite': {
+          const pin = String(args[0]);
+          const raw = Math.max(0, Math.min(255, Number(args[1]) || 0));
+          const duty = raw / 255;
+          const prev = this.pinStates[pin] || { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
+          this.pinStates[pin] = {
+            ...prev,
+            mode: 'OUTPUT',
+            digitalOut: raw > 127 ? 1 : 0,
+            pwmDuty: duty,
+            analogOutVoltage: Number((duty * this.bridge.board.voltage).toFixed(3)),
           };
           return 0;
         }

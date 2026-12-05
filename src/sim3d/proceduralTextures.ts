@@ -15,6 +15,16 @@ function configureDataTex(tex: THREE.CanvasTexture, maxAniso: number): THREE.Can
   return tex;
 }
 
+function shiftHexColor(hex: string, amount: number): string {
+  const clean = hex.replace('#', '');
+  const n = parseInt(clean, 16);
+  if (Number.isNaN(n)) return '#0f766e';
+  const r = Math.max(0, Math.min(255, ((n >> 16) & 255) + amount));
+  const g = Math.max(0, Math.min(255, ((n >> 8) & 255) + amount));
+  const b = Math.max(0, Math.min(255, (n & 255) + amount));
+  return `rgb(${r},${g},${b})`;
+}
+
 export function createWorkbenchMatTextures(maxAniso: number): {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
@@ -23,7 +33,6 @@ export function createWorkbenchMatTextures(maxAniso: number): {
   const w = 1024;
   const h = 1024;
 
-  // Color map: Deep teal-slate ESD anti-static bench mat with ruler & grid markings
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
@@ -32,7 +41,6 @@ export function createWorkbenchMatTextures(maxAniso: number): {
   ctx.fillStyle = '#14242b';
   ctx.fillRect(0, 0, w, h);
 
-  // Micro-speckle silicone grain
   for (let i = 0; i < 14000; i++) {
     const x = (i * 733) % w;
     const y = (i * 499 + Math.floor(i / 20) * 17) % h;
@@ -40,7 +48,6 @@ export function createWorkbenchMatTextures(maxAniso: number): {
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Sub-grid (every 16px)
   ctx.strokeStyle = 'rgba(148, 197, 204, 0.08)';
   ctx.lineWidth = 1;
   for (let x = 0; x <= w; x += 16) {
@@ -56,7 +63,6 @@ export function createWorkbenchMatTextures(maxAniso: number): {
     ctx.stroke();
   }
 
-  // Major 64px metric grid
   ctx.strokeStyle = 'rgba(148, 210, 214, 0.18)';
   ctx.lineWidth = 1.5;
   for (let x = 0; x <= w; x += 64) {
@@ -72,7 +78,6 @@ export function createWorkbenchMatTextures(maxAniso: number): {
     ctx.stroke();
   }
 
-  // Border frame & metric ruler markings along bottom edge
   ctx.strokeStyle = 'rgba(45, 212, 191, 0.32)';
   ctx.lineWidth = 3;
   ctx.strokeRect(24, 24, w - 48, h - 48);
@@ -85,9 +90,8 @@ export function createWorkbenchMatTextures(maxAniso: number): {
     ctx.fillText(`${cm * 10}mm`, rx - 14, h - 52);
   }
   ctx.font = '600 16px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText('ESD WORKBENCH MAT · 10⁶–10⁹ Ω/sq', 42, 54);
+  ctx.fillText('ESD WORKBENCH MAT · METRIC CALIBRATION 10⁶–10⁹ Ω/sq', 42, 54);
 
-  // Bump & roughness map for realistic silicone mat feel
   const b = document.createElement('canvas');
   b.width = 512;
   b.height = 512;
@@ -105,7 +109,7 @@ export function createWorkbenchMatTextures(maxAniso: number): {
   r.width = 512;
   r.height = 512;
   const rctx = r.getContext('2d')!;
-  rctx.fillStyle = '#c8c8c8'; // ~0.78 matte silicone roughness
+  rctx.fillStyle = '#c8c8c8';
   rctx.fillRect(0, 0, 512, 512);
   rctx.strokeStyle = '#a8a8a8';
   rctx.lineWidth = 1;
@@ -120,10 +124,11 @@ export function createWorkbenchMatTextures(maxAniso: number): {
     rctx.stroke();
   }
 
-  const map = configureColorTex(new THREE.CanvasTexture(c), maxAniso);
-  const bumpMap = configureDataTex(new THREE.CanvasTexture(b), maxAniso);
-  const roughnessMap = configureDataTex(new THREE.CanvasTexture(r), maxAniso);
-  return { map, bumpMap, roughnessMap };
+  return {
+    map: configureColorTex(new THREE.CanvasTexture(c), maxAniso),
+    bumpMap: configureDataTex(new THREE.CanvasTexture(b), maxAniso),
+    roughnessMap: configureDataTex(new THREE.CanvasTexture(r), maxAniso),
+  };
 }
 
 export function createBrushedMetalBumpMap(maxAniso: number): THREE.CanvasTexture {
@@ -144,7 +149,7 @@ export function createBrushedMetalBumpMap(maxAniso: number): THREE.CanvasTexture
 export function createArduinoPcbTexture(
   board: BoardDefinition,
   maxAniso: number
-): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+): { map: THREE.CanvasTexture; bottomMap: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
   const w = 1024;
   const h = 720;
   const c = document.createElement('canvas');
@@ -152,19 +157,14 @@ export function createArduinoPcbTexture(
   c.height = h;
   const ctx = c.getContext('2d')!;
 
-  const palette: Record<string, { base: string; trace: string }> = {
-    esp32: { base: '#1e242b', trace: '#2b343f' },
-    esp8266: { base: '#1b2028', trace: '#28313d' },
-    pico: { base: '#065f46', trace: '#047857' },
-    bluepill: { base: '#1d4ed8', trace: '#2563eb' },
-  };
-  const colors = palette[board.id] || { base: '#0b5d61', trace: '#0f766e' };
+  const baseColor = board.pcbColor || '#0b5d61';
+  const traceColor = shiftHexColor(baseColor, 18);
 
-  // Solder mask base
-  ctx.fillStyle = colors.base;
+  // Top Solder Mask Base
+  ctx.fillStyle = baseColor;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle fiberglass weave pattern
+  // FR4 weave shimmer
   ctx.strokeStyle = 'rgba(255,255,255,0.03)';
   ctx.lineWidth = 1;
   for (let i = 0; i < w; i += 8) {
@@ -180,72 +180,84 @@ export function createArduinoPcbTexture(
     ctx.stroke();
   }
 
-  // Copper routing traces under solder mask
-  ctx.strokeStyle = colors.trace;
+  // Realistic differential copper traces & vias under solder mask
+  ctx.strokeStyle = traceColor;
   ctx.lineWidth = 5;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  for (let i = 0; i < 14; i++) {
-    const px = 140 + i * 54;
+  for (let i = 0; i < 15; i++) {
+    const px = 96 + i * 58;
     ctx.beginPath();
-    ctx.moveTo(px, 54);
-    ctx.lineTo(px, 160);
-    ctx.lineTo(440 + (i - 7) * 14, 280);
-    ctx.lineTo(440 + (i - 7) * 14, 340);
+    ctx.moveTo(px, 50);
+    ctx.lineTo(px, 145);
+    ctx.lineTo(420 + (i - 7) * 16, 275);
+    ctx.lineTo(420 + (i - 7) * 16, 355);
     ctx.stroke();
   }
-  for (let i = 0; i < 10; i++) {
-    const px = 160 + i * 74;
+  for (let i = 0; i < 12; i++) {
+    const px = 116 + i * 74;
     ctx.beginPath();
-    ctx.moveTo(px, 665);
-    ctx.lineTo(px, 540);
-    ctx.lineTo(460 + (i - 5) * 18, 430);
+    ctx.moveTo(px, 670);
+    ctx.lineTo(px, 548);
+    ctx.lineTo(450 + (i - 6) * 18, 430);
     ctx.stroke();
   }
 
-  // White silkscreen border & graphics
+  // White Silkscreen Border & Manufacturer Graphics
   ctx.strokeStyle = 'rgba(248, 250, 252, 0.88)';
   ctx.lineWidth = 3;
   ctx.strokeRect(18, 18, w - 36, h - 36);
 
-  // Title silkscreen
   ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 38px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(board.name.toUpperCase(), 240, 225);
+  ctx.font = 'bold 34px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(board.name.toUpperCase(), 215, 224);
 
-  ctx.font = '600 20px "JetBrains Mono", monospace';
-  ctx.fillStyle = 'rgba(226, 232, 240, 0.9)';
-  ctx.fillText(`${board.mcu.toUpperCase()} · ${(board.clockHz / 1e6).toFixed(0)}MHz · ${board.voltage}V`, 240, 260);
-  ctx.fillText(`FLASH ${board.flashKB}KB · SRAM ${board.sramKB}KB`, 240, 290);
+  ctx.font = '600 18px "JetBrains Mono", monospace';
+  ctx.fillStyle = 'rgba(226, 232, 240, 0.92)';
+  ctx.fillText(
+    `${board.mcu.toUpperCase()} · ${(board.clockHz / 1e6).toFixed(0)}MHz · ${board.voltage}V LOGIC`,
+    215,
+    256
+  );
+  ctx.fillText(
+    `${board.dimensionsMm.length}×${board.dimensionsMm.width}mm · FLASH ${board.flashKB}KB`,
+    215,
+    284
+  );
 
-  // Pin Header Silkscreen Labels (Top row)
+  // Pin Header Gold ENIG Rings & White Silkscreen Labels (Top row)
   const topList = ['GND', ...board.digitalPins.slice(0, 14).map((p) => String(p))];
-  ctx.font = 'bold 18px "JetBrains Mono", monospace';
+  const topStep = topList.length > 1 ? Math.min(58, (w - 196) / (topList.length - 1)) : 58;
+  ctx.font = 'bold 17px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
   topList.forEach((pin, idx) => {
-    const px = 98 + idx * 59;
-    // Gold pad ring
+    const px = 98 + idx * topStep;
     ctx.fillStyle = '#eab308';
     ctx.beginPath();
-    ctx.arc(px, 50, 13, 0, Math.PI * 2);
+    ctx.arc(px, 50, 12, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
     ctx.arc(px, 50, 6, 0, Math.PI * 2);
     ctx.fill();
 
-    // Label
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(pin, px, 94);
+    ctx.fillText(pin, px, 90);
   });
 
-  // Bottom Header Labels
-  const botList = ['3.3V', '5V', 'GND', 'VIN', ...board.analogPins.slice(0, 6)];
+  // Bottom Header Gold ENIG Rings & Silkscreen
+  const analogList = board.analogPins.slice(0, 6);
+  const extraDac = (board.dacPins || [])
+    .map((d) => String(d))
+    .filter((d) => !topList.includes(d) && !analogList.includes(d))
+    .slice(0, 2);
+  const botList = ['3.3V', '5V', 'GND', 'VIN', ...analogList, ...extraDac];
+  const botStep = botList.length > 1 ? Math.min(80, (w - 220) / (botList.length - 1)) : 80;
   botList.forEach((pin, idx) => {
-    const px = 116 + idx * 82;
+    const px = 110 + idx * botStep;
     ctx.fillStyle = '#eab308';
     ctx.beginPath();
-    ctx.arc(px, 670, 13, 0, Math.PI * 2);
+    ctx.arc(px, 670, 12, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
@@ -253,35 +265,82 @@ export function createArduinoPcbTexture(
     ctx.fill();
 
     ctx.fillStyle = '#ffffff';
-    ctx.fillText(pin, px, 634);
+    ctx.fillText(pin, px, 636);
   });
 
-  // Mounting holes with copper rings
+  // Mounting Holes
   const mounts = [
-    [48, 52],
-    [976, 52],
-    [48, 668],
-    [976, 668],
+    [46, 50],
+    [978, 50],
+    [46, 670],
+    [978, 670],
   ];
   mounts.forEach(([mx, my]) => {
     ctx.fillStyle = '#facc15';
     ctx.beginPath();
-    ctx.arc(mx, my, 20, 0, Math.PI * 2);
+    ctx.arc(mx, my, 19, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
-    ctx.arc(mx, my, 11, 0, Math.PI * 2);
+    ctx.arc(mx, my, 10, 0, Math.PI * 2);
     ctx.fill();
   });
 
-  // Bump map highlighting traces & silkscreen
+  // Bottom PCB Texture (Copper Ground Pour + Through-hole Solder Joints + Certification Markings)
+  const bot = document.createElement('canvas');
+  bot.width = w;
+  bot.height = h;
+  const botCtx = bot.getContext('2d')!;
+  botCtx.fillStyle = baseColor;
+  botCtx.fillRect(0, 0, w, h);
+
+  botCtx.strokeStyle = traceColor;
+  botCtx.lineWidth = 4;
+  for (let i = 0; i < 16; i++) {
+    botCtx.beginPath();
+    botCtx.moveTo(110 + i * 54, 120);
+    botCtx.lineTo(180 + i * 44, 580);
+    botCtx.stroke();
+  }
+
+  // Silver solder pads along bottom header rows
+  topList.forEach((_, idx) => {
+    const px = 98 + idx * topStep;
+    botCtx.fillStyle = '#cbd5e1';
+    botCtx.beginPath();
+    botCtx.arc(px, 50, 13, 0, Math.PI * 2);
+    botCtx.fill();
+    botCtx.fillStyle = '#e2e8f0';
+    botCtx.beginPath();
+    botCtx.arc(px, 50, 7, 0, Math.PI * 2);
+    botCtx.fill();
+  });
+  botList.forEach((_, idx) => {
+    const px = 110 + idx * botStep;
+    botCtx.fillStyle = '#cbd5e1';
+    botCtx.beginPath();
+    botCtx.arc(px, 670, 13, 0, Math.PI * 2);
+    botCtx.fill();
+  });
+
+  botCtx.strokeStyle = 'rgba(248, 250, 252, 0.75)';
+  botCtx.lineWidth = 2;
+  botCtx.strokeRect(24, 24, w - 48, h - 48);
+  botCtx.fillStyle = 'rgba(248, 250, 252, 0.85)';
+  botCtx.font = 'bold 28px "Plus Jakarta Sans", sans-serif';
+  botCtx.textAlign = 'center';
+  botCtx.fillText(`${board.name.toUpperCase()} — BOTTOM COPPER LAYER`, w / 2, h / 2 - 14);
+  botCtx.font = '600 18px "JetBrains Mono", monospace';
+  botCtx.fillText(`CE · FCC · RoHS · ${board.mcu.toUpperCase()} (${board.accuracy.toUpperCase()})`, w / 2, h / 2 + 22);
+
+  // Bump map highlighting traces & pads
   const b = document.createElement('canvas');
   b.width = 512;
   b.height = 360;
   const bctx = b.getContext('2d')!;
   bctx.fillStyle = '#7c7c7c';
   bctx.fillRect(0, 0, 512, 360);
-  bctx.strokeStyle = '#a4a4a4';
+  bctx.strokeStyle = '#a8a8a8';
   bctx.lineWidth = 3;
   for (let i = 0; i < 14; i++) {
     const px = 70 + i * 27;
@@ -294,8 +353,35 @@ export function createArduinoPcbTexture(
 
   return {
     map: configureColorTex(new THREE.CanvasTexture(c), maxAniso),
+    bottomMap: configureColorTex(new THREE.CanvasTexture(bot), maxAniso),
     bumpMap: configureDataTex(new THREE.CanvasTexture(b), maxAniso),
   };
+}
+
+export function createRfShieldTexture(label: string, maxAniso: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#cfd6de';
+  ctx.fillRect(0, 0, 256, 256);
+
+  for (let y = 0; y < 256; y += 2) {
+    ctx.fillStyle = y % 4 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)';
+    ctx.fillRect(0, y, 256, 1);
+  }
+  ctx.strokeStyle = '#94a3b8';
+  ctx.lineWidth = 8;
+  ctx.strokeRect(10, 10, 236, 236);
+
+  ctx.fillStyle = '#334155';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 24px "JetBrains Mono", monospace';
+  ctx.fillText(label.slice(0, 14), 128, 108);
+  ctx.font = '600 16px "JetBrains Mono", monospace';
+  ctx.fillText('2.4GHz RF SHIELD', 128, 142);
+  ctx.fillText('FCC ID CERTIFIED', 128, 174);
+  return configureColorTex(new THREE.CanvasTexture(c), maxAniso);
 }
 
 export function createBreadboardTextures(maxAniso: number): {
@@ -309,11 +395,9 @@ export function createBreadboardTextures(maxAniso: number): {
   c.height = h;
   const ctx = c.getContext('2d')!;
 
-  // Warm matte ABS off-white plastic
   ctx.fillStyle = '#f1efe7';
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle plastic micro-texture
   for (let i = 0; i < 9000; i++) {
     const x = (i * 613) % w;
     const y = (i * 397) % h;
@@ -321,19 +405,16 @@ export function createBreadboardTextures(maxAniso: number): {
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Top power rail lines (+ Red, - Blue)
   ctx.fillStyle = '#dc2626';
   ctx.fillRect(24, 14, w - 48, 4);
   ctx.fillStyle = '#2563eb';
   ctx.fillRect(24, 72, w - 48, 4);
 
-  // Bottom power rail lines
   ctx.fillStyle = '#dc2626';
   ctx.fillRect(24, 434, w - 48, 4);
   ctx.fillStyle = '#2563eb';
   ctx.fillRect(24, 492, w - 48, 4);
 
-  // + and - rail symbols
   ctx.font = 'bold 20px "JetBrains Mono", monospace';
   ctx.fillStyle = '#dc2626';
   ctx.fillText('+', 10, 38);
@@ -347,14 +428,12 @@ export function createBreadboardTextures(maxAniso: number): {
   ctx.fillText('−', 10, 486);
   ctx.fillText('−', w - 22, 486);
 
-  // Center ravine channel shading
   ctx.fillStyle = '#dedbd0';
   ctx.fillRect(18, 244, w - 36, 24);
   ctx.strokeStyle = '#c5c1b4';
   ctx.lineWidth = 2;
   ctx.strokeRect(18, 244, w - 36, 24);
 
-  // Row letters (a-e, f-j)
   const topRows = ['a', 'b', 'c', 'd', 'e'];
   const botRows = ['f', 'g', 'h', 'i', 'j'];
   ctx.fillStyle = '#475569';
@@ -370,7 +449,6 @@ export function createBreadboardTextures(maxAniso: number): {
     ctx.fillText(lbl, w - 20, ry + 5);
   });
 
-  // Column numbers (1, 5, 10, 15, 20, 25, 30)
   ctx.textAlign = 'center';
   ctx.font = 'bold 15px "JetBrains Mono", monospace';
   for (let col = 1; col <= 30; col++) {
@@ -381,7 +459,6 @@ export function createBreadboardTextures(maxAniso: number): {
     }
   }
 
-  // Bump map: recessed ravine & subtle ABS grain
   const b = document.createElement('canvas');
   b.width = 512;
   b.height = 256;
@@ -398,16 +475,16 @@ export function createBreadboardTextures(maxAniso: number): {
 }
 
 const RESISTOR_COLORS = [
-  '#1e293b', // 0 Black
-  '#78350f', // 1 Brown
-  '#dc2626', // 2 Red
-  '#ea580c', // 3 Orange
-  '#eab308', // 4 Yellow
-  '#16a34a', // 5 Green
-  '#2563eb', // 6 Blue
-  '#9333ea', // 7 Violet
-  '#64748b', // 8 Grey
-  '#f8fafc', // 9 White
+  '#1e293b',
+  '#78350f',
+  '#dc2626',
+  '#ea580c',
+  '#eab308',
+  '#16a34a',
+  '#2563eb',
+  '#9333ea',
+  '#64748b',
+  '#f8fafc',
 ];
 
 export function createResistorBandTexture(ohm: number, maxAniso: number): THREE.CanvasTexture {
@@ -416,11 +493,9 @@ export function createResistorBandTexture(ohm: number, maxAniso: number): THREE.
   c.height = 128;
   const ctx = c.getContext('2d')!;
 
-  // Beige ceramic lacquer base
   ctx.fillStyle = '#e7cfa0';
   ctx.fillRect(0, 0, 256, 128);
 
-  // Subtle shading gradient along cylinder
   const grad = ctx.createLinearGradient(0, 0, 0, 128);
   grad.addColorStop(0, 'rgba(255,255,255,0.22)');
   grad.addColorStop(0.5, 'rgba(0,0,0,0)');
@@ -428,7 +503,6 @@ export function createResistorBandTexture(ohm: number, maxAniso: number): THREE.
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 128);
 
-  // Compute 4-band EIA code
   const val = Math.max(10, Math.round(ohm));
   const str = String(val);
   const d1 = Number(str[0]) || 1;
@@ -439,13 +513,58 @@ export function createResistorBandTexture(ohm: number, maxAniso: number): THREE.
     { x: 56, w: 16, col: RESISTOR_COLORS[d1] },
     { x: 90, w: 16, col: RESISTOR_COLORS[d2] },
     { x: 124, w: 16, col: RESISTOR_COLORS[mult] },
-    { x: 184, w: 14, col: '#d4af37' }, // Gold 5%
+    { x: 184, w: 14, col: '#d4af37' },
   ];
   bands.forEach((b) => {
     ctx.fillStyle = b.col;
     ctx.fillRect(b.x, 0, b.w, 128);
   });
 
+  return configureColorTex(new THREE.CanvasTexture(c), maxAniso);
+}
+
+export function createElectrolyticSleeveTexture(capUf: number, maxAniso: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#111827';
+  ctx.fillRect(0, 0, 256, 128);
+
+  // Polarity silver-grey negative stripe
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(190, 0, 42, 128);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 28px "JetBrains Mono", monospace';
+  ctx.fillText('−', 202, 42);
+  ctx.fillText('−', 202, 92);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 24px "JetBrains Mono", monospace';
+  ctx.fillText(`${capUf}µF`, 24, 54);
+  ctx.font = '600 18px "JetBrains Mono", monospace';
+  ctx.fillText('25V 105°C', 24, 88);
+  return configureColorTex(new THREE.CanvasTexture(c), maxAniso);
+}
+
+export function createBattery9VTexture(maxAniso: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#18181b';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillStyle = '#d97706';
+  ctx.fillRect(0, 0, 92, 256);
+  ctx.fillStyle = '#fef3c7';
+  ctx.font = 'bold 42px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('9V', 120, 108);
+  ctx.font = 'bold 22px "JetBrains Mono", monospace';
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillText('ALKALINE', 110, 146);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '600 18px "JetBrains Mono", monospace';
+  ctx.fillText('+    6LR61    −', 102, 210);
   return configureColorTex(new THREE.CanvasTexture(c), maxAniso);
 }
 
@@ -476,7 +595,6 @@ export function createAcousticMeshTexture(maxAniso: number): THREE.CanvasTexture
   ctx.fillStyle = '#1e293b';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Hex/grid acoustic perforations
   ctx.fillStyle = '#94a3b8';
   for (let y = 16; y < 240; y += 14) {
     for (let x = 16; x < 240; x += 14) {
@@ -489,7 +607,6 @@ export function createAcousticMeshTexture(maxAniso: number): THREE.CanvasTexture
       }
     }
   }
-  // Silver ring rim
   ctx.strokeStyle = '#cbd5e1';
   ctx.lineWidth = 14;
   ctx.beginPath();
@@ -526,7 +643,6 @@ export function createLdrFaceTexture(maxAniso: number): THREE.CanvasTexture {
   ctx.fillStyle = '#fef3c7';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Serpentine CdS photoresistor trace
   ctx.strokeStyle = '#b91c1c';
   ctx.lineWidth = 14;
   ctx.lineCap = 'round';
@@ -550,7 +666,6 @@ export function createRfidCoilTexture(maxAniso: number): THREE.CanvasTexture {
   ctx.fillStyle = '#1d4ed8';
   ctx.fillRect(0, 0, 512, 384);
 
-  // Spiral copper PCB planar coil
   ctx.strokeStyle = '#60a5fa';
   ctx.lineWidth = 5;
   for (let i = 0; i < 5; i++) {
@@ -605,7 +720,6 @@ export function drawLcdScreen(
   ctx.fillStyle = backlight ? '#74a116' : '#243018';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Subtle 16x2 character cell grid
   for (let row = 0; row < 2; row++) {
     for (let col = 0; col < 16; col++) {
       ctx.fillStyle = backlight ? 'rgba(15, 28, 5, 0.08)' : 'rgba(0, 0, 0, 0.14)';
@@ -629,5 +743,24 @@ export function drawOledScreen(canvas: HTMLCanvasElement, lines: string[]) {
   ctx.textBaseline = 'top';
   lines.slice(0, 5).forEach((ln, idx) => {
     ctx.fillText(ln.slice(0, 18), 14, 14 + idx * 24);
+  });
+}
+
+export function drawTftScreen(canvas: HTMLCanvasElement, lines: string[], lit: boolean) {
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = lit ? '#031525' : '#090d14';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!lit) return;
+
+  ctx.strokeStyle = '#0ea5e9';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(8, 8, canvas.width - 16, canvas.height - 16);
+
+  ctx.fillStyle = '#22d3ee';
+  ctx.font = 'bold 22px "JetBrains Mono", monospace';
+  ctx.textBaseline = 'top';
+  const list = lines.length > 0 ? lines : ['ILI9341 320x240', 'SPI TFT PANEL'];
+  list.slice(0, 6).forEach((ln, idx) => {
+    ctx.fillText(ln.slice(0, 22), 20, 22 + idx * 30);
   });
 }

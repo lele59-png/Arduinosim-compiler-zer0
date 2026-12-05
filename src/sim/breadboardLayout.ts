@@ -1,4 +1,4 @@
-import type { BoardDefinition } from '../boards/types';
+import type { BoardDefinition, PinFunctionTag } from '../boards/types';
 import type { ComponentDefinition, PlacedComponent } from '../comp/types';
 
 export const BB_ORIGIN_X = 280;
@@ -68,6 +68,7 @@ export interface BoardPinPos {
   x: number;
   y: number;
   side: 'top' | 'bottom';
+  functions: PinFunctionTag[];
 }
 
 export const BOARD_X = 36;
@@ -75,27 +76,71 @@ export const BOARD_Y = 230;
 export const BOARD_W = 212;
 export const BOARD_H = 148;
 
+export function getBoardPinCapabilities(
+  board: BoardDefinition,
+  pinName: string
+): PinFunctionTag[] {
+  const tags: PinFunctionTag[] = [];
+  if (pinName === 'GND' || pinName === 'GND2') return ['GND'];
+  if (pinName === '5V' || pinName === '3.3V' || pinName === 'VIN') return ['POWER'];
+
+  const isDigital = board.digitalPins.some((p) => String(p) === pinName);
+  const isAnalog = board.analogPins.includes(pinName);
+  const isPwm = board.pwmPins.some((p) => String(p) === pinName);
+  const isDac = (board.dacPins || []).some((p) => String(p) === pinName);
+
+  if (isDigital) tags.push('GPIO');
+  if (isPwm) tags.push('PWM');
+  if (isAnalog) tags.push('ADC');
+  if (isDac) tags.push('DAC');
+
+  if (String(board.i2c.sda) === pinName || String(board.i2c.scl) === pinName) {
+    tags.push('I2C');
+  }
+  if (
+    String(board.spi.mosi) === pinName ||
+    String(board.spi.miso) === pinName ||
+    String(board.spi.sck) === pinName ||
+    String(board.spi.ss) === pinName
+  ) {
+    tags.push('SPI');
+  }
+  if (board.uart.some((u) => String(u.tx) === pinName || String(u.rx) === pinName)) {
+    tags.push('UART');
+  }
+
+  return tags.length > 0 ? tags : ['GPIO'];
+}
+
 export function getBoardPins(board: BoardDefinition): BoardPinPos[] {
   const pins: BoardPinPos[] = [];
-  // Top header: up to 14 digital pins (or subset cleanly spaced)
   const topList = board.digitalPins.slice(0, 14).map((p) => String(p));
   const topPins = ['GND', ...topList];
+  const topStep = topPins.length > 1 ? Math.min(12.2, (BOARD_W - 28) / (topPins.length - 1)) : 12.2;
+
   topPins.forEach((p, idx) => {
-    const x = BOARD_X + 20 + idx * 12.2;
+    const x = BOARD_X + 18 + idx * topStep;
     pins.push({
       pinName: p,
       ref: `board:${p}`,
       x,
       y: BOARD_Y + 12,
       side: 'top',
+      functions: getBoardPinCapabilities(board, p),
     });
   });
 
-  // Bottom header: Power + Analog pins
+  // Bottom header: Power + Analog + DAC pins
   const analogList = board.analogPins.slice(0, 6);
-  const botPins = ['3.3V', '5V', 'GND2', 'VIN', ...analogList];
+  const extraDac = (board.dacPins || [])
+    .map((d) => String(d))
+    .filter((d) => !topPins.includes(d) && !analogList.includes(d))
+    .slice(0, 2);
+  const botPins = ['3.3V', '5V', 'GND2', 'VIN', ...analogList, ...extraDac];
+  const botStep = botPins.length > 1 ? Math.min(17, (BOARD_W - 32) / (botPins.length - 1)) : 17;
+
   botPins.forEach((p, idx) => {
-    const x = BOARD_X + 24 + idx * 17;
+    const x = BOARD_X + 20 + idx * botStep;
     const normalized = p === 'GND2' ? 'GND' : p;
     pins.push({
       pinName: normalized,
@@ -103,6 +148,7 @@ export function getBoardPins(board: BoardDefinition): BoardPinPos[] {
       x,
       y: BOARD_Y + BOARD_H - 12,
       side: 'bottom',
+      functions: getBoardPinCapabilities(board, normalized),
     });
   });
 
@@ -142,4 +188,105 @@ export function findNearestBreadboardHole(x: number, y: number, maxDist = 9): Br
     }
   }
   return best;
+}
+
+export function getHoleByRef(ref: string): BreadboardHole | undefined {
+  return BREADBOARD_HOLES.find((h) => h.ref === ref);
+}
+
+export function isComponentOnBreadboard(
+  comp: PlacedComponent,
+  def: ComponentDefinition
+): boolean {
+  for (const p of def.pins) {
+    const pos = getRotatedComponentPinPos(comp, def, p.name);
+    if (findNearestBreadboardHole(pos.x, pos.y, 11)) {
+      return true;
+    }
+  }
+  const cx = comp.x + def.width / 2;
+  const cy = comp.y + def.height / 2;
+  return (
+    cx >= BB_ORIGIN_X &&
+    cx <= BB_ORIGIN_X + BB_WIDTH &&
+    cy >= BB_ORIGIN_Y &&
+    cy <= BB_ORIGIN_Y + BB_HEIGHT
+  );
+}
+
+export function findFreeBreadboardPlacement(
+  def: ComponentDefinition,
+  existing: PlacedComponent[],
+  definitions: ComponentDefinition[]
+): { x: number; y: number } {
+  const pin0 = def.pins[0];
+  if (!pin0) {
+    return { x: BB_ORIGIN_X + 40, y: BB_ORIGIN_Y + 60 };
+  }
+
+  const occupiedTopCols = new Set<number>();
+  const occupiedBotCols = new Set<number>();
+  for (const c of existing) {
+    const cDef = definitions.find((d) => d.id === c.defId);
+    if (!cDef) continue;
+    for (const p of cDef.pins) {
+      const pos = getRotatedComponentPinPos(c, cDef, p.name);
+      const h = findNearestBreadboardHole(pos.x, pos.y, 10);
+      if (h) {
+        if (['A', 'B', 'C', 'D', 'E'].includes(h.rowLabel)) {
+          occupiedTopCols.add(h.col);
+        } else if (['F', 'G', 'H', 'I', 'J'].includes(h.rowLabel)) {
+          occupiedBotCols.add(h.col);
+        }
+      }
+    }
+  }
+
+  const minPx = Math.min(...def.pins.map((p) => p.x));
+  const maxPx = Math.max(...def.pins.map((p) => p.x));
+  const spanCols = Math.max(1, Math.round((maxPx - minPx) / BB_PITCH) + 1);
+
+  const candidateRows =
+    def.model === 'pushbutton'
+      ? ['E']
+      : def.model === 'seven_seg'
+        ? ['C', 'D', 'B', 'E']
+        : ['D', 'E', 'C', 'J', 'I'];
+
+  const straddlesRavine = def.model === 'pushbutton' || def.model === 'seven_seg';
+
+  for (const rowKey of candidateRows) {
+    const isTopRow = ['A', 'B', 'C', 'D', 'E'].includes(rowKey);
+    for (let col = 4; col <= BB_COLS - spanCols; col++) {
+      let clash = false;
+      for (let dc = 0; dc < spanCols; dc++) {
+        const c = col + dc;
+        if (straddlesRavine) {
+          if (occupiedTopCols.has(c) || occupiedBotCols.has(c)) {
+            clash = true;
+            break;
+          }
+        } else if (isTopRow ? occupiedTopCols.has(c) : occupiedBotCols.has(c)) {
+          clash = true;
+          break;
+        }
+      }
+      if (!clash) {
+        const hole = getHoleByRef(`bb:${rowKey}_${col}`);
+        if (hole) {
+          return {
+            x: hole.x - pin0.x,
+            y: hole.y - pin0.y,
+          };
+        }
+      }
+    }
+  }
+
+  const fallbackRow = def.model === 'seven_seg' ? 'C' : 'E';
+  const fallbackHole = getHoleByRef(`bb:${fallbackRow}_10`)!;
+  return {
+    x: fallbackHole.x - pin0.x,
+    y: fallbackHole.y - pin0.y,
+  };
 }

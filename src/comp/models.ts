@@ -263,6 +263,101 @@ export function evaluateComponentBehavior(
       break;
     }
 
+    case 'capacitor': {
+      const p1 = def.pins[0]?.name || 'P1';
+      const p2 = def.pins[1]?.name || 'P2';
+      const v1 = ctx.getPinVoltage(comp.instanceId, p1);
+      const v2 = ctx.getPinVoltage(comp.instanceId, p2);
+      next.voltageDrop = v1 !== null && v2 !== null ? Number(Math.abs(v1 - v2).toFixed(2)) : 0;
+      next.currentMa = 0;
+      break;
+    }
+
+    case 'diode': {
+      const vA = ctx.getPinVoltage(comp.instanceId, 'A');
+      const vK = ctx.getPinVoltage(comp.instanceId, 'K');
+      const conducting = vA !== null && vK !== null && vA - vK >= 0.65;
+      next.conducting = conducting;
+      next.voltageDrop = conducting && vA !== null && vK !== null ? Number((vA - vK).toFixed(2)) : 0;
+      next.currentMa = conducting ? 15 : 0;
+      break;
+    }
+
+    case 'transistor': {
+      const vB = ctx.getPinVoltage(comp.instanceId, 'B');
+      const vE = ctx.getPinVoltage(comp.instanceId, 'E');
+      const conducting = vB !== null && (vE === null || vB - vE >= 0.7);
+      next.conducting = conducting;
+      next.currentMa = conducting ? 25 : 0;
+      break;
+    }
+
+    case 'mosfet': {
+      const vG = ctx.getPinVoltage(comp.instanceId, 'G');
+      const vS = ctx.getPinVoltage(comp.instanceId, 'S');
+      const conducting = vG !== null && (vS === null || vG - vS >= 1.8);
+      next.conducting = conducting;
+      next.currentMa = conducting ? 180 : 0;
+      break;
+    }
+
+    case 'stepper': {
+      const vcc = ctx.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = ctx.getPinVoltage(comp.instanceId, 'GND');
+      const in1 = (ctx.getPinVoltage(comp.instanceId, 'IN1') ?? 0) > 2.0 ? 1 : 0;
+      const in2 = (ctx.getPinVoltage(comp.instanceId, 'IN2') ?? 0) > 2.0 ? 1 : 0;
+      const in3 = (ctx.getPinVoltage(comp.instanceId, 'IN3') ?? 0) > 2.0 ? 1 : 0;
+      const in4 = (ctx.getPinVoltage(comp.instanceId, 'IN4') ?? 0) > 2.0 ? 1 : 0;
+      const activeCoils = in1 + in2 + in3 + in4;
+      if (vcc !== null && vcc >= 3.0 && gnd !== null && gnd < 1.0 && activeCoils > 0) {
+        const phase = in1 * 1 + in2 * 2 + in3 * 4 + in4 * 8;
+        const stepDelta = phase % 2 === 0 ? 4 : 6;
+        next.angleDeg = ((prev.angleDeg ?? 0) + stepDelta) % 360;
+        next.currentMa = activeCoils * 45;
+      } else {
+        next.currentMa = 0;
+      }
+      break;
+    }
+
+    case 'tft_ili9341': {
+      const vcc = ctx.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = ctx.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.8 && gnd !== null && gnd < 1.0;
+      if (powered) {
+        next.tftLines = ctx.oledLines.length > 0 ? ctx.oledLines : ['ILI9341 320x240', 'SPI READY'];
+        next.lcdBacklight = true;
+        next.currentMa = 42;
+      } else {
+        next.tftLines = [];
+        next.lcdBacklight = false;
+        next.currentMa = 0;
+      }
+      break;
+    }
+
+    case 'battery': {
+      next.voltageDrop = Number(comp.params.voltage ?? def.params.voltage ?? 9);
+      next.currentMa = 0;
+      break;
+    }
+
+    case 'power_supply': {
+      next.voltageDrop = Number(comp.params.railVoltage ?? def.params.railVoltage ?? 5);
+      next.currentMa = 12;
+      break;
+    }
+
+    case 'bluetooth_hc05':
+    case 'wifi_esp01': {
+      const vcc = ctx.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = ctx.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.8 && gnd !== null && gnd < 1.0;
+      next.rfActive = powered;
+      next.currentMa = powered ? (def.model === 'wifi_esp01' ? 75 : 35) : 0;
+      break;
+    }
+
     case 'rfid_rc522': {
       const vcc = ctx.getPinVoltage(comp.instanceId, '3.3V');
       const gnd = ctx.getPinVoltage(comp.instanceId, 'GND');

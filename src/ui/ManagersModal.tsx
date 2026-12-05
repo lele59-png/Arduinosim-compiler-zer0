@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  BookOpen,
   Check,
   Cpu,
   Download,
@@ -13,6 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { getBoardPinReferenceSummary } from '../boards/pinReference';
 import type { BoardDefinition } from '../boards/types';
 import { parseCustomComponentPlugin } from '../comp/models';
 import type { ComponentDefinition } from '../comp/types';
@@ -23,7 +25,11 @@ import {
   parseLibraryZip,
   type ArduinoLibrary,
 } from '../libs/libraries';
-import type { BuiltInExample } from '../storage/examples';
+import {
+  isExampleForBoard,
+  isExampleForFamily,
+  type BuiltInExample,
+} from '../storage/examples';
 import type { SavedSketch } from '../storage/sketchStorage';
 
 export type ActiveModalType =
@@ -64,6 +70,7 @@ interface ManagersModalProps {
   onChangeLayoutMode: (mode: 'tablet' | 'phone') => void;
   buzzerAudio: boolean;
   onChangeBuzzerAudio: (val: boolean) => void;
+  onOpenTeaching?: () => void;
   t: TranslationDictionary;
 }
 
@@ -117,9 +124,14 @@ export const ManagersModal: React.FC<ManagersModalProps> = ({
   onChangeLayoutMode,
   buzzerAudio,
   onChangeBuzzerAudio,
+  onOpenTeaching,
   t,
 }) => {
   const [inspectBoardId, setInspectBoardId] = useState(selectedBoard.id);
+  const [boardFamilyFilter, setBoardFamilyFilter] = useState<'all' | 'arduino' | 'esp32' | 'other'>('all');
+  const [boardSearch, setBoardSearch] = useState('');
+  const [settingsSubTab, setSettingsSubTab] = useState<'board_manager' | 'preferences'>('board_manager');
+  const [exampleFilter, setExampleFilter] = useState<'matched' | 'arduino' | 'esp32' | 'all'>('matched');
   const [libSearch, setLibSearch] = useState('');
   const [libFilter, setLibFilter] = useState<'all' | 'simulated' | 'stub' | 'unsupported'>('all');
   const [zipMsg, setZipMsg] = useState<string | null>(null);
@@ -128,6 +140,22 @@ export const ManagersModal: React.FC<ManagersModalProps> = ({
   const [pluginJson, setPluginJson] = useState(DEFAULT_PLUGIN_JSON);
   const [pluginSvg, setPluginSvg] = useState(DEFAULT_PLUGIN_SVG);
   const [pluginFeedback, setPluginFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  const filteredBoards = useMemo(() => {
+    const q = boardSearch.trim().toLowerCase();
+    return boards.filter((b) => {
+      if (boardFamilyFilter !== 'all' && b.family !== boardFamilyFilter) return false;
+      if (
+        q &&
+        !b.name.toLowerCase().includes(q) &&
+        !b.mcu.toLowerCase().includes(q) &&
+        !b.fqbn.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [boards, boardFamilyFilter, boardSearch]);
 
   const detectedIncludes = useMemo(
     () => findLibrariesForIncludes(detectIncludesInCode(activeSketchCode), libraries),
@@ -148,9 +176,211 @@ export const ManagersModal: React.FC<ManagersModalProps> = ({
     });
   }, [libraries, libFilter, libSearch]);
 
+  const matchedExamples = useMemo(
+    () => examples.filter((ex) => isExampleForBoard(ex, selectedBoard)),
+    [examples, selectedBoard]
+  );
+
+  const arduinoExamples = useMemo(
+    () => examples.filter((ex) => isExampleForFamily(ex, 'arduino')),
+    [examples]
+  );
+
+  const esp32Examples = useMemo(
+    () => examples.filter((ex) => isExampleForFamily(ex, 'esp32')),
+    [examples]
+  );
+
+  const visibleExamples = useMemo(() => {
+    if (exampleFilter === 'matched') {
+      if (matchedExamples.length > 0) return matchedExamples;
+      const familyFallback = examples.filter((ex) => isExampleForFamily(ex, selectedBoard.family));
+      return familyFallback.length > 0 ? familyFallback : examples;
+    }
+    if (exampleFilter === 'arduino') return arduinoExamples;
+    if (exampleFilter === 'esp32') return esp32Examples;
+    return examples;
+  }, [exampleFilter, matchedExamples, arduinoExamples, esp32Examples, examples, selectedBoard]);
+
   if (!modal) return null;
 
   const inspectedBoard = boards.find((b) => b.id === inspectBoardId) || selectedBoard;
+  const inspectedExamples = examples.filter((ex) => isExampleForBoard(ex, inspectedBoard));
+  const inspectedPinSummary = getBoardPinReferenceSummary(inspectedBoard);
+
+  const renderBoardManagerContent = () => (
+    <div className="space-y-4">
+      {/* Filter Tabs & Search across all 26 boards */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-950">
+          {(
+            [
+              { id: 'all', label: `${t.libs.filterAll} (${boards.length})` },
+              {
+                id: 'arduino',
+                label: `Arduino (${boards.filter((b) => b.family === 'arduino').length})`,
+              },
+              {
+                id: 'esp32',
+                label: `ESP32 (${boards.filter((b) => b.family === 'esp32').length})`,
+              },
+              {
+                id: 'other',
+                label: `${lang === 'ms' ? 'Lain-lain' : 'Other'} (${boards.filter((b) => b.family === 'other').length})`,
+              },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setBoardFamilyFilter(tab.id)}
+              className={`px-2.5 py-1 rounded text-xs font-medium transition-colors ${
+                boardFamilyFilter === tab.id
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <input
+          type="text"
+          value={boardSearch}
+          onChange={(e) => setBoardSearch(e.target.value)}
+          placeholder={lang === 'ms' ? 'Cari board / MCU...' : 'Search board / MCU...'}
+          className="px-3 py-1.5 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs w-56 outline-none focus:border-teal-500"
+        />
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="space-y-2 max-h-[52vh] overflow-y-auto pr-1">
+          {filteredBoards.map((b) => {
+            const isActive = b.id === selectedBoard.id;
+            const isInspected = b.id === inspectedBoard.id;
+            return (
+              <div
+                key={b.id}
+                onClick={() => setInspectBoardId(b.id)}
+                className={`p-3 rounded-lg border cursor-pointer transition-colors ${
+                  isInspected
+                    ? 'border-teal-500 bg-teal-500/5'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {b.name}
+                      </span>
+                      <span
+                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                          b.accuracy === 'verified'
+                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {b.accuracy === 'verified' ? 'Datasheet' : 'Approx'}
+                      </span>
+                    </div>
+                    <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      {b.mcu} · {(b.clockHz / 1_000_000).toFixed(0)} MHz · {b.flashKB}KB Flash · {b.voltage}V ·{' '}
+                      {b.dimensionsMm.length}×{b.dimensionsMm.width}mm
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectBoard(b.id);
+                    }}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'bg-teal-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 hover:bg-teal-600 hover:text-white'
+                    }`}
+                  >
+                    {isActive ? t.boards.selected : t.boards.selectBoard}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="space-y-3">
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                {inspectedBoard.name}
+              </span>
+              <span className="font-mono text-teal-600 dark:text-teal-400">
+                {inspectedBoard.dimensionsMm.length} × {inspectedBoard.dimensionsMm.width} ×{' '}
+                {inspectedBoard.dimensionsMm.height} mm
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-300">
+              {inspectedBoard.accuracyNote}
+            </p>
+            <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800 font-mono text-[10px] space-y-0.5 text-slate-700 dark:text-slate-300">
+              <div><strong className="text-sky-600 dark:text-sky-400">DIGITAL:</strong> {inspectedPinSummary.digitalList}</div>
+              <div><strong className="text-teal-600 dark:text-teal-400">OUTPUT (~PWM):</strong> {inspectedPinSummary.outputPwmList}</div>
+              <div><strong className="text-amber-600 dark:text-amber-400">ANALOG IN ({inspectedPinSummary.adcResolutionLabel}):</strong> {inspectedPinSummary.analogInputList}</div>
+              {inspectedPinSummary.dacList !== '—' && (
+                <div><strong className="text-purple-600 dark:text-purple-400">DAC:</strong> {inspectedPinSummary.dacList}</div>
+              )}
+              <div><strong>I2C:</strong> {inspectedPinSummary.i2cLabel} · <strong>SPI:</strong> {inspectedPinSummary.spiLabel}</div>
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                {lang === 'ms'
+                  ? `Contoh Sesuai (${inspectedExamples.length})`
+                  : `Matching Examples (${inspectedExamples.length})`}
+              </span>
+              <span className="text-[11px] font-mono text-slate-500">
+                {inspectedBoard.family.toUpperCase()}
+              </span>
+            </div>
+            {inspectedExamples.length === 0 ? (
+              <p className="text-[11px] text-slate-500">
+                {lang === 'ms'
+                  ? 'Tiada contoh khusus; anda boleh menggunakan contoh asas Blink atau buka lakaran baharu.'
+                  : 'No dedicated preset yet; you can use Blink or start a new sketch.'}
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {inspectedExamples.slice(0, 6).map((ex) => (
+                  <button
+                    key={ex.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectBoard(inspectedBoard.id);
+                      onLoadExample(ex);
+                      onClose();
+                    }}
+                    className="px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-teal-500 hover:text-teal-600 dark:hover:text-teal-400 text-[11px] font-medium transition-colors"
+                  >
+                    {lang === 'ms' ? ex.titleMs : ex.titleEn}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+            {t.boards.jsonSpec} — {inspectedBoard.fqbn}
+          </div>
+          <pre className="p-3 rounded-lg bg-slate-950 text-teal-300 font-mono text-[11px] overflow-x-auto max-h-44 border border-slate-800">
+            {JSON.stringify(inspectedBoard, null, 2)}
+          </pre>
+        </div>
+      </div>
+    </div>
+  );
 
   const handleZipUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -177,15 +407,15 @@ export const ManagersModal: React.FC<ManagersModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-1 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-4xl max-h-[88vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl flex flex-col overflow-hidden"
+        className="w-full max-w-4xl max-h-[96dvh] sm:max-h-[90dvh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg sm:rounded-xl shadow-2xl flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center justify-between px-3 sm:px-5 py-2.5 sm:py-3.5 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             {modal === 'boards' && <Cpu className="w-5 h-5 text-teal-600 dark:text-teal-400" />}
             {modal === 'libraries' && <PackagePlus className="w-5 h-5 text-teal-600 dark:text-teal-400" />}
@@ -221,61 +451,7 @@ export const ManagersModal: React.FC<ManagersModalProps> = ({
         {/* Modal Body */}
         <div className="flex-1 overflow-y-auto p-5">
           {/* BOARD MANAGER */}
-          {modal === 'boards' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-              <div className="space-y-2">
-                {boards.map((b) => {
-                  const isActive = b.id === selectedBoard.id;
-                  const isInspected = b.id === inspectedBoard.id;
-                  return (
-                    <div
-                      key={b.id}
-                      onClick={() => setInspectBoardId(b.id)}
-                      className={`p-3.5 rounded-lg border cursor-pointer transition-colors ${
-                        isInspected
-                          ? 'border-teal-500 bg-teal-500/5'
-                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-3">
-                        <div>
-                          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                            {b.name}
-                          </div>
-                          <div className="text-xs font-mono text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                            {b.mcu} · {(b.clockHz / 1_000_000).toFixed(0)} MHz · {b.flashKB} KB Flash · {b.sramKB} KB SRAM · {b.voltage}V
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectBoard(b.id);
-                          }}
-                          className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
-                            isActive
-                              ? 'bg-teal-600 text-white'
-                              : 'bg-slate-100 dark:bg-slate-800 hover:bg-teal-600 hover:text-white'
-                          }`}
-                        >
-                          {isActive ? t.boards.selected : t.boards.selectBoard}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="space-y-3">
-                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  {t.boards.jsonSpec} — {inspectedBoard.fqbn}
-                </div>
-                <pre className="p-3.5 rounded-lg bg-slate-950 text-teal-300 font-mono text-xs overflow-x-auto max-h-96 border border-slate-800">
-                  {JSON.stringify(inspectedBoard, null, 2)}
-                </pre>
-              </div>
-            </div>
-          )}
+          {modal === 'boards' && renderBoardManagerContent()}
 
           {/* LIBRARY MANAGER */}
           {modal === 'libraries' && (
@@ -344,16 +520,31 @@ export const ManagersModal: React.FC<ManagersModalProps> = ({
                   </div>
                 </div>
 
-                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium cursor-pointer whitespace-nowrap">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>{t.libs.uploadZip}</span>
-                  <input
-                    type="file"
-                    accept=".zip"
-                    onChange={handleZipUpload}
-                    className="hidden"
-                  />
-                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onOpenTeaching && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenTeaching();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium whitespace-nowrap"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>{lang === 'ms' ? 'Panduan Penggunaan' : 'Library Guides'}</span>
+                    </button>
+                  )}
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium cursor-pointer whitespace-nowrap">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{t.libs.uploadZip}</span>
+                    <input
+                      type="file"
+                      accept=".zip"
+                      onChange={handleZipUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
               </div>
 
               {zipMsg && (
@@ -515,36 +706,100 @@ export const ManagersModal: React.FC<ManagersModalProps> = ({
               </div>
 
               {/* Built-in Examples */}
-              <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {t.sketches.examples}
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {examples.map((ex) => (
-                    <div
-                      key={ex.id}
-                      className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-3"
-                    >
-                      <div>
-                        <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          {lang === 'ms' ? ex.titleMs : ex.titleEn}
-                        </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                          {lang === 'ms' ? ex.descriptionMs : ex.descriptionEn}
-                        </p>
-                      </div>
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {t.sketches.examples}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {lang === 'ms'
+                        ? `Board aktif di Settings: ${selectedBoard.name} (${selectedBoard.mcu})`
+                        : `Active board in Settings: ${selectedBoard.name} (${selectedBoard.mcu})`}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-950">
+                    {(
+                      [
+                        {
+                          id: 'matched',
+                          label:
+                            lang === 'ms'
+                              ? `Sesuai: ${selectedBoard.name} (${matchedExamples.length})`
+                              : `For ${selectedBoard.name} (${matchedExamples.length})`,
+                        },
+                        { id: 'arduino', label: `Arduino (${arduinoExamples.length})` },
+                        { id: 'esp32', label: `ESP32 (${esp32Examples.length})` },
+                        { id: 'all', label: `${t.libs.filterAll} (${examples.length})` },
+                      ] as const
+                    ).map((tab) => (
                       <button
+                        key={tab.id}
                         type="button"
-                        onClick={() => {
-                          onLoadExample(ex);
-                          onClose();
-                        }}
-                        className="w-full py-1.5 px-3 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium"
+                        onClick={() => setExampleFilter(tab.id)}
+                        className={`px-2.5 py-1 rounded text-xs font-medium transition-colors ${
+                          exampleFilter === tab.id
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
                       >
-                        {t.sketches.loadExample}
+                        {tab.label}
                       </button>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {visibleExamples.map((ex) => {
+                    const isMatched = isExampleForBoard(ex, selectedBoard);
+                    const targetBoard = boards.find((b) => b.id === ex.boardId);
+                    return (
+                      <div
+                        key={ex.id}
+                        className={`p-3.5 rounded-lg border flex flex-col justify-between gap-3 ${
+                          isMatched
+                            ? 'border-teal-500/50 bg-teal-500/5'
+                            : 'border-slate-200 dark:border-slate-800'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-1.5 mb-1">
+                            <span
+                              className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                                ex.family === 'esp32' || ex.boardId.startsWith('esp32')
+                                  ? 'bg-sky-500/10 text-sky-600 dark:text-sky-400'
+                                  : 'bg-teal-500/10 text-teal-600 dark:text-teal-400'
+                              }`}
+                            >
+                              {targetBoard?.name || ex.boardId}
+                            </span>
+                            {isMatched && (
+                              <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
+                                {lang === 'ms' ? 'Sesuai' : 'Matched'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            {lang === 'ms' ? ex.titleMs : ex.titleEn}
+                          </div>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                            {lang === 'ms' ? ex.descriptionMs : ex.descriptionEn}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onLoadExample(ex);
+                            onClose();
+                          }}
+                          className="w-full py-1.5 px-3 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium"
+                        >
+                          {t.sketches.loadExample}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -640,9 +895,80 @@ export const ManagersModal: React.FC<ManagersModalProps> = ({
             </div>
           )}
 
-          {/* SETTINGS & ARCHITECTURE */}
+          {/* SETTINGS > BOARD MANAGER & PREFERENCES */}
           {modal === 'settings' && (
-            <div className="space-y-6">
+            <div className="space-y-5">
+              {/* Settings Section Switcher: Board Manager (All 26 Boards) | General & Architecture */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-950">
+                  <button
+                    type="button"
+                    onClick={() => setSettingsSubTab('board_manager')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold transition-colors ${
+                      settingsSubTab === 'board_manager'
+                        ? 'bg-white dark:bg-slate-800 text-teal-600 dark:text-teal-400 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    <span>
+                      {lang === 'ms'
+                        ? `Board Manager (${boards.length} Board)`
+                        : `Board Manager (${boards.length} Boards)`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsSubTab('preferences')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold transition-colors ${
+                      settingsSubTab === 'preferences'
+                        ? 'bg-white dark:bg-slate-800 text-teal-600 dark:text-teal-400 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                    <span>{lang === 'ms' ? 'Umum, Editor & Senibina' : 'General, Editor & Arch'}</span>
+                  </button>
+                </div>
+
+                {onOpenTeaching && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenTeaching();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>{lang === 'ms' ? 'Buka Teaching Page' : 'Open Teaching Page'}</span>
+                  </button>
+                )}
+              </div>
+
+              {settingsSubTab === 'board_manager' ? (
+                <div className="space-y-4">
+                  <div className="p-3 rounded-lg bg-teal-500/10 border border-teal-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span className="font-semibold text-teal-800 dark:text-teal-200">
+                        {lang === 'ms' ? 'Board Aktif Sekarang: ' : 'Currently Active Board: '}
+                        {selectedBoard.name}
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-600 dark:text-slate-300 ml-2">
+                        ({selectedBoard.mcu} · {selectedBoard.fqbn})
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                      {lang === 'ms'
+                        ? 'Pilih mana-mana daripada 26 jenis board Arduino, ESP32, Pico, STM32 & Teensy di bawah.'
+                        : 'Select any of the 26 Arduino, ESP32, Pico, STM32 & Teensy boards below.'}
+                    </span>
+                  </div>
+                  {renderBoardManagerContent()}
+                </div>
+              ) : (
+                <div className="space-y-5">
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 space-y-2">
                   <div className="text-xs font-semibold">{t.settings.language}</div>
@@ -750,6 +1076,8 @@ export const ManagersModal: React.FC<ManagersModalProps> = ({
                   {t.settings.archSummary}
                 </p>
               </div>
+                </div>
+              )}
             </div>
           )}
         </div>

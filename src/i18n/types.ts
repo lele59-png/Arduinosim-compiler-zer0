@@ -8,6 +8,7 @@ export interface TranslationDictionary {
     libraries: string;
     sketches: string;
     plugins: string;
+    teaching: string;
     settings: string;
   };
   actions: {

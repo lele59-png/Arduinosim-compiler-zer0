@@ -10,6 +10,7 @@ export const ms: TranslationDictionary = {
     libraries: 'Library',
     sketches: 'Sketch',
     plugins: 'Plugin',
+    teaching: 'Panduan',
     settings: 'Tetapan',
   },
   actions: {

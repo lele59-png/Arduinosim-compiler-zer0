@@ -335,6 +335,150 @@ export async function flashAvrStk500v1(
   }
 }
 
+export function base64ToUint8Array(b64: string): Uint8Array {
+  const clean = b64.replace(/\s+/g, '');
+  const binStr = atob(clean);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function slipEncode(raw: Uint8Array): Uint8Array {
+  const out: number[] = [0xc0];
+  for (let i = 0; i < raw.length; i++) {
+    const b = raw[i];
+    if (b === 0xc0) {
+      out.push(0xdb, 0xdc);
+    } else if (b === 0xdb) {
+      out.push(0xdb, 0xdd);
+    } else {
+      out.push(b);
+    }
+  }
+  out.push(0xc0);
+  return new Uint8Array(out);
+}
+
+function buildEspCommandPacket(op: number, data: Uint8Array, checksum = 0): Uint8Array {
+  const pkt = new Uint8Array(8 + data.length);
+  const view = new DataView(pkt.buffer);
+  pkt[0] = 0x00; // direction: request
+  pkt[1] = op;
+  view.setUint16(2, data.length, true);
+  view.setUint32(4, checksum, true);
+  pkt.set(data, 8);
+  return slipEncode(pkt);
+}
+
+function computeEspChecksum(data: Uint8Array): number {
+  let cs = 0xef;
+  for (let i = 0; i < data.length; i++) {
+    cs ^= data[i];
+  }
+  return cs & 0xff;
+}
+
+async function readSlipResponse(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  expectedOp: number,
+  timeoutMs: number
+): Promise<{ ok: boolean; status: number; err: number; raw: Uint8Array }> {
+  const buf: number[] = [];
+  let inFrame = false;
+  let escaping = false;
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    const remaining = deadline - Date.now();
+    const res = await Promise.race([
+      reader.read(),
+      sleep(Math.max(10, remaining)).then(() => ({ value: undefined, done: true, timedOut: true })),
+    ]);
+
+    if ('timedOut' in res && res.timedOut) break;
+    if (res.done) break;
+    if (!res.value) continue;
+
+    for (const b of res.value) {
+      if (b === 0xc0) {
+        if (inFrame && buf.length >= 8) {
+          const decoded = new Uint8Array(buf);
+          const dir = decoded[0];
+          const op = decoded[1];
+          if (dir === 0x01 && op === expectedOp) {
+            const payloadLen = decoded[2] | (decoded[3] << 8);
+            const statusIdx = 8 + Math.max(0, payloadLen - 2);
+            const status = decoded[statusIdx] ?? 0;
+            const err = decoded[statusIdx + 1] ?? 0;
+            return { ok: status === 0, status, err, raw: decoded };
+          }
+          buf.length = 0;
+        }
+        inFrame = true;
+        escaping = false;
+        buf.length = 0;
+        continue;
+      }
+      if (!inFrame) continue;
+      if (escaping) {
+        buf.push(b === 0xdc ? 0xc0 : b === 0xdd ? 0xdb : b);
+        escaping = false;
+      } else if (b === 0xdb) {
+        escaping = true;
+      } else {
+        buf.push(b);
+      }
+    }
+  }
+  return { ok: false, status: -1, err: -1, raw: new Uint8Array(0) };
+}
+
+async function enterEspBootloaderSync(
+  port: SerialPortLike,
+  writer: WritableStreamDefaultWriter<Uint8Array>,
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  onProgress: (ev: UploadProgressEvent) => void
+): Promise<void> {
+  onProgress({ phase: 'sync', pct: 12, message: 'Mengaktifkan mod muat turun IO0/EN...' });
+  if (port.setSignals) {
+    await port.setSignals({ dataTerminalReady: false, requestToSend: true });
+    await sleep(110);
+    await port.setSignals({ dataTerminalReady: true, requestToSend: false });
+    await sleep(60);
+    await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+  }
+  await readBytesWithTimeout(reader, 256, 80);
+
+  const syncPayload = new Uint8Array(36);
+  syncPayload[0] = 0x07;
+  syncPayload[1] = 0x07;
+  syncPayload[2] = 0x12;
+  syncPayload[3] = 0x20;
+  syncPayload.fill(0x55, 4, 36);
+  const syncFrame = buildEspCommandPacket(0x08, syncPayload);
+
+  let ok = false;
+  for (let i = 0; i < 6; i++) {
+    await writer.write(syncFrame);
+    const resp = await readSlipResponse(reader, 0x08, 300);
+    if (resp.ok || resp.raw.length > 0) {
+      ok = true;
+      break;
+    }
+    await sleep(100);
+  }
+
+  if (!ok) {
+    throw new Error(
+      'Bootloader ESP tidak membalas. Tekan & tahan butang BOOT/FLASH semasa sambungan dimulakan.'
+    );
+  }
+  // Drain extra sync echoes
+  await readBytesWithTimeout(reader, 256, 80);
+}
+
 /**
  * ESP32 / ESP8266 ROM Bootloader SLIP SYNC probe over Web Serial.
  */
@@ -342,7 +486,7 @@ export async function probeEspBootloader(
   port: SerialPortLike,
   onProgress: (ev: UploadProgressEvent) => void
 ): Promise<void> {
-  onProgress({ phase: 'connect', pct: 15, message: 'Membuka port ESP pada 115200 baud...' });
+  onProgress({ phase: 'connect', pct: 5, message: 'Membuka port ESP pada 115200 baud...' });
   await port.open({ baudRate: 115200 });
 
   const writer = port.writable?.getWriter();
@@ -353,47 +497,7 @@ export async function probeEspBootloader(
   }
 
   try {
-    onProgress({ phase: 'sync', pct: 35, message: 'Mengaktifkan mod muat turun IO0/EN...' });
-    if (port.setSignals) {
-      await port.setSignals({ dataTerminalReady: false, requestToSend: true });
-      await sleep(100);
-      await port.setSignals({ dataTerminalReady: true, requestToSend: false });
-      await sleep(50);
-      await port.setSignals({ dataTerminalReady: false, requestToSend: false });
-    }
-    await readBytesWithTimeout(reader, 128, 60);
-
-    // Build SLIP SYNC command: C0 00 08 24 00 00000000 07 07 12 20 [32x 0x55] C0
-    const syncFrame = new Uint8Array(1 + 8 + 36 + 1);
-    syncFrame[0] = 0xc0;
-    syncFrame[1] = 0x00; // direction: request
-    syncFrame[2] = 0x08; // cmd: ESP_SYNC
-    syncFrame[3] = 0x24; // len: 36
-    syncFrame[4] = 0x00;
-    syncFrame[9] = 0x07;
-    syncFrame[10] = 0x07;
-    syncFrame[11] = 0x12;
-    syncFrame[12] = 0x20;
-    syncFrame.fill(0x55, 13, 45);
-    syncFrame[45] = 0xc0;
-
-    let ok = false;
-    for (let i = 0; i < 4; i++) {
-      await writer.write(syncFrame);
-      const resp = await readBytesWithTimeout(reader, 12, 250);
-      if (resp.length > 0 && resp[0] === 0xc0) {
-        ok = true;
-        break;
-      }
-      await sleep(80);
-    }
-
-    if (!ok) {
-      throw new Error(
-        'Bootloader ESP tidak membalas. Tekan & tahan butang BOOT/FLASH semasa sambungan dimulakan.'
-      );
-    }
-
+    await enterEspBootloaderSync(port, writer, reader, onProgress);
     onProgress({
       phase: 'done',
       pct: 100,
@@ -410,10 +514,136 @@ export async function probeEspBootloader(
   }
 }
 
+/**
+ * Real ESP32 / ESP32-S2 / ESP32-S3 / ESP32-C3 / ESP8266 ROM Bootloader SLIP Binary Flasher over Web Serial.
+ */
+export async function flashEspSlip(
+  port: SerialPortLike,
+  binBytes: Uint8Array,
+  flashOffset: number,
+  onProgress: (ev: UploadProgressEvent) => void
+): Promise<void> {
+  if (binBytes.length === 0) {
+    throw new Error('Fail binari .bin ESP kosong.');
+  }
+
+  onProgress({ phase: 'connect', pct: 5, message: 'Membuka port USB OTG ESP pada 115200 baud...' });
+  await port.open({ baudRate: 115200 });
+
+  const writer = port.writable?.getWriter();
+  const reader = port.readable?.getReader();
+  if (!writer || !reader) {
+    try {
+      writer?.releaseLock();
+      reader?.releaseLock();
+      await port.close();
+    } catch {
+      // ignore
+    }
+    throw new Error('Aliran baca/tulis Web Serial ESP tidak tersedia.');
+  }
+
+  try {
+    await enterEspBootloaderSync(port, writer, reader, onProgress);
+    onProgress({
+      phase: 'sync',
+      pct: 20,
+      message: `Disegerakkan dengan ESP ROM Bootloader (${binBytes.length} B @ 0x${flashOffset.toString(16)})`,
+    });
+
+    // Attach default SPI flash pins (ESP_SPI_ATTACH = 0x0D)
+    const spiAttachPayload = new Uint8Array(8);
+    await writer.write(buildEspCommandPacket(0x0d, spiAttachPayload));
+    await readSlipResponse(reader, 0x0d, 600);
+
+    // ESP_FLASH_BEGIN (0x02): [eraseSize, numBlocks, blockSize(1024), flashOffset]
+    const blockSize = 1024;
+    const numBlocks = Math.ceil(binBytes.length / blockSize);
+    const eraseSize = numBlocks * blockSize;
+
+    const beginPayload = new Uint8Array(16);
+    const beginView = new DataView(beginPayload.buffer);
+    beginView.setUint32(0, eraseSize, true);
+    beginView.setUint32(4, numBlocks, true);
+    beginView.setUint32(8, blockSize, true);
+    beginView.setUint32(12, flashOffset, true);
+
+    onProgress({
+      phase: 'flash',
+      pct: 25,
+      message: `Memadam & menyediakan flash SPI (${numBlocks} blok @ 0x${flashOffset.toString(16)})...`,
+    });
+    await writer.write(buildEspCommandPacket(0x02, beginPayload));
+    const beginAck = await readSlipResponse(reader, 0x02, 12000);
+    if (!beginAck.ok) {
+      throw new Error(`Gagal memulakan penulisan Flash ESP (status ${beginAck.status}, err ${beginAck.err}).`);
+    }
+
+    // Stream 1024-byte SLIP packets via ESP_FLASH_DATA (0x03)
+    for (let seq = 0; seq < numBlocks; seq++) {
+      const start = seq * blockSize;
+      const chunk = new Uint8Array(blockSize);
+      chunk.fill(0xff);
+      chunk.set(binBytes.subarray(start, Math.min(start + blockSize, binBytes.length)), 0);
+
+      const pktData = new Uint8Array(16 + blockSize);
+      const dv = new DataView(pktData.buffer);
+      dv.setUint32(0, blockSize, true);
+      dv.setUint32(4, seq, true);
+      dv.setUint32(8, 0, true);
+      dv.setUint32(12, 0, true);
+      pktData.set(chunk, 16);
+
+      const cs = computeEspChecksum(chunk);
+      await writer.write(buildEspCommandPacket(0x03, pktData, cs));
+      const dataAck = await readSlipResponse(reader, 0x03, 2500);
+      if (!dataAck.ok) {
+        throw new Error(`Ralat menulis blok ESP ${seq + 1}/${numBlocks} (err ${dataAck.err}).`);
+      }
+
+      const pct = 28 + Math.round(((seq + 1) / numBlocks) * 68);
+      onProgress({
+        phase: 'flash',
+        pct,
+        message: `Menulis Flash ESP: blok ${seq + 1}/${numBlocks} (${Math.min(binBytes.length, (seq + 1) * blockSize)}/${binBytes.length} B)`,
+      });
+    }
+
+    // ESP_FLASH_END (0x04) with reboot flag = 0 (run flashed firmware immediately)
+    const endPayload = new Uint8Array(4);
+    new DataView(endPayload.buffer).setUint32(0, 0, true);
+    await writer.write(buildEspCommandPacket(0x04, endPayload));
+    await readSlipResponse(reader, 0x04, 800);
+
+    // Hardware pulse EN/RTS reset
+    if (port.setSignals) {
+      await port.setSignals({ dataTerminalReady: false, requestToSend: true });
+      await sleep(60);
+      await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+    }
+
+    onProgress({
+      phase: 'done',
+      pct: 100,
+      message: `Muat naik ESP selesai! ${binBytes.length} bait ditulis ke 0x${flashOffset.toString(16)} dan board dimulakan semula.`,
+    });
+  } finally {
+    try {
+      writer.releaseLock();
+      reader.releaseLock();
+      await port.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export interface RemoteCompileResponse {
   success: boolean;
   hex?: string;
   binBase64?: string;
+  binOffset?: number;
+  fileName?: string;
   stdout?: string;
   stderr?: string;
   flashBytes?: number;
@@ -444,6 +674,33 @@ export async function compileViaArduinoCliBridge(
   return (await res.json()) as RemoteCompileResponse;
 }
 
+/**
+ * Ask Termux / PC arduino-cli bridge to compile AND upload directly to a local serial port.
+ */
+export async function uploadViaArduinoCliBridge(
+  bridgeUrl: string,
+  board: BoardDefinition,
+  files: { name: string; content: string }[],
+  portPath: string
+): Promise<RemoteCompileResponse> {
+  const cleanUrl = bridgeUrl.replace(/\/+$/, '');
+  const res = await fetch(`${cleanUrl}/upload`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fqbn: board.fqbn,
+      boardId: board.id,
+      port: portPath,
+      files,
+    }),
+  });
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`Pelayan arduino-cli upload memulangkan ralat HTTP ${res.status}: ${txt}`);
+  }
+  return (await res.json()) as RemoteCompileResponse;
+}
+
 export const TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT = `#!/usr/bin/env python3
 # Simpan sebagai arduino_bridge.py & jalankan di Termux/PC:
 # pkg install arduino-cli python && python3 arduino_bridge.py
@@ -457,10 +714,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204); self._cors(); self.end_headers()
     def do_POST(self):
-        if self.path != "/compile":
+        if self.path not in ("/compile", "/upload"):
             self.send_response(404); self.end_headers(); return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         fqbn = body.get("fqbn", "arduino:avr:uno")
+        port = body.get("port", "")
         with tempfile.TemporaryDirectory() as tmp:
             sk = os.path.join(tmp, "sketch")
             os.makedirs(sk, exist_ok=True)
@@ -468,13 +726,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 name = "sketch.ino" if idx == 0 else os.path.basename(f["name"])
                 with open(os.path.join(sk, name), "w") as out: out.write(f["content"])
             build_dir = os.path.join(tmp, "build")
-            p = subprocess.run(["arduino-cli", "compile", "--fqbn", fqbn, "--output-dir", build_dir, sk], capture_output=True, text=True)
-            hex_data = None
-            for fn in os.listdir(build_dir) if os.path.exists(build_dir) else []:
-                if fn.endswith(".ino.hex") or fn.endswith(".hex"):
-                    hex_data = open(os.path.join(build_dir, fn)).read(); break
+            cmd = ["arduino-cli", "compile", "--fqbn", fqbn, "--output-dir", build_dir]
+            if self.path == "/upload" and port:
+                cmd += ["--upload", "-p", port]
+            cmd.append(sk)
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            hex_data, bin_b64, bin_offset, out_name = None, None, 0x10000, None
+            files = sorted(os.listdir(build_dir)) if os.path.exists(build_dir) else []
+            for fn in files:
+                fp = os.path.join(build_dir, fn)
+                if fn.endswith(".ino.hex") or (fn.endswith(".hex") and not fn.endswith(".with_bootloader.hex")):
+                    hex_data = open(fp).read(); out_name = fn
+                elif fn.endswith(".merged.bin"):
+                    bin_b64 = base64.b64encode(open(fp, "rb").read()).decode(); bin_offset = 0x0; out_name = fn; break
+                elif fn.endswith(".ino.bin") and bin_b64 is None:
+                    bin_b64 = base64.b64encode(open(fp, "rb").read()).decode(); bin_offset = 0x10000; out_name = fn
             self.send_response(200); self._cors(); self.send_header("Content-Type", "application/json"); self.end_headers()
-            self.wfile.write(json.dumps({"success": p.returncode == 0, "hex": hex_data, "stdout": p.stdout, "stderr": p.stderr}).encode())
+            self.wfile.write(json.dumps({
+                "success": p.returncode == 0,
+                "hex": hex_data,
+                "binBase64": bin_b64,
+                "binOffset": bin_offset,
+                "fileName": out_name,
+                "stdout": p.stdout,
+                "stderr": p.stderr
+            }).encode())
 
 http.server.HTTPServer(("127.0.0.1", 8765), Handler).serve_forever()
 `;
+

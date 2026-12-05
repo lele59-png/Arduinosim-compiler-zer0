@@ -14,6 +14,7 @@ export interface BoardPinElectricalState {
   digitalOut: 0 | 1;
   pwmDuty: number; // 0..1
   toneFreq: number;
+  analogOutVoltage?: number; // True DAC voltage if pin supports DAC
 }
 
 export interface NetNodeInfo {
@@ -178,7 +179,10 @@ export function solveCircuitNetlist(
           const st = boardPinStates[pinName];
           if (st) {
             if (st.mode === 'OUTPUT') {
-              if (st.pwmDuty > 0 && st.pwmDuty < 1) {
+              if (st.analogOutVoltage !== undefined) {
+                drive.strongVoltages.push(st.analogOutVoltage);
+                drive.pwms.push(st.analogOutVoltage / Math.max(0.1, board.voltage));
+              } else if (st.pwmDuty > 0 && st.pwmDuty < 1) {
                 drive.strongVoltages.push(board.voltage * st.pwmDuty);
                 drive.pwms.push(st.pwmDuty);
               } else {
@@ -218,12 +222,40 @@ export function solveCircuitNetlist(
     }
   }
 
-  // Second pass: propagate analog outputs (Potentiometer SIG, LDR SIG, PIR OUT) & passive Resistor drops
+  // Second pass: propagate active voltage sources (batteries, power supplies) & analog sensors
   for (const comp of components) {
     const def = definitions.find((d) => d.id === comp.defId);
     if (!def) continue;
 
-    if (def.model === 'potentiometer') {
+    if (def.model === 'battery') {
+      const vPlusNet = refToRawNet[`${comp.instanceId}:+`];
+      const vMinusNet = refToRawNet[`${comp.instanceId}:-`];
+      const vNom = Number(comp.params.voltage ?? def.params.voltage ?? 9);
+      if (vPlusNet) {
+        rawVoltage.set(vPlusNet, vNom);
+        rawVcc.set(vPlusNet, true);
+      }
+      if (vMinusNet) {
+        rawVoltage.set(vMinusNet, 0);
+        rawGnd.set(vMinusNet, true);
+      }
+    } else if (def.model === 'power_supply') {
+      const v5Net = refToRawNet[`${comp.instanceId}:5V`];
+      const v33Net = refToRawNet[`${comp.instanceId}:3.3V`];
+      const gndNet = refToRawNet[`${comp.instanceId}:GND`];
+      if (v5Net) {
+        rawVoltage.set(v5Net, 5.0);
+        rawVcc.set(v5Net, true);
+      }
+      if (v33Net) {
+        rawVoltage.set(v33Net, 3.3);
+        rawVcc.set(v33Net, true);
+      }
+      if (gndNet) {
+        rawVoltage.set(gndNet, 0);
+        rawGnd.set(gndNet, true);
+      }
+    } else if (def.model === 'potentiometer') {
       const vccNet = refToRawNet[`${comp.instanceId}:VCC`];
       const gndNet = refToRawNet[`${comp.instanceId}:GND`];
       const sigNet = refToRawNet[`${comp.instanceId}:SIG`];
@@ -253,26 +285,75 @@ export function solveCircuitNetlist(
     }
   }
 
-  // Propagate through series resistors (up to 2 hops so LED + Resistor chains always work)
+  // Propagate through passive resistors, forward-biased diodes, and conducting transistors/MOSFETs
   for (let pass = 0; pass < 2; pass++) {
     for (const comp of components) {
       const def = definitions.find((d) => d.id === comp.defId);
-      if (!def || def.model !== 'resistor') continue;
-      const n1 = refToRawNet[`${comp.instanceId}:P1`];
-      const n2 = refToRawNet[`${comp.instanceId}:P2`];
-      if (!n1 || !n2 || n1 === n2) continue;
-      const v1 = rawVoltage.get(n1) ?? null;
-      const v2 = rawVoltage.get(n2) ?? null;
-      if (v1 !== null && v2 === null) {
-        rawVoltage.set(n2, v1);
-        rawPwm.set(n2, rawPwm.get(n1) ?? 1);
-        if (rawGnd.get(n1)) rawGnd.set(n2, true);
-        if (rawVcc.get(n1)) rawVcc.set(n2, true);
-      } else if (v2 !== null && v1 === null) {
-        rawVoltage.set(n1, v2);
-        rawPwm.set(n1, rawPwm.get(n2) ?? 1);
-        if (rawGnd.get(n2)) rawGnd.set(n1, true);
-        if (rawVcc.get(n2)) rawVcc.set(n1, true);
+      if (!def) continue;
+
+      if (def.model === 'resistor') {
+        const n1 = refToRawNet[`${comp.instanceId}:P1`];
+        const n2 = refToRawNet[`${comp.instanceId}:P2`];
+        if (!n1 || !n2 || n1 === n2) continue;
+        const v1 = rawVoltage.get(n1) ?? null;
+        const v2 = rawVoltage.get(n2) ?? null;
+        if (v1 !== null && v2 === null) {
+          rawVoltage.set(n2, v1);
+          rawPwm.set(n2, rawPwm.get(n1) ?? 1);
+          if (rawGnd.get(n1)) rawGnd.set(n2, true);
+          if (rawVcc.get(n1)) rawVcc.set(n2, true);
+        } else if (v2 !== null && v1 === null) {
+          rawVoltage.set(n1, v2);
+          rawPwm.set(n1, rawPwm.get(n2) ?? 1);
+          if (rawGnd.get(n2)) rawGnd.set(n1, true);
+          if (rawVcc.get(n2)) rawVcc.set(n1, true);
+        }
+      } else if (def.model === 'diode') {
+        const nA = refToRawNet[`${comp.instanceId}:A`];
+        const nK = refToRawNet[`${comp.instanceId}:K`];
+        if (!nA || !nK || nA === nK) continue;
+        const vA = rawVoltage.get(nA) ?? null;
+        const vK = rawVoltage.get(nK) ?? null;
+        if (vA !== null && vA > 0.7 && vK === null) {
+          rawVoltage.set(nK, Math.max(0, vA - 0.7));
+          if (rawVcc.get(nA)) rawVcc.set(nK, true);
+        }
+      } else if (def.model === 'transistor') {
+        const nB = refToRawNet[`${comp.instanceId}:B`];
+        const nC = refToRawNet[`${comp.instanceId}:C`];
+        const nE = refToRawNet[`${comp.instanceId}:E`];
+        if (nB && nC && nE && nC !== nE) {
+          const vB = rawVoltage.get(nB) ?? null;
+          const vE = rawVoltage.get(nE) ?? null;
+          const vC = rawVoltage.get(nC) ?? null;
+          if (vB !== null && (vE === null || vB - vE >= 0.7)) {
+            if (vE !== null && vC === null) {
+              rawVoltage.set(nC, vE);
+              if (rawGnd.get(nE)) rawGnd.set(nC, true);
+            } else if (vC !== null && vE === null) {
+              rawVoltage.set(nE, Math.max(0, vC - 0.2));
+              if (rawVcc.get(nC)) rawVcc.set(nE, true);
+            }
+          }
+        }
+      } else if (def.model === 'mosfet') {
+        const nG = refToRawNet[`${comp.instanceId}:G`];
+        const nD = refToRawNet[`${comp.instanceId}:D`];
+        const nS = refToRawNet[`${comp.instanceId}:S`];
+        if (nG && nD && nS && nD !== nS) {
+          const vG = rawVoltage.get(nG) ?? null;
+          const vS = rawVoltage.get(nS) ?? null;
+          const vD = rawVoltage.get(nD) ?? null;
+          if (vG !== null && (vS === null || vG - vS >= 1.8)) {
+            if (vS !== null && vD === null) {
+              rawVoltage.set(nD, vS);
+              if (rawGnd.get(nS)) rawGnd.set(nD, true);
+            } else if (vD !== null && vS === null) {
+              rawVoltage.set(nS, vD);
+              if (rawVcc.get(nD)) rawVcc.set(nS, true);
+            }
+          }
+        }
       }
     }
   }
