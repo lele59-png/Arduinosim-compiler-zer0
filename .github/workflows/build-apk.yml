@@ -54,7 +54,12 @@ jobs:
           gradle-version: "8.11.1"
 
       - name: Install Web Dependencies
-        run: npm install --no-audit --no-fund
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Typecheck & Build Web App (dist/)
         run: |
@@ -63,21 +68,18 @@ jobs:
 
       - name: Sync Capacitor Assets into Android Kotlin Project
         run: |
-          if [ ! -d "node_modules/@capacitor/android" ]; then
-            npm install --no-save --no-audit --no-fund @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
-          fi
           mkdir -p android/app/src/main/assets
           rm -f android/app/src/main/java/com/zer0/arduinosim/MainActivity.java
           npx cap sync android
           if [ ! -f "android/gradlew" ]; then
             (cd android && gradle wrapper --gradle-version 8.11.1)
           fi
+          chmod +x android/gradlew
 
       - name: Build Debug APK
         if: ${{ inputs.build_type == 'debug' || inputs.build_type == 'both' || github.event_name == 'push' }}
         run: |
           cd android
-          chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Build & Sign Release APK
@@ -89,7 +91,6 @@ jobs:
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
           cd android
-          chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
           cd ..
           UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
