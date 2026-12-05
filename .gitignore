@@ -13,3 +13,6 @@ android/local.properties
 android/capacitor.settings.gradle
 android/app/capacitor.build.gradle
 android/app/src/main/assets/public/
+android/app/release.keystore
+*.jks
+*.keystore
