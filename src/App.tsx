@@ -8,6 +8,7 @@ import { ManagersSheet } from './components/ManagersSheet';
 import { SerialConsolePane } from './components/SerialConsolePane';
 import { Simulator2DCanvas } from './components/Simulator2DCanvas';
 import { Simulator3DCanvas } from './components/Simulator3DCanvas';
+import { SimulatorMoreMenu } from './components/SimulatorMoreMenu';
 import { TeachingDialog } from './components/TeachingDialog';
 import { useIde } from './state/useIdeStore';
 
@@ -30,13 +31,19 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onResize = () => {
-      setViewport({ w: window.innerWidth, h: window.innerHeight });
+      const vv = window.visualViewport;
+      setViewport({
+        w: Math.round(vv ? vv.width : window.innerWidth),
+        h: Math.round(vv ? vv.height : window.innerHeight),
+      });
     };
     window.addEventListener('resize', onResize);
     window.addEventListener('orientationchange', onResize);
+    window.visualViewport?.addEventListener('resize', onResize);
     return () => {
       window.removeEventListener('resize', onResize);
       window.removeEventListener('orientationchange', onResize);
+      window.visualViewport?.removeEventListener('resize', onResize);
     };
   }, []);
 
@@ -105,7 +112,7 @@ export const App: React.FC = () => {
     state.simViewMode === 'VIEW_3D' ? <Simulator3DCanvas /> : <Simulator2DCanvas />;
 
   return (
-    <div className="relative h-screen w-screen flex flex-col overflow-hidden bg-[var(--ide-app-bg)] text-slate-900 dark:text-slate-100">
+    <div className="relative app-viewport flex flex-col overflow-hidden bg-[var(--ide-app-bg)] text-slate-900 dark:text-slate-100">
       {state.activeScreen === 'MAIN_MENU' ? (
         <MainMenuScreen />
       ) : (
@@ -125,14 +132,17 @@ export const App: React.FC = () => {
             {state.isFullscreenLandscape ? (
               <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
                 {simulatorView}
-                <button
-                  type="button"
-                  onClick={toggleFullscreenLandscape}
-                  className="absolute top-3 right-3 z-30 px-3 py-1.5 rounded-lg bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg cursor-pointer"
-                >
-                  <Minimize2 className="w-3.5 h-3.5" />
-                  <span>{isMs ? 'Keluar Skrin Penuh' : 'Exit Fullscreen'}</span>
-                </button>
+                <div className="absolute top-3 right-3 z-30 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={toggleFullscreenLandscape}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg cursor-pointer"
+                  >
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span>{isMs ? 'Keluar Skrin Penuh' : 'Exit Fullscreen'}</span>
+                  </button>
+                  <SimulatorMoreMenu buttonClassName="h-8 w-8 rounded-lg bg-slate-900/90 hover:bg-slate-800 text-white flex items-center justify-center shadow-lg cursor-pointer" />
+                </div>
               </div>
             ) : state.paneView === 'CODE' ? (
               <div className="flex-1 min-h-0 flex flex-col overflow-hidden">

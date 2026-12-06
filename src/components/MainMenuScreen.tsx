@@ -1,9 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  ArrowRight,
+  ArrowDown,
+  ArrowUp,
   BookOpen,
   Check,
+  CheckCircle2,
+  Clock,
   Code2,
   CopyPlus,
   Cpu,
@@ -14,21 +17,23 @@ import {
   FileCode2,
   Folder,
   FolderCheck,
-  FolderInput,
+  FolderPlus,
   Github,
   History,
   Layers,
+  ListFilter,
   Menu,
   MoreVertical,
   Play,
   Plus,
   Puzzle,
   RefreshCw,
-  Save,
   Search,
   Settings,
+  Sparkles,
   Trash2,
   Upload,
+  User,
   X,
 } from 'lucide-react';
 import { ANDROID_STORAGE_PATH } from '../data/deviceStorageFolder';
@@ -43,6 +48,7 @@ import {
 } from '../data/githubClient';
 import { useIde } from '../state/useIdeStore';
 import type { BoardDefinition, MainMenuSection, SavedSketch } from '../types/models';
+import { CircuitThumbnailSvg } from './CircuitThumbnailSvg';
 
 const DEFAULT_PLUGIN_JSON = `{
   "id": "custom_uv_sensor",
@@ -71,16 +77,15 @@ export const MainMenuScreen: React.FC = () => {
     t,
     setActiveScreen,
     setMainMenuSection,
+    selectBoard,
     storageFolderLinked,
     connectPhoneStorageFolder,
     saveSimulatorToApk,
     saveSimulatorToStorageFolder,
     saveSketchToStorage,
     exportSketchToDeviceStorage,
-    duplicateSimulator,
     duplicateSavedSketch,
     deleteSavedSketch,
-    exportCurrentSketchZip,
     importSimulatorFile,
     requestLoadExample,
     requestLoadRecent,
@@ -104,17 +109,33 @@ export const MainMenuScreen: React.FC = () => {
 
   const isMs = state.lang === 'ms';
 
-  // Top-right hamburger drawer state
+  // Top-right three-line slide-over drawer
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // FILES section state
-  const [newName, setNewName] = useState('');
+  // VoltSim-style header controls
+  const [searchOpen, setSearchOpen] = useState(false);
   const [fileSearch, setFileSearch] = useState('');
   const [fileFilter, setFileFilter] = useState<'ALL' | 'STORAGE' | 'APK'>('ALL');
+  const [sortAsc, setSortAsc] = useState(false); // false = newest modified first (↑/↓)
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+
+  // Multi-select mode & row 3-dot popover
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedSketchIds, setSelectedSketchIds] = useState<string[]>([]);
   const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  // "+ Create" modal state
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newBoardId, setNewBoardId] = useState(state.selectedBoardId);
+
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const listMenuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setNewBoardId(state.selectedBoardId);
+  }, [state.selectedBoardId]);
 
   useEffect(() => {
     if (!openRowMenuId) return;
@@ -201,7 +222,7 @@ export const MainMenuScreen: React.FC = () => {
 
   const filteredSavedSketches = useMemo(() => {
     const q = fileSearch.trim().toLowerCase();
-    return savedActiveList.filter((sk) => {
+    const list = savedActiveList.filter((sk) => {
       if (fileFilter === 'STORAGE' && sk.saveLocation !== 'STORAGE_ARDUINOSIM') return false;
       if (fileFilter === 'APK' && sk.saveLocation !== 'APK') return false;
       if (!q) return true;
@@ -212,12 +233,19 @@ export const MainMenuScreen: React.FC = () => {
         sk.files.some((f) => f.name.toLowerCase().includes(q))
       );
     });
-  }, [savedActiveList, fileFilter, fileSearch, state.boards]);
+    return [...list].sort((a, b) => (sortAsc ? a.updatedAt - b.updatedAt : b.updatedAt - a.updatedAt));
+  }, [savedActiveList, fileFilter, fileSearch, state.boards, sortAsc]);
 
   const filteredBoards = useMemo(() => {
     const q = exBoardSearch.trim().toLowerCase();
     return state.boards.filter((b) => {
-      if (exFamilyFilter === 'arduino' && b.family !== 'avr' && !b.id.startsWith('uno') && b.id !== 'due' && b.id !== 'giga_r1_wifi') {
+      if (
+        exFamilyFilter === 'arduino' &&
+        b.family !== 'avr' &&
+        !b.id.startsWith('uno') &&
+        b.id !== 'due' &&
+        b.id !== 'giga_r1_wifi'
+      ) {
         return false;
       }
       if (exFamilyFilter === 'esp' && b.family !== 'esp32' && b.family !== 'esp8266') {
@@ -262,23 +290,6 @@ export const MainMenuScreen: React.FC = () => {
     ? activeUploadSourceSketch.files
     : state.files;
 
-  const sectionTitle = useMemo(() => {
-    switch (state.mainMenuSection) {
-      case 'FILES':
-        return isMs ? 'Fail Simulator' : 'Simulator Files';
-      case 'EXAMPLES':
-        return isMs ? 'Example Board & Komponen' : 'Board & Component Examples';
-      case 'GITHUB':
-        return isMs ? 'Akaun GitHub & Muat Naik .ino' : 'GitHub Account & .ino Upload';
-      case 'UPDATES':
-        return isMs ? 'Maklumat Update Mengikut Version' : 'Version Update Info';
-      case 'PLUGINS':
-        return isMs ? 'Plugin Komponen' : 'Component Plugins';
-      case 'SETTINGS':
-        return isMs ? 'Tetapan Studio' : 'Studio Settings';
-    }
-  }, [state.mainMenuSection, isMs]);
-
   const loadGithubFolder = async (folder = browsePath) => {
     const repo = state.githubAuth.selectedRepo;
     if (!repo) return;
@@ -308,7 +319,7 @@ export const MainMenuScreen: React.FC = () => {
   }> = [
     {
       id: 'FILES',
-      label: isMs ? 'Simpanan Simulator' : 'Simulator Files',
+      label: isMs ? 'Projek & Simpanan' : 'Projects & Storage',
       detail: `${savedActiveList.length}`,
       icon: Folder,
     },
@@ -353,433 +364,649 @@ export const MainMenuScreen: React.FC = () => {
     return isMs ? def.nameMs || def.name : def.name;
   };
 
-  return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--ide-app-bg)] text-slate-900 dark:text-slate-100">
-      {/* Top Main Menu Header with Top-Right Three-Line Hamburger Button */}
-      <header className="shrink-0 h-14 px-3 sm:px-5 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between gap-3 select-none">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-rose-600 to-red-700 flex items-center justify-center text-white shrink-0">
-            <Cpu className="w-5 h-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-sm sm:text-base tracking-tight truncate">
-                {t.appName}
-              </span>
-              <span className="text-xs font-mono-code text-slate-500 tabular-nums hidden sm:inline">
-                v{state.installedVersionName}
-              </span>
-            </div>
-            <div className="text-xs text-slate-500 truncate">{sectionTitle}</div>
-          </div>
-        </div>
+  const toggleMultiSelectId = (id: string) => {
+    setSelectedSketchIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
 
-        <div className="flex items-center gap-2 shrink-0">
+  const cycleFileFilter = () => {
+    setFileFilter((prev) => (prev === 'ALL' ? 'STORAGE' : prev === 'STORAGE' ? 'APK' : 'ALL'));
+  };
+
+  const handleBatchDelete = () => {
+    selectedSketchIds.forEach((id) => deleteSavedSketch(id));
+    setSelectedSketchIds([]);
+    setMultiSelectMode(false);
+  };
+
+  const handleBatchSaveStorage = () => {
+    selectedSketchIds.forEach((id) => {
+      const sk = savedActiveList.find((x) => x.id === id);
+      if (sk) saveSketchToStorage(sk);
+    });
+    setSelectedSketchIds([]);
+    setMultiSelectMode(false);
+  };
+
+  const handleCreateSimulator = () => {
+    if (newBoardId !== state.selectedBoardId) {
+      selectBoard(newBoardId);
+    }
+    requestCreateNewSketch(newName);
+    setNewName('');
+    setCreateModalOpen(false);
+  };
+
+  const sectionSubtitle =
+    state.mainMenuSection === 'FILES'
+      ? null
+      : state.mainMenuSection === 'EXAMPLES'
+      ? isMs
+        ? 'Pilih Board & Contoh Penggunaan Komponen'
+        : 'Choose Board & Component Examples'
+      : state.mainMenuSection === 'GITHUB'
+      ? isMs
+        ? 'Akaun GitHub & Muat Naik .ino'
+        : 'GitHub Account & .ino Upload'
+      : state.mainMenuSection === 'PLUGINS'
+      ? isMs
+        ? 'Plugin Komponen JSON & SVG'
+        : 'Custom JSON & SVG Plugins'
+      : state.mainMenuSection === 'UPDATES'
+      ? isMs
+        ? 'Maklumat Update Mengikut Version'
+        : 'Updates by Version'
+      : isMs
+      ? 'Tetapan Studio'
+      : 'Studio Settings';
+
+  return (
+    <div className="app-viewport flex flex-col overflow-hidden bg-[var(--ide-app-bg)] text-slate-900 dark:text-slate-100">
+      {/* Hidden File Input for .ino/.zip/.arduinosim.json import */}
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".ino,.cpp,.c,.h,.py,.zip,.json,.arduinosim.json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            void importSimulatorFile(f);
+            setCreateModalOpen(false);
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* VoltSim-Inspired Top Bar: Search (left) · Centered Brand · Account + Three-Line Menu (right) */}
+      <header className="shrink-0 h-13 px-2 sm:px-4 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] flex items-center justify-between gap-1.5 sm:gap-2 select-none z-20">
+        <div className="flex items-center gap-1 min-w-[52px] sm:min-w-[88px]">
           <button
             type="button"
-            onClick={() => setActiveScreen('IDE')}
-            className="h-9 px-3 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => {
+              if (state.mainMenuSection !== 'FILES') {
+                setMainMenuSection('FILES');
+              }
+              setSearchOpen((v) => !v);
+            }}
+            aria-label={isMs ? 'Cari fail simulator' : 'Search simulator files'}
+            title={isMs ? 'Cari projek' : 'Search projects'}
+            className={`h-10 w-10 sm:h-11 sm:w-11 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
+              searchOpen
+                ? 'text-[var(--ide-accent)] bg-[var(--ide-accent)]/12'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+            }`}
           >
-            <Play className="w-3.5 h-3.5 fill-current" />
-            <span>{isMs ? 'Buka Editor' : 'Open Editor'}</span>
+            <Search className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Centered App Title */}
+        <div className="min-w-0 text-center">
+          <h1 className="font-extrabold text-sm sm:text-lg tracking-tight text-amber-600 dark:text-amber-400 truncate">
+            {t.appName}
+          </h1>
+          {sectionSubtitle && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate -mt-0.5">
+              {sectionSubtitle}
+            </p>
+          )}
+        </div>
+
+        {/* Right Controls: GitHub Account Button + Three-Line Hamburger Menu */}
+        <div className="flex items-center justify-end gap-0.5 sm:gap-1 min-w-[76px] sm:min-w-[88px]">
+          <button
+            type="button"
+            onClick={() => setMainMenuSection('GITHUB')}
+            title={
+              state.githubAuth.user
+                ? `GitHub: @${state.githubAuth.user.login}`
+                : isMs
+                ? 'Sambung Akaun GitHub'
+                : 'Connect GitHub Account'
+            }
+            aria-label="GitHub Account"
+            className="h-11 w-11 rounded-lg flex items-center justify-center cursor-pointer hover:bg-slate-200/70 dark:hover:bg-slate-800/70"
+          >
+            <span
+              className={`w-7 h-7 rounded-full flex items-center justify-center text-white shadow-xs ${
+                state.githubAuth.user
+                  ? 'bg-emerald-600'
+                  : 'bg-teal-600 dark:bg-teal-700'
+              }`}
+            >
+              {state.githubAuth.user ? (
+                <Github className="w-4 h-4" />
+              ) : (
+                <User className="w-4 h-4" />
+              )}
+            </span>
           </button>
 
-          {/* Three-Line Menu Button (Garis Tiga di Atas Kanan) */}
+          {/* Top-Right Three-Line Menu (Garis Tiga di Atas Kanan) */}
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
             aria-label={isMs ? 'Buka menu garis tiga' : 'Open menu'}
-            title={isMs ? 'Menu: Settings, Update, Plugins, GitHub & Example' : 'Menu: Settings, Updates, Plugins, GitHub & Examples'}
-            className="h-10 w-10 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-[var(--ide-accent)] flex items-center justify-center shrink-0 cursor-pointer"
+            title={
+              isMs
+                ? 'Menu: Settings, Update, Plugins, GitHub & Example'
+                : 'Menu: Settings, Updates, Plugins, GitHub & Examples'
+            }
+            className="h-11 w-11 rounded-lg flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 cursor-pointer"
           >
             <Menu className="w-5 h-5" />
           </button>
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <div className="flex-1 min-h-0 overflow-y-auto">
-        <div className="max-w-6xl mx-auto p-3 sm:p-5 space-y-5">
-          {/* ================= SECTION: FILES (SIMULATOR SAVES) ================= */}
+      {/* Main Scrollable Area */}
+      <div className="relative flex-1 min-h-0 overflow-y-auto pb-20">
+        <div className="max-w-5xl mx-auto px-3 sm:px-5 pt-2.5 pb-6 space-y-3">
+          {/* ================= SECTION: FILES (VOLTSIM-STYLE ELONGATED PROJECT LIST) ================= */}
           {state.mainMenuSection === 'FILES' && (
             <>
-              {/* Current Active Session Card */}
-              <section className="rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div className="min-w-0 space-y-1">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    {isMs ? 'Sesi Simulator Semasa' : 'Active Simulator Session'}
-                  </div>
-                  <h1 className="text-lg font-bold truncate">
-                    {state.sketchName}
-                    {state.hasUnsaved ? '*' : ''}
-                  </h1>
-                  <div className="text-xs font-mono-code text-slate-500 tabular-nums flex flex-wrap gap-x-2 gap-y-0.5">
-                    <span>{selectedBoard.name}</span>
-                    <span>·</span>
-                    <span>
-                      {state.files.length} {isMs ? 'fail kod' : 'code files'}
-                    </span>
-                    <span>·</span>
-                    <span>
-                      {state.components.length} {isMs ? 'komponen' : 'components'}
-                    </span>
-                    <span>·</span>
-                    <span>
-                      {state.wires.length} {isMs ? 'wayar' : 'wires'}
-                    </span>
+              {/* Expandable Search Input (toggled by top-left search icon) */}
+              {searchOpen && (
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                    <input
+                      type="text"
+                      autoFocus
+                      value={fileSearch}
+                      onChange={(e) => setFileSearch(e.target.value)}
+                      placeholder={
+                        isMs
+                          ? 'Cari nama fail simulator, board atau .ino...'
+                          : 'Search simulator project, board, or .ino...'
+                      }
+                      className="w-full h-10 pl-9 pr-9 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-xs sm:text-sm"
+                    />
+                    {fileSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setFileSearch('')}
+                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-200 cursor-pointer"
+                        aria-label="Clear search"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
+              )}
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {/* VoltSim Secondary Toolbar Row: Storage Folder Status (left) + Check / Import / Filter (right) */}
+              <div className="flex items-center justify-between gap-2 min-h-10">
+                <button
+                  type="button"
+                  onClick={() => void connectPhoneStorageFolder()}
+                  className="min-h-9 px-2.5 py-1 rounded-lg hover:bg-[var(--ide-panel-surface)] text-left flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer min-w-0"
+                  title={
+                    isMs
+                      ? `Folder storan telefon: ${ANDROID_STORAGE_PATH}`
+                      : `Phone storage folder: ${ANDROID_STORAGE_PATH}`
+                  }
+                >
+                  {storageFolderLinked ? (
+                    <FolderCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                  ) : (
+                    <Folder className="w-4 h-4 text-sky-500 shrink-0" />
+                  )}
+                  <span className="font-mono-code text-[11px] truncate">
+                    {ANDROID_STORAGE_PATH}
+                  </span>
+                </button>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMultiSelectMode((v) => !v);
+                      setSelectedSketchIds([]);
+                    }}
+                    title={isMs ? 'Pilih berbilang fail' : 'Multi-select files'}
+                    aria-label="Multi-select"
+                    className={`h-10 w-10 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+                      multiSelectMode
+                        ? 'bg-[var(--ide-accent)] text-white'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => importInputRef.current?.click()}
+                    title={isMs ? 'Import Fail (.ino / .zip / .json)' : 'Import File (.ino / .zip / .json)'}
+                    aria-label="Import file"
+                    className="h-10 w-10 rounded-lg flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 cursor-pointer"
+                  >
+                    <FolderPlus className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={cycleFileFilter}
+                    title={
+                      fileFilter === 'ALL'
+                        ? isMs
+                          ? 'Penapis: Semua Fail (Ketuk untuk Storan)'
+                          : 'Filter: All Files (Tap for Storage)'
+                        : fileFilter === 'STORAGE'
+                        ? isMs
+                          ? 'Penapis: Android/ArduinoSim Droid'
+                          : 'Filter: Android/ArduinoSim Droid'
+                        : isMs
+                        ? 'Penapis: Simpanan App'
+                        : 'Filter: In-App'
+                    }
+                    aria-label="Cycle file filter"
+                    className={`h-10 px-2 rounded-lg flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+                      fileFilter !== 'ALL'
+                        ? 'text-[var(--ide-accent)] bg-[var(--ide-accent)]/12'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <ListFilter className="w-5 h-5" />
+                    {fileFilter !== 'ALL' && (
+                      <span className="text-[10.5px] font-mono-code">
+                        {fileFilter === 'STORAGE' ? 'Android' : 'App'}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Batch Multi-Select Action Bar */}
+              {multiSelectMode && (
+                <div className="rounded-xl border border-[var(--ide-accent)]/40 bg-[var(--ide-panel-surface)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold tabular-nums">
+                    {selectedSketchIds.length} {isMs ? 'dipilih' : 'selected'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={selectedSketchIds.length === 0}
+                      onClick={handleBatchSaveStorage}
+                      className="h-8 px-2.5 rounded-lg bg-sky-600 disabled:opacity-40 text-white font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Folder className="w-3.5 h-3.5" />
+                      <span>{isMs ? 'Simpan Storan' : 'Save Storage'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={selectedSketchIds.length === 0}
+                      onClick={handleBatchDelete}
+                      className="h-8 px-2.5 rounded-lg bg-rose-600 disabled:opacity-40 text-white font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{isMs ? 'Padam' : 'Delete'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* VoltSim-Style Green/Teal Update Banner */}
+              {!updateBannerDismissed && (
+                <div className="rounded-xl bg-emerald-700 dark:bg-[#0a7c66] text-white px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-sm">
+                  <button
+                    type="button"
+                    onClick={() => setMainMenuSection('UPDATES')}
+                    className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 text-emerald-200 shrink-0" />
+                    <span className="text-xs sm:text-sm font-medium truncate">
+                      {state.updateInfo?.hasUpdate
+                        ? isMs
+                          ? `Kemas kini baharu ${state.updateInfo.latestTag} tersedia — lihat butiran`
+                          : `New update ${state.updateInfo.latestTag} available — check what's new`
+                        : isMs
+                        ? `Semak apa yang baharu dalam kemas kini v${state.installedVersionName}`
+                        : `Check out what's new in update v${state.installedVersionName}`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUpdateBannerDismissed(true)}
+                    aria-label={t.close}
+                    className="h-7 w-7 rounded-lg hover:bg-white/15 flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Sort Row: Date Modified ↑ / ↓ */}
+              <div className="flex items-center justify-between gap-2 px-0.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setSortAsc((v) => !v)}
+                  className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer py-1"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span className="font-medium">
+                    {isMs ? 'Tarikh Diubahsuai' : 'Date Modified'}
+                  </span>
+                  {sortAsc ? (
+                    <ArrowDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  )}
+                </button>
+
+                {state.hasUnsaved && (
                   <button
                     type="button"
                     onClick={() => setActiveScreen('IDE')}
-                    className="h-9 px-3.5 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1 cursor-pointer"
                   >
-                    <ArrowRight className="w-3.5 h-3.5" />
-                    <span>{isMs ? 'Teruskan Simulator' : 'Resume Workspace'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => saveSimulatorToStorageFolder()}
-                    className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-[var(--ide-accent)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                  >
-                    <Save className="w-3.5 h-3.5 text-sky-500" />
-                    <span>{isMs ? 'Simpan di Storan' : 'Save to Storage'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void exportSketchToDeviceStorage()}
-                    className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-[var(--ide-accent)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5 text-emerald-500" />
-                    <span>{isMs ? 'Muat Turun Fail Storan' : 'Save File to Disk'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => duplicateSimulator()}
-                    className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-[var(--ide-accent)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                  >
-                    <CopyPlus className="w-3.5 h-3.5" />
-                    <span>Duplicate</span>
-                  </button>
-                </div>
-              </section>
-
-              {/* Create New & Import Bar */}
-              <section className="rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] p-4 space-y-3">
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    placeholder={isMs ? 'Nama projek simulator baharu (cth: RobotUltrasonik)' : 'New simulator project name...'}
-                    className="flex-1 h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs font-mono-code"
-                  />
-                  <div className="flex flex-wrap gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        requestCreateNewSketch(newName || (isMs ? 'ProjekBaru' : 'NewProject'));
-                        setNewName('');
-                      }}
-                      className="h-9 px-3.5 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{isMs ? 'Fail Simulator Baru' : 'New Simulator'}</span>
-                    </button>
-
-                    <input
-                      ref={importInputRef}
-                      type="file"
-                      accept=".zip,.json,.arduinosim.json,.ino,.cpp,.c,.h,.py"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        await importSimulatorFile(file);
-                        e.target.value = '';
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => importInputRef.current?.click()}
-                      className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-[var(--ide-accent)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                    >
-                      <FolderInput className="w-3.5 h-3.5" />
-                      <span>{isMs ? 'Import (.ino / .zip / .json)' : 'Import (.ino / .zip / .json)'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => void exportCurrentSketchZip()}
-                      className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-[var(--ide-accent)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>ZIP</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Search & Location Filter */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1 border-t border-[var(--ide-border-subtle)]">
-                  <div className="relative flex-1 min-w-[200px]">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                    <input
-                      type="text"
-                      value={fileSearch}
-                      onChange={(e) => setFileSearch(e.target.value)}
-                      placeholder={isMs ? 'Cari fail simulator atau board...' : 'Search saved simulator files or board...'}
-                      className="w-full h-9 pl-9 pr-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {(
-                      [
-                        ['ALL', isMs ? 'Semua' : 'All'],
-                        ['STORAGE', isMs ? 'Storan (Android/ArduinoSim Droid)' : 'Storage (Android/ArduinoSim Droid)'],
-                        ['APK', isMs ? 'Dalam App' : 'App Storage'],
-                      ] as const
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setFileFilter(id)}
-                        className={`h-9 px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                          fileFilter === id
-                            ? 'bg-[var(--ide-accent)] text-white'
-                            : 'border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Android/ArduinoSim Droid Storage Folder Bar */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-[var(--ide-border-subtle)] text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    {storageFolderLinked ? (
-                      <FolderCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                    ) : (
-                      <Folder className="w-4 h-4 text-sky-500 shrink-0" />
-                    )}
-                    <span className="font-semibold shrink-0">
-                      {isMs ? 'Folder Storan Telefon:' : 'Phone Storage Folder:'}
-                    </span>
-                    <span className="font-mono-code text-slate-500 dark:text-slate-300 truncate">
-                      {ANDROID_STORAGE_PATH}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void connectPhoneStorageFolder()}
-                    className="h-8 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-sky-500 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    <Folder className="w-3.5 h-3.5 text-sky-500" />
                     <span>
-                      {storageFolderLinked
-                        ? isMs
-                          ? 'Folder Telefon Aktif'
-                          : 'Phone Folder Linked'
-                        : isMs
-                        ? 'Buat / Sambung Folder Telefon'
-                        : 'Create / Link Phone Folder'}
+                      {isMs ? `Sambung: ${state.sketchName}*` : `Resume: ${state.sketchName}*`}
                     </span>
                   </button>
-                </div>
-              </section>
+                )}
+              </div>
 
-              {/* Saved Simulator Files Full-Width Vertical List ("Tersenarai Memanjang") */}
-              <section ref={listMenuContainerRef} className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-bold">
-                    {isMs ? 'Senarai Fail Simulator' : 'Simulator Files'}
-                  </h2>
-                  <span className="text-xs font-mono-code text-slate-500 tabular-nums">
-                    {filteredSavedSketches.length} {isMs ? 'fail' : 'files'}
-                  </span>
-                </div>
-
+              {/* Full-Width Elongated Simulator File List (Tersenarai Memanjang) */}
+              <section ref={listMenuContainerRef} className="space-y-2.5">
                 {filteredSavedSketches.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] p-8 text-center space-y-3">
+                  <div className="rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] p-8 text-center space-y-2">
                     <Folder className="w-9 h-9 text-slate-400 mx-auto" />
-                    <div className="space-y-1">
-                      <div className="text-sm font-semibold">
-                        {isMs ? 'Tiada fail simulator disimpan lagi' : 'No saved simulator files yet'}
-                      </div>
-                      <p className="text-xs text-slate-500 max-w-md mx-auto">
-                        {isMs
-                          ? `Simpan sesi semasa ke folder ${ANDROID_STORAGE_PATH}, import fail .ino / .arduinosim.json, atau buka contoh sedia ada mengikut board.`
-                          : `Save your current session to ${ANDROID_STORAGE_PATH}, import a .ino / .arduinosim.json file, or start from a board example.`}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap justify-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => saveSimulatorToStorageFolder()}
-                        className="h-9 px-3.5 rounded-lg bg-[var(--ide-accent)] text-white text-xs font-semibold cursor-pointer"
-                      >
-                        {isMs ? 'Simpan Sesi Semasa' : 'Save Current Session'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMainMenuSection('EXAMPLES')}
-                        className="h-9 px-3.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold cursor-pointer"
-                      >
-                        {isMs ? 'Lihat Example Board' : 'Browse Board Examples'}
-                      </button>
-                    </div>
+                    <p className="text-sm font-semibold">
+                      {isMs
+                        ? 'Tiada fail simulator ditemui'
+                        : 'No simulator files found'}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {isMs
+                        ? 'Tekan + Create di bawah kanan untuk mencipta fail simulator baharu atau buka daripada Example.'
+                        : 'Tap + Create at the bottom right to create a new simulator file or start from Examples.'}
+                    </p>
                   </div>
                 ) : (
-                  <div className="flex flex-col gap-2.5">
+                  <div className="space-y-2.5">
                     {filteredSavedSketches.map((sk) => {
-                      const isMenuOpen = openRowMenuId === sk.id;
-                      const isConfirmingDelete = confirmDeleteId === sk.id;
-                      const formattedDate = new Date(sk.updatedAt).toLocaleString();
+                      const isActive = sk.id === state.sketchId;
+                      const menuOpen = openRowMenuId === sk.id;
+                      const confirming = confirmDeleteId === sk.id;
+                      const isInStorage = sk.saveLocation === 'STORAGE_ARDUINOSIM';
+                      const isChecked = selectedSketchIds.includes(sk.id);
+                      const compCount = sk.circuit.components.length;
+                      const wireCount = sk.circuit.wires.length;
+
                       return (
                         <div
                           key={sk.id}
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => {
-                            setOpenRowMenuId(null);
-                            setConfirmDeleteId(null);
-                            requestLoadRecent(sk);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              requestLoadRecent(sk);
-                            }
-                          }}
-                          className="relative w-full rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-[var(--ide-accent)] px-4 py-3.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer group"
+                          className={`relative rounded-xl border transition-colors bg-[var(--ide-panel-surface)] ${
+                            isActive
+                              ? 'border-teal-500/70'
+                              : 'border-[var(--ide-border-subtle)] hover:border-slate-400 dark:hover:border-slate-600'
+                          }`}
                         >
-                          {/* Left: Simulator Icon + Details */}
-                          <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                            <div className="w-10 h-10 rounded-lg bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)] group-hover:border-[var(--ide-accent)] flex items-center justify-center shrink-0">
-                              <FileCode2 className="w-5 h-5 text-[var(--ide-accent)]" />
-                            </div>
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <h3 className="font-bold text-sm truncate group-hover:text-[var(--ide-accent)] transition-colors">
-                                  {sk.name}
-                                </h3>
-                                <span className="text-[11px] font-mono-code text-slate-500 shrink-0">
-                                  {sk.saveLocation === 'STORAGE_ARDUINOSIM'
-                                    ? ANDROID_STORAGE_PATH
-                                    : isMs
-                                    ? 'Dalam App'
-                                    : 'App'}
-                                </span>
-                              </div>
-                              <div className="text-xs font-mono-code text-slate-500 tabular-nums truncate">
-                                {resolveBoardName(sk.boardId)} · {sk.files.length} {isMs ? 'fail' : 'files'} ·{' '}
-                                {sk.circuit.components.length} {isMs ? 'komponen' : 'parts'} ·{' '}
-                                {sk.circuit.wires.length} {isMs ? 'wayar' : 'wires'}
-                              </div>
-                              <div className="text-[11px] font-mono-code text-slate-400 tabular-nums truncate">
-                                {sk.storagePath ? `${sk.storagePath} · ` : ''}
-                                {formattedDate}
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Top-Right Three-Dot Menu Button (Titik Tiga) */}
+                          {/* Upper Clickable Row Body: Left Circuit Thumbnail + Right Info */}
                           <div
-                            className="relative self-start shrink-0"
-                            onClick={(e) => e.stopPropagation()}
+                            onClick={() => {
+                              if (multiSelectMode) {
+                                toggleMultiSelectId(sk.id);
+                              } else {
+                                requestLoadRecent(sk);
+                              }
+                            }}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                if (multiSelectMode) {
+                                  toggleMultiSelectId(sk.id);
+                                } else {
+                                  requestLoadRecent(sk);
+                                }
+                              }
+                            }}
+                            className="flex items-stretch cursor-pointer"
                           >
-                            <button
-                              type="button"
-                              aria-label={isMs ? 'Menu pilihan simulator' : 'Simulator options menu'}
-                              title={isMs ? 'Pilihan: Simpan di storan, Duplicate, Padam' : 'Options: Save to storage, Duplicate, Delete'}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmDeleteId(null);
-                                setOpenRowMenuId((prev) => (prev === sk.id ? null : sk.id));
-                              }}
-                              className="h-8 w-8 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800/70 cursor-pointer"
-                            >
-                              <MoreVertical className="w-4 h-4" />
-                            </button>
+                            {/* Left Circuit Schematic Thumbnail */}
+                            <div className="relative w-20 sm:w-28 shrink-0 rounded-tl-xl overflow-hidden border-r border-[var(--ide-border-subtle)] bg-slate-900">
+                              <CircuitThumbnailSvg
+                                boardId={sk.boardId}
+                                components={sk.circuit.components}
+                                wires={sk.circuit.wires}
+                                sketchName={sk.name}
+                              />
+                              {multiSelectMode && (
+                                <div
+                                  className={`absolute top-1.5 left-1.5 w-5 h-5 rounded-full flex items-center justify-center border ${
+                                    isChecked
+                                      ? 'bg-teal-500 border-teal-400 text-white'
+                                      : 'bg-slate-900/80 border-slate-400 text-transparent'
+                                  }`}
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </div>
+                              )}
+                            </div>
 
-                            {isMenuOpen && (
+                            {/* Right Side Info + Footer Strip */}
+                            <div className="flex-1 min-w-0 flex flex-col justify-between">
+                              <div className="px-3.5 pt-2.5 pb-2 space-y-1">
+                                <div className="flex items-start justify-between gap-2">
+                                  <h2 className="font-bold text-sm sm:text-base truncate">
+                                    {sk.name}
+                                  </h2>
+                                  {isActive && (
+                                    <span className="text-[11px] font-semibold text-teal-600 dark:text-teal-400 shrink-0">
+                                      {isMs ? 'Aktif' : 'Active'}
+                                    </span>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center justify-between gap-3">
+                                  <div className="min-w-0 text-xs text-slate-500 dark:text-slate-400 truncate">
+                                    {resolveBoardName(sk.boardId)} ·{' '}
+                                    {isMs ? 'Komponen' : 'Components'}
+                                    {wireCount > 0 ? ` (${wireCount} ${isMs ? 'wayar' : 'wires'})` : ''}
+                                  </div>
+                                  <span
+                                    title={isMs ? 'Bilangan komponen' : 'Component count'}
+                                    className="w-6 h-6 rounded-full bg-slate-200 dark:bg-slate-700/90 text-slate-800 dark:text-slate-200 text-xs font-semibold font-mono-code tabular-nums flex items-center justify-center shrink-0"
+                                  >
+                                    {compCount}
+                                  </span>
+                                </div>
+
+                                <div className="text-[11px] font-mono-code text-slate-400 truncate">
+                                  {isInStorage
+                                    ? sk.storagePath || `${ANDROID_STORAGE_PATH}/${sk.name}.arduinosim.json`
+                                    : isMs
+                                    ? 'Simpanan dalam App'
+                                    : 'Saved in App'}
+                                </div>
+                              </div>
+
+                              {/* VoltSim-Style 4-Slot Bottom Action Divider Bar */}
                               <div
+                                className="grid grid-cols-4 border-t border-[var(--ide-border-subtle)]/70 divide-x divide-[var(--ide-border-subtle)]/70 h-10"
                                 onClick={(e) => e.stopPropagation()}
-                                className="absolute right-0 top-9 z-40 w-60 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-2xl py-1.5 text-xs"
                               >
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setOpenRowMenuId(null);
-                                    if (sk.saveLocation !== 'STORAGE_ARDUINOSIM') {
-                                      saveSketchToStorage(sk);
-                                    } else {
-                                      void exportSketchToDeviceStorage(sk);
-                                    }
-                                  }}
-                                  className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
+                                  onClick={() => duplicateSavedSketch(sk)}
+                                  title={isMs ? 'Duplicate fail ini' : 'Duplicate simulator'}
+                                  aria-label="Duplicate"
+                                  className="flex items-center justify-center text-teal-600 dark:text-teal-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 cursor-pointer"
                                 >
-                                  <Save className="w-4 h-4 text-sky-500 shrink-0" />
-                                  <div className="min-w-0 flex-1">
-                                    <div className="font-semibold">
-                                      {isMs ? 'Simpan di Storan' : 'Save to Storage'}
-                                    </div>
-                                    <div className="text-[10.5px] font-mono-code text-slate-400 truncate">
-                                      {ANDROID_STORAGE_PATH}
-                                    </div>
-                                  </div>
+                                  <CopyPlus className="w-4 h-4" />
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => saveSketchToStorage(sk)}
+                                  title={
+                                    isMs
+                                      ? `Simpan di ${ANDROID_STORAGE_PATH}`
+                                      : `Save to ${ANDROID_STORAGE_PATH}`
+                                  }
+                                  aria-label="Save to Storage"
+                                  className={`flex items-center justify-center hover:bg-slate-200/50 dark:hover:bg-slate-800/50 cursor-pointer ${
+                                    isInStorage
+                                      ? 'text-sky-500'
+                                      : 'text-teal-600 dark:text-teal-400'
+                                  }`}
+                                >
+                                  <Folder className="w-4 h-4" />
                                 </button>
 
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setOpenRowMenuId(null);
-                                    duplicateSavedSketch(sk);
+                                    setUploadSourceId(sk.id);
+                                    setMainMenuSection('GITHUB');
                                   }}
-                                  className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
+                                  title={isMs ? 'Muat naik .ino ke GitHub' : 'Upload .ino to GitHub'}
+                                  aria-label="Upload to GitHub"
+                                  className="flex items-center justify-center text-teal-600 dark:text-teal-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 cursor-pointer"
                                 >
-                                  <CopyPlus className="w-4 h-4 text-slate-500 shrink-0" />
-                                  <span className="font-semibold">Duplicate</span>
+                                  <Github className="w-4 h-4" />
                                 </button>
 
-                                <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
-
-                                {isConfirmingDelete ? (
-                                  <div className="px-3 py-1.5 flex items-center justify-between gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        deleteSavedSketch(sk);
-                                        setConfirmDeleteId(null);
-                                        setOpenRowMenuId(null);
-                                      }}
-                                      className="flex-1 h-7 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
-                                    >
-                                      {isMs ? 'Sah Padam' : 'Confirm Delete'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteId(null)}
-                                      className="px-2.5 h-7 rounded-md border border-[var(--ide-border-subtle)] text-xs cursor-pointer"
-                                    >
-                                      {isMs ? 'Batal' : 'Cancel'}
-                                    </button>
-                                  </div>
-                                ) : (
+                                <div className="relative flex items-center justify-center">
                                   <button
                                     type="button"
-                                    onClick={() => setConfirmDeleteId(sk.id)}
-                                    className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-rose-500/15 text-rose-500 text-left cursor-pointer"
+                                    onClick={() => {
+                                      setConfirmDeleteId(null);
+                                      setOpenRowMenuId(menuOpen ? null : sk.id);
+                                    }}
+                                    title={isMs ? 'Pilihan fail' : 'File actions'}
+                                    aria-label="More options"
+                                    className="w-full h-full flex items-center justify-center text-teal-600 dark:text-teal-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 cursor-pointer rounded-br-xl"
                                   >
-                                    <Trash2 className="w-4 h-4 shrink-0" />
-                                    <span className="font-semibold">{isMs ? 'Padam' : 'Delete'}</span>
+                                    <MoreVertical className="w-4 h-4" />
                                   </button>
-                                )}
+
+                                  {menuOpen && (
+                                    <div className="absolute right-0 bottom-11 z-40 w-64 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-2xl py-1 text-xs">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenRowMenuId(null);
+                                          requestLoadRecent(sk);
+                                        }}
+                                        className="w-full px-3 py-2.5 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left font-semibold cursor-pointer"
+                                      >
+                                        <Play className="w-4 h-4 text-teal-500 shrink-0" />
+                                        <span>{isMs ? 'Buka di Simulator' : 'Open in Simulator'}</span>
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenRowMenuId(null);
+                                          saveSketchToStorage(sk);
+                                        }}
+                                        className="w-full px-3 py-2.5 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
+                                      >
+                                        <Folder className="w-4 h-4 text-sky-500 shrink-0" />
+                                        <span>
+                                          {isMs
+                                            ? 'Simpan di Android/ArduinoSim Droid'
+                                            : 'Save to Android/ArduinoSim Droid'}
+                                        </span>
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenRowMenuId(null);
+                                          void exportSketchToDeviceStorage(sk);
+                                        }}
+                                        className="w-full px-3 py-2.5 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
+                                      >
+                                        <Download className="w-4 h-4 text-emerald-500 shrink-0" />
+                                        <span>
+                                          {isMs ? 'Eksport Fail ke Peranti' : 'Export File to Disk'}
+                                        </span>
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setOpenRowMenuId(null);
+                                          duplicateSavedSketch(sk);
+                                        }}
+                                        className="w-full px-3 py-2.5 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
+                                      >
+                                        <CopyPlus className="w-4 h-4 shrink-0" />
+                                        <span>{isMs ? 'Duplicate Fail' : 'Duplicate'}</span>
+                                      </button>
+
+                                      <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
+
+                                      {!confirming ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmDeleteId(sk.id)}
+                                          className="w-full px-3 py-2.5 flex items-center gap-2.5 hover:bg-rose-500/15 text-rose-500 text-left font-semibold cursor-pointer"
+                                        >
+                                          <Trash2 className="w-4 h-4 shrink-0" />
+                                          <span>{isMs ? 'Padam Fail' : 'Delete'}</span>
+                                        </button>
+                                      ) : (
+                                        <div className="px-3 py-2 bg-rose-500/10 flex items-center justify-between gap-2">
+                                          <span className="text-[11px] font-semibold text-rose-500">
+                                            {isMs ? 'Pastikan padam?' : 'Confirm delete?'}
+                                          </span>
+                                          <div className="flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => setConfirmDeleteId(null)}
+                                              className="px-2 py-1 rounded bg-slate-200 dark:bg-slate-800 text-[11px] cursor-pointer"
+                                            >
+                                              {isMs ? 'Batal' : 'No'}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                deleteSavedSketch(sk);
+                                                setOpenRowMenuId(null);
+                                                setConfirmDeleteId(null);
+                                              }}
+                                              className="px-2.5 py-1 rounded bg-rose-600 text-white text-[11px] font-semibold cursor-pointer"
+                                            >
+                                              {isMs ? 'Padam' : 'Delete'}
+                                            </button>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
-                            )}
+                            </div>
                           </div>
                         </div>
                       );
@@ -791,9 +1018,9 @@ export const MainMenuScreen: React.FC = () => {
               {/* Discarded / Unsaved Sessions Recovery */}
               {state.discardedUnsavedSketches.length > 0 && (
                 <section className="space-y-2 pt-2">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-amber-500">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-amber-500">
                     {isMs ? 'Sesi Draf Belum Disimpan' : 'Unsaved Draft Sessions'}
-                  </h2>
+                  </h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                     {state.discardedUnsavedSketches.map((sk) => (
                       <div
@@ -828,30 +1055,6 @@ export const MainMenuScreen: React.FC = () => {
                   </div>
                 </section>
               )}
-
-              {/* Quick shortcuts into top-right menu sections */}
-              <section className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2">
-                {(
-                  [
-                    ['EXAMPLES', 'Example', BookOpen, isMs ? 'Pilih board & komponen' : 'Board & component demos'],
-                    ['GITHUB', 'GitHub', Github, isMs ? 'Muat naik fail .ino' : 'Upload .ino sketches'],
-                    ['PLUGINS', 'Plugins', Puzzle, isMs ? 'Komponen tersuai JSON/SVG' : 'Custom JSON/SVG parts'],
-                    ['UPDATES', isMs ? 'Maklumat Update' : 'Updates', History, `Versi v${state.installedVersionName}`],
-                    ['SETTINGS', 'Settings', Settings, isMs ? 'Tema, bahasa & susun atur' : 'Theme, language & layout'],
-                  ] as const
-                ).map(([sec, label, Icon, desc]) => (
-                  <button
-                    key={sec}
-                    type="button"
-                    onClick={() => setMainMenuSection(sec)}
-                    className="rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-[var(--ide-accent)] p-3 text-left space-y-1 cursor-pointer transition-colors"
-                  >
-                    <Icon className="w-4 h-4 text-[var(--ide-accent)]" />
-                    <div className="text-xs font-bold">{label}</div>
-                    <div className="text-[11px] text-slate-500 truncate">{desc}</div>
-                  </button>
-                ))}
-              </section>
             </>
           )}
 
@@ -876,7 +1079,7 @@ export const MainMenuScreen: React.FC = () => {
                     value={exBoardSearch}
                     onChange={(e) => setExBoardSearch(e.target.value)}
                     placeholder={isMs ? 'Cari Uno, ESP32, Pico...' : 'Search Uno, ESP32, Pico...'}
-                    className="w-full h-8 pl-8 pr-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
+                    className="w-full h-9 pl-8 pr-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
                   />
                 </div>
 
@@ -893,7 +1096,7 @@ export const MainMenuScreen: React.FC = () => {
                       key={id}
                       type="button"
                       onClick={() => setExFamilyFilter(id)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                      className={`px-2.5 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer ${
                         exFamilyFilter === id
                           ? 'bg-[var(--ide-accent)] text-white'
                           : 'border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)]'
@@ -963,7 +1166,7 @@ export const MainMenuScreen: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => requestLoadExample(BUILTIN_EXAMPLES[0], chosenExampleBoard.id)}
-                      className="h-8 px-3 rounded-lg bg-[var(--ide-accent)] text-white text-xs font-semibold cursor-pointer"
+                      className="h-9 px-3.5 rounded-lg bg-[var(--ide-accent)] text-white text-xs font-semibold cursor-pointer"
                     >
                       {isMs ? 'Buka Blink LED pada Board Ini' : 'Open LED Blink on This Board'}
                     </button>
@@ -1016,7 +1219,7 @@ export const MainMenuScreen: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => setPreviewExampleId(showCode ? null : ex.id)}
-                              className="h-8 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                              className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                             >
                               <Code2 className="w-3.5 h-3.5" />
                               <span>{showCode ? (isMs ? 'Tutup Kod' : 'Hide Code') : (isMs ? 'Lihat Kod' : 'View Code')}</span>
@@ -1025,7 +1228,7 @@ export const MainMenuScreen: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => requestLoadExample(ex, chosenExampleBoard.id)}
-                              className="h-8 px-3.5 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                              className="h-9 px-3.5 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                             >
                               <Play className="w-3.5 h-3.5 fill-current" />
                               <span>{isMs ? 'Buka di Simulator' : 'Open in Simulator'}</span>
@@ -1194,7 +1397,7 @@ export const MainMenuScreen: React.FC = () => {
                           type="button"
                           disabled={browseLoading || !state.githubAuth.selectedRepo}
                           onClick={() => void loadGithubFolder('')}
-                          className="h-7 px-2.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                          className="h-8 px-2.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                         >
                           <RefreshCw className={`w-3 h-3 ${browseLoading ? 'animate-spin' : ''}`} />
                           <span>{isMs ? 'Senarai Fail' : 'List Files'}</span>
@@ -1246,7 +1449,7 @@ export const MainMenuScreen: React.FC = () => {
                                       );
                                     }
                                   }}
-                                  className="px-2 py-0.5 rounded bg-[var(--ide-accent)] text-white text-[11px] font-semibold shrink-0 cursor-pointer"
+                                  className="px-2.5 py-1 rounded bg-[var(--ide-accent)] text-white text-[11px] font-semibold shrink-0 cursor-pointer"
                                 >
                                   {isDir ? (isMs ? 'Buka' : 'Open') : 'Import'}
                                 </button>
@@ -1878,7 +2081,7 @@ export const MainMenuScreen: React.FC = () => {
                   onClick={() => saveSimulatorToStorageFolder()}
                   className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold cursor-pointer"
                 >
-                  {isMs ? 'Simpan Sesi dalam Storan' : 'Save Session in Storage'}
+                  {isMs ? 'Simpan Sesi ke Android/ArduinoSim Droid' : 'Save to Android/ArduinoSim Droid'}
                 </button>
               </div>
 
@@ -1891,6 +2094,162 @@ export const MainMenuScreen: React.FC = () => {
         </div>
       </div>
 
+      {/* Floating "+ Create" Button (VoltSim style, visible on FILES view) */}
+      {state.mainMenuSection === 'FILES' && (
+        <button
+          type="button"
+          onClick={() => setCreateModalOpen(true)}
+          className="fixed right-4 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] z-20 h-11 px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-semibold shadow-xl flex items-center gap-2 cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>{isMs ? 'Create' : 'Create'}</span>
+        </button>
+      )}
+
+      {/* VoltSim-Style 4-Tab Bottom Navigation Bar */}
+      <nav
+        aria-label="Main Menu Tabs"
+        className="shrink-0 h-14 border-t border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] px-2 sm:px-6 flex items-center justify-around gap-1 select-none z-20"
+      >
+        {(
+          [
+            ['FILES', isMs ? 'Projects' : 'Projects', Layers],
+            ['EXAMPLES', 'Examples', BookOpen],
+            ['GITHUB', 'GitHub', Github],
+            ['PLUGINS', 'Plugins', Puzzle],
+          ] as const
+        ).map(([tabId, label, Icon]) => {
+          const active = state.mainMenuSection === tabId;
+          return (
+            <button
+              key={tabId}
+              type="button"
+              onClick={() => setMainMenuSection(tabId)}
+              className="flex-1 max-w-[140px] h-12 flex flex-col items-center justify-center gap-0.5 cursor-pointer"
+            >
+              <span
+                className={`px-4 py-1 rounded-full transition-colors flex items-center justify-center ${
+                  active
+                    ? 'bg-teal-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+              </span>
+              <span
+                className={`text-[11px] font-medium ${
+                  active
+                    ? 'text-teal-600 dark:text-teal-400 font-semibold'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* "+ Create" Modal: New Simulator Project / Choose Board / Import File */}
+      {createModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/65 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setCreateModalOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Cpu className="w-5 h-5 text-[var(--ide-accent)]" />
+                <h2 className="font-bold text-base">
+                  {isMs ? 'Cipta Simulator Baharu' : 'Create New Simulator'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(false)}
+                className="h-8 w-8 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800/70 flex items-center justify-center cursor-pointer"
+                aria-label={t.close}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold">
+                  {isMs ? 'Nama Fail Simulator' : 'Simulator Project Name'}
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleCreateSimulator();
+                  }}
+                  placeholder={isMs ? 'cth: Projek_Sensor_LCD' : 'e.g. Sensor_LCD_Lab'}
+                  className="w-full h-10 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold">
+                  {isMs ? 'Pilih Board Mikropengawal' : 'Select Microcontroller Board'}
+                </label>
+                <select
+                  value={newBoardId}
+                  onChange={(e) => setNewBoardId(e.target.value)}
+                  className="w-full h-10 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
+                >
+                  {state.boards.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.mcu})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={handleCreateSimulator}
+                className="w-full h-10 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{isMs ? 'Cipta & Buka Simulator' : 'Create & Open Simulator'}</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => importInputRef.current?.click()}
+                  className="h-9 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Import .ino / .zip' : 'Import .ino / .zip'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreateModalOpen(false);
+                    setSelectedExampleBoardId(newBoardId);
+                    setMainMenuSection('EXAMPLES');
+                  }}
+                  className="h-9 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Pilih Example' : 'Pick Example'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Top-Right Three-Line Slide-Over Navigation Drawer */}
       {drawerOpen && (
         <div
@@ -1898,7 +2257,7 @@ export const MainMenuScreen: React.FC = () => {
           onClick={() => setDrawerOpen(false)}
         >
           <aside
-            className="w-72 max-w-[85vw] h-full bg-[var(--ide-panel-surface)] border-l border-[var(--ide-border-subtle)] flex flex-col shadow-2xl"
+            className="w-76 max-w-[85vw] h-full bg-[var(--ide-panel-surface)] border-l border-[var(--ide-border-subtle)] flex flex-col shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="h-14 px-4 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between">
@@ -1947,6 +2306,31 @@ export const MainMenuScreen: React.FC = () => {
                   </button>
                 );
               })}
+
+              <div className="pt-3 mt-2 border-t border-[var(--ide-border-subtle)] space-y-1.5 px-1">
+                <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+                  {isMs ? 'Folder Storan Telefon' : 'Phone Storage Folder'}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void connectPhoneStorageFolder()}
+                  className="w-full p-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-[var(--ide-accent)] text-left flex items-center gap-2 cursor-pointer"
+                >
+                  <Folder className="w-4 h-4 text-sky-500 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-mono-code truncate">{ANDROID_STORAGE_PATH}</div>
+                    <div className="text-[10.5px] text-slate-400">
+                      {storageFolderLinked
+                        ? isMs
+                          ? 'Folder disambungkan'
+                          : 'Folder connected'
+                        : isMs
+                        ? 'Ketuk untuk sambung folder storan'
+                        : 'Tap to connect device folder'}
+                    </div>
+                  </div>
+                </button>
+              </div>
             </nav>
 
             <div className="p-3 border-t border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">

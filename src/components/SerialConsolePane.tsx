@@ -462,7 +462,7 @@ export const SerialConsolePane: React.FC = () => {
 
       {/* Body */}
       {!state.serialCollapsed && (
-        <div style={{ height: `${panelHeight}px` }} className="w-full bg-[var(--ide-editor-bg)] overflow-hidden flex flex-col">
+        <div style={{ height: `min(${panelHeight}px, 34dvh)` }} className="w-full bg-[var(--ide-editor-bg)] overflow-hidden flex flex-col">
           {state.serialTab === 'COMPILE' && (
             <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
               {!state.compileResult ? (

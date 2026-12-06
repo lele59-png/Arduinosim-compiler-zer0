@@ -19,6 +19,7 @@ import {
   Usb,
 } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
+import { SimulatorMoreMenu } from './SimulatorMoreMenu';
 
 export const IdeTopBar: React.FC = () => {
   const {
@@ -43,7 +44,8 @@ export const IdeTopBar: React.FC = () => {
   const isMs = state.lang === 'ms';
 
   return (
-    <header className="shrink-0 w-full bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] px-2.5 py-1.5 flex items-center gap-2 overflow-x-auto no-scrollbar select-none">
+    <header className="shrink-0 w-full bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] px-2.5 py-1.5 flex items-center justify-between gap-2 select-none relative z-30">
+      <div className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar">
       {/* Main Menu Button */}
       <button
         type="button"
@@ -198,7 +200,9 @@ export const IdeTopBar: React.FC = () => {
         <span className="hidden lg:inline">{t.fullscreenLandscape}</span>
       </button>
 
-      <div className="ml-auto flex items-center gap-1 shrink-0">
+      </div>
+
+      <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-[var(--ide-border-subtle)]/70">
         <button
           type="button"
           onClick={saveSimulatorToApk}
@@ -216,7 +220,7 @@ export const IdeTopBar: React.FC = () => {
           type="button"
           onClick={() => setShowTeaching(true)}
           title={t.navTeaching}
-          className="h-8 w-8 rounded-lg flex items-center justify-center text-teal-500 hover:bg-teal-500/15 cursor-pointer"
+          className="h-8 w-8 rounded-lg hidden sm:flex items-center justify-center text-teal-500 hover:bg-teal-500/15 cursor-pointer"
         >
           <GraduationCap className="w-4 h-4" />
         </button>
@@ -225,7 +229,7 @@ export const IdeTopBar: React.FC = () => {
           type="button"
           onClick={() => setActiveModal('LIBRARIES')}
           title={t.navLibraries}
-          className={`h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer ${
+          className={`h-8 w-8 rounded-lg hidden md:flex items-center justify-center cursor-pointer ${
             state.activeModal === 'LIBRARIES'
               ? 'text-teal-500 bg-teal-500/15'
               : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
@@ -238,7 +242,7 @@ export const IdeTopBar: React.FC = () => {
           type="button"
           onClick={() => setActiveModal('PLUGINS')}
           title={t.navPlugins}
-          className={`h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer ${
+          className={`h-8 w-8 rounded-lg hidden md:flex items-center justify-center cursor-pointer ${
             state.activeModal === 'PLUGINS'
               ? 'text-teal-500 bg-teal-500/15'
               : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
@@ -251,7 +255,7 @@ export const IdeTopBar: React.FC = () => {
           type="button"
           onClick={() => setActiveModal('SETTINGS')}
           title={t.navSettings}
-          className={`h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer ${
+          className={`h-8 w-8 rounded-lg hidden sm:flex items-center justify-center cursor-pointer ${
             state.activeModal === 'SETTINGS'
               ? 'text-teal-500 bg-teal-500/15'
               : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
@@ -259,6 +263,9 @@ export const IdeTopBar: React.FC = () => {
         >
           <Settings className="w-4 h-4" />
         </button>
+
+        {/* Pinned Top-Right Three-Dot Menu (Save to Storage, Duplicate, Delete) */}
+        <SimulatorMoreMenu />
       </div>
     </header>
   );

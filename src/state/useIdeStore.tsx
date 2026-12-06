@@ -1712,17 +1712,29 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
       deleteSimulator: () => {
         stopSimulation();
+        const cur = stateRef.current;
+        const deletedName = cur.sketchName;
+        void removeSketchFromStorageFolders(deletedName);
         setState((s) => {
           const nextSaved = s.savedSketches.filter((sk) => sk.id !== s.sketchId);
           localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(nextSaved));
           return {
             ...s,
+            activeScreen: 'MAIN_MENU',
+            mainMenuSection: 'FILES',
+            sketchId: `sketch_${Date.now()}`,
+            sketchName: s.lang === 'ms' ? 'Projek_Baru' : 'New_Project',
             savedSketches: nextSaved,
             components: [],
             wires: [],
             hasUnsaved: false,
           };
         });
+        showToast(
+          cur.lang === 'ms'
+            ? `Simulator dipadam: ${deletedName}`
+            : `Simulator deleted: ${deletedName}`
+        );
       },
       deleteSavedSketch: (sketchOrId) =>
         setState((s) => {

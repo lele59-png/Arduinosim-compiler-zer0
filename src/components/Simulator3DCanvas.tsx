@@ -25,6 +25,7 @@ import {
   buildMcuBoard3D,
   buildWires3DGroup,
   disposeObject3D,
+  getSupportSurfaceY,
   SCALE_3D,
   toSceneX,
   toSceneZ,
@@ -36,8 +37,9 @@ import {
   type Wire3DHandle,
 } from './sim3d/componentMeshes';
 import {
-  createWorkbenchBumpTexture,
   createWorkbenchMatTexture,
+  createWorkbenchNormalTexture,
+  detectLowPowerDevice,
   detectSoftwareWebGl,
 } from './sim3d/texturesAndMaterials';
 import { SimulationTransportBar } from './SimulationTransportBar';
@@ -114,12 +116,17 @@ export const Simulator3DCanvas: React.FC = () => {
     boardHandle: Board3DHandle | null;
     breadboardGroup: THREE.Group;
     componentsGroup: THREE.Group;
-    compMap: Map<string, { handle: Component3DHandle; defId: string; polarized?: boolean }>;
+    compMap: Map<
+      string,
+      { handle: Component3DHandle; defId: string; polarized?: boolean; surfaceY: number }
+    >;
     wiresGroup: THREE.Group | null;
     wireHandles: Wire3DHandle[];
     maxAniso: number;
     isSoftwareGl: boolean;
+    lowQuality: boolean;
     dirty: boolean;
+    requestRender: () => void;
     camTransition: {
       active: boolean;
       goalPos: THREE.Vector3;
@@ -165,10 +172,12 @@ export const Simulator3DCanvas: React.FC = () => {
     if (!container) return;
 
     const isSoftwareGl = detectSoftwareWebGl();
+    const isLowPower = detectLowPowerDevice();
+    const lowQuality = isSoftwareGl || isLowPower;
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: true,
+        antialias: !isSoftwareGl,
         powerPreference: 'high-performance',
         alpha: false,
       });
@@ -178,12 +187,15 @@ export const Simulator3DCanvas: React.FC = () => {
     }
 
     setWebglError(null);
+    const dpr = window.devicePixelRatio || 1;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.setPixelRatio(
+      isSoftwareGl ? 1 : isLowPower ? Math.min(dpr, 1.35) : Math.min(dpr, 1.75)
+    );
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = isLowPower ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
     const initW = Math.max(120, container.clientWidth);
     const initH = Math.max(120, container.clientHeight);
@@ -194,7 +206,11 @@ export const Simulator3DCanvas: React.FC = () => {
     renderer.domElement.style.touchAction = 'none';
     container.appendChild(renderer.domElement);
 
-    const maxAniso = isSoftwareGl ? 2 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    const maxAniso = isSoftwareGl
+      ? 1
+      : isLowPower
+      ? Math.min(4, renderer.capabilities.getMaxAnisotropy())
+      : Math.min(8, renderer.capabilities.getMaxAnisotropy());
     const isDark = latestRef.current.state.theme !== 'LIGHT';
     const bgHex = isDark ? 0x0b1220 : 0xdbe4ee;
 
@@ -217,8 +233,8 @@ export const Simulator3DCanvas: React.FC = () => {
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.copy(defaultTarget);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.085;
     controls.minDistance = 5.5;
     controls.maxDistance = 75;
     controls.maxPolarAngle = Math.PI * 0.465;
@@ -229,7 +245,7 @@ export const Simulator3DCanvas: React.FC = () => {
     const hemiLight = new THREE.HemisphereLight(
       isDark ? 0xe0f2fe : 0xf8fafc,
       isDark ? 0x1e293b : 0x64748b,
-      isDark ? 0.78 : 0.9
+      isDark ? 0.82 : 0.95
     );
     scene.add(hemiLight);
 
@@ -237,8 +253,8 @@ export const Simulator3DCanvas: React.FC = () => {
     keyLight.position.set(16, 30, 18);
     keyLight.target.position.set(-1.2, 0, 1.5);
     scene.add(keyLight.target);
-    keyLight.castShadow = true;
-    const shadowRes = isSoftwareGl ? 1024 : 2048;
+    keyLight.castShadow = !isSoftwareGl;
+    const shadowRes = isLowPower ? 1024 : 1536;
     keyLight.shadow.mapSize.set(shadowRes, shadowRes);
     keyLight.shadow.camera.left = -28;
     keyLight.shadow.camera.right = 28;
@@ -250,39 +266,46 @@ export const Simulator3DCanvas: React.FC = () => {
     keyLight.shadow.normalBias = 0.024;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.8);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.95);
     rimLight.position.set(-20, 15, -18);
     scene.add(rimLight);
 
-    const fillLight = new THREE.DirectionalLight(0xfef2f2, 0.35);
+    const fillLight = new THREE.DirectionalLight(0xfef2f2, 0.5);
     fillLight.position.set(0, 14, 26);
     scene.add(fillLight);
 
-    // ESD Cutting-Mat Workbench Floor with micro-pebble bump relief
+    // ESD Cutting-Mat Workbench Floor with tangent-space normal relief & anodized rim
     const workbenchTex = createWorkbenchMatTexture(isDark, maxAniso);
-    const workbenchBump = createWorkbenchBumpTexture(maxAniso);
+    const workbenchNormal = createWorkbenchNormalTexture(maxAniso);
     const workbenchMat = new THREE.MeshStandardMaterial({
       map: workbenchTex,
-      bumpMap: workbenchBump,
-      bumpScale: 0.015,
-      roughness: 0.84,
+      normalMap: workbenchNormal,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughness: 0.82,
       metalness: 0.05,
     });
     const workbenchPlane = new THREE.Mesh(new THREE.PlaneGeometry(150, 120), workbenchMat);
     workbenchPlane.rotation.x = -Math.PI / 2;
     workbenchPlane.position.y = -0.005;
-    workbenchPlane.receiveShadow = true;
+    workbenchPlane.receiveShadow = !isSoftwareGl;
     scene.add(workbenchPlane);
 
+    const frameBezel = new THREE.Mesh(
+      new THREE.BoxGeometry(152, 0.25, 122),
+      new THREE.MeshStandardMaterial({ color: 0x090d14, roughness: 0.65, metalness: 0.35 })
+    );
+    frameBezel.position.y = -0.135;
+    scene.add(frameBezel);
+
     // Breadboard + Dynamic Groups
-    const breadboardGroup = buildBreadboard3D(maxAniso);
+    const breadboardGroup = buildBreadboard3D(maxAniso, lowQuality);
     scene.add(breadboardGroup);
 
     const componentsGroup = new THREE.Group();
     scene.add(componentsGroup);
 
     const initialBoard = latestRef.current.selectedBoard;
-    const boardHandle = buildMcuBoard3D(initialBoard, maxAniso, isSoftwareGl);
+    const boardHandle = buildMcuBoard3D(initialBoard, maxAniso, lowQuality);
     scene.add(boardHandle.group);
     updateMcuBoard3D(
       boardHandle,
@@ -303,12 +326,17 @@ export const Simulator3DCanvas: React.FC = () => {
       boardHandle,
       breadboardGroup,
       componentsGroup,
-      compMap: new Map<string, { handle: Component3DHandle; defId: string; polarized?: boolean }>(),
+      compMap: new Map<
+        string,
+        { handle: Component3DHandle; defId: string; polarized?: boolean; surfaceY: number }
+      >(),
       wiresGroup: null as THREE.Group | null,
       wireHandles: [] as Wire3DHandle[],
       maxAniso,
       isSoftwareGl,
+      lowQuality,
       dirty: true,
+      requestRender: () => {},
       camTransition: {
         active: false,
         goalPos: camera.position.clone(),
@@ -323,17 +351,19 @@ export const Simulator3DCanvas: React.FC = () => {
       for (const comp of st.components) {
         const def = st.definitions.find((d) => d.id === comp.defId);
         if (!def) continue;
-        const handle = buildComponent3D(comp, def, maxAniso, isSoftwareGl);
+        const handle = buildComponent3D(comp, def, maxAniso, lowQuality);
         handle.selectionRing.visible = comp.instanceId === selId;
         handle.update(comp, def, st.simRunning);
         componentsGroup.add(handle.group);
+        const surfaceY = getSupportSurfaceY(comp.x + def.width / 2, comp.y + def.height / 2);
         ctxObj.compMap.set(comp.instanceId, {
           handle,
           defId: comp.defId,
           polarized: Boolean(comp.params.polarized ?? def.params.polarized),
+          surfaceY,
         });
       }
-      const wg = buildWires3DGroup(st.wires, brd, st.components, st.definitions);
+      const wg = buildWires3DGroup(st.wires, brd, st.components, st.definitions, lowQuality);
       scene.add(wg.group);
       ctxObj.wiresGroup = wg.group;
       ctxObj.wireHandles = wg.handles;
@@ -345,7 +375,7 @@ export const Simulator3DCanvas: React.FC = () => {
       ctxObj.camTransition.active = false;
     };
     const onControlChange = () => {
-      ctxObj.dirty = true;
+      ctxObj.requestRender();
     };
     controls.addEventListener('start', onControlStart);
     controls.addEventListener('change', onControlChange);
@@ -357,7 +387,7 @@ export const Simulator3DCanvas: React.FC = () => {
     };
     const onContextRestored = () => {
       setContextLost(false);
-      ctxObj.dirty = true;
+      ctxObj.requestRender();
     };
     renderer.domElement.addEventListener('webglcontextlost', onContextLost);
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
@@ -454,8 +484,11 @@ export const Simulator3DCanvas: React.FC = () => {
             if (entry) {
               const nx = THREE.MathUtils.clamp(_dragIntersect.x + pointerDownInfo.dragOffsetX, -14, 18);
               const nz = THREE.MathUtils.clamp(_dragIntersect.z + pointerDownInfo.dragOffsetZ, -14, 14);
-              entry.handle.group.position.set(nx, 0.7, nz);
-              ctxObj.dirty = true;
+              const wx = nx / SCALE_3D + WORLD_CENTER_X;
+              const wy = nz / SCALE_3D + WORLD_CENTER_Y;
+              const surfaceY = getSupportSurfaceY(wx, wy);
+              entry.handle.group.position.set(nx, surfaceY, nz);
+              ctxObj.requestRender();
             }
           }
         }
@@ -550,7 +583,7 @@ export const Simulator3DCanvas: React.FC = () => {
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h, false);
-        ctxObj.dirty = true;
+        ctxObj.requestRender();
       }
     });
     ro.observe(container);
@@ -584,20 +617,37 @@ export const Simulator3DCanvas: React.FC = () => {
       return new Promise<void>((resolve) => setTimeout(resolve, 16));
     };
 
-    // Main Render Loop
+    // On-Demand / Event-Driven Render Loop (0% idle CPU/GPU when stationary)
     let disposed = false;
     let rafId = 0;
+    let scheduled = false;
+    let waitingFence = false;
     let lastTime = performance.now();
+    let lastSimRenderMs = 0;
     let pulsePhase = 0;
 
+    const scheduleFrame = () => {
+      if (disposed || scheduled || waitingFence) return;
+      scheduled = true;
+      rafId = requestAnimationFrame(tick);
+    };
+
+    ctxObj.requestRender = () => {
+      ctxObj.dirty = true;
+      scheduleFrame();
+    };
+
     const tick = (now: number) => {
+      scheduled = false;
       if (disposed) return;
+
       const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
       const { state: st } = latestRef.current;
       const simActive = st.simRunning && !st.simPaused;
-      let needsRender = ctxObj.dirty || simActive;
+      let needsRender = ctxObj.dirty;
+      let keepLooping = false;
 
       if (ctxObj.camTransition.active) {
         const lambda = 9;
@@ -644,6 +694,8 @@ export const Simulator3DCanvas: React.FC = () => {
           camera.position.copy(ctxObj.camTransition.goalPos);
           controls.target.copy(ctxObj.camTransition.goalTarget);
           ctxObj.camTransition.active = false;
+        } else {
+          keepLooping = true;
         }
         needsRender = true;
       }
@@ -651,32 +703,53 @@ export const Simulator3DCanvas: React.FC = () => {
       if (controls.enabled && controls.enableDamping) {
         if (controls.update()) {
           needsRender = true;
+          keepLooping = true;
         }
       }
 
       // Animate live current pulse spheres along energized wires & active buzzer ring
       if (simActive) {
-        pulsePhase = (pulsePhase + dt * 1.25 * st.simSpeed) % 1;
-        for (const wh of ctxObj.wireHandles) {
-          const info = st.netlist.getRefInfo(wh.fromRef);
-          if (info.voltage !== null && info.voltage > 0.4) {
-            wh.pulseMesh.visible = true;
-            wh.curve.getPointAt(pulsePhase, _scratchPulsePos);
-            wh.pulseMesh.position.copy(_scratchPulsePos);
-          } else {
-            wh.pulseMesh.visible = false;
+        let hasLiveAnim = false;
+        const simStepElapsed = !lowQuality || now - lastSimRenderMs >= 32;
+        if (simStepElapsed) {
+          pulsePhase = (pulsePhase + dt * 1.25 * st.simSpeed) % 1;
+          for (const wh of ctxObj.wireHandles) {
+            const info = st.netlist.getRefInfo(wh.fromRef);
+            if (info.voltage !== null && info.voltage > 0.4) {
+              wh.pulseMesh.visible = true;
+              wh.curve.getPointAt(pulsePhase, _scratchPulsePos);
+              wh.pulseMesh.position.copy(_scratchPulsePos);
+              hasLiveAnim = true;
+            } else {
+              wh.pulseMesh.visible = false;
+            }
           }
+          for (const comp of st.components) {
+            const entry = ctxObj.compMap.get(comp.instanceId);
+            if (entry && entry.handle.model === 'buzzer' && comp.runtimeState.buzzerOn) {
+              const def = st.definitions.find((d) => d.id === comp.defId);
+              if (def) {
+                entry.handle.update(comp, def, true);
+                hasLiveAnim = true;
+              }
+            }
+          }
+          if (hasLiveAnim) {
+            needsRender = true;
+            lastSimRenderMs = now;
+          }
+        } else {
+          hasLiveAnim = true;
         }
-        for (const comp of st.components) {
-          const entry = ctxObj.compMap.get(comp.instanceId);
-          if (entry && entry.handle.model === 'buzzer' && comp.runtimeState.buzzerOn) {
-            const def = st.definitions.find((d) => d.id === comp.defId);
-            if (def) entry.handle.update(comp, def, true);
-          }
+        if (hasLiveAnim) {
+          keepLooping = true;
         }
       } else {
         for (const wh of ctxObj.wireHandles) {
-          wh.pulseMesh.visible = false;
+          if (wh.pulseMesh.visible) {
+            wh.pulseMesh.visible = false;
+            needsRender = true;
+          }
         }
       }
 
@@ -685,17 +758,19 @@ export const Simulator3DCanvas: React.FC = () => {
         renderer.render(scene, camera);
       }
 
-      if (isSoftwareGl && needsRender) {
+      if (isSoftwareGl && needsRender && keepLooping) {
+        waitingFence = true;
         waitAfterDraw().then(() => {
+          waitingFence = false;
           if (!disposed) {
-            rafId = requestAnimationFrame(tick);
+            scheduleFrame();
           }
         });
-      } else {
-        rafId = requestAnimationFrame(tick);
+      } else if (keepLooping || ctxObj.dirty) {
+        scheduleFrame();
       }
     };
-    rafId = requestAnimationFrame(tick);
+    scheduleFrame();
 
     return () => {
       disposed = true;
@@ -732,14 +807,16 @@ export const Simulator3DCanvas: React.FC = () => {
     ctxObj.scene.fog = new THREE.FogExp2(bgHex, 0.0075);
     ctxObj.hemiLight.color.setHex(isDark ? 0xe0f2fe : 0xf8fafc);
     ctxObj.hemiLight.groundColor.setHex(isDark ? 0x1e293b : 0x64748b);
-    ctxObj.hemiLight.intensity = isDark ? 0.78 : 0.9;
+    ctxObj.hemiLight.intensity = isDark ? 0.82 : 0.95;
 
     const nextTex = createWorkbenchMatTexture(isDark, ctxObj.maxAniso);
-    ctxObj.workbenchTex.dispose();
+    if (!ctxObj.workbenchTex.userData?.shared) {
+      ctxObj.workbenchTex.dispose();
+    }
     ctxObj.workbenchTex = nextTex;
     ctxObj.workbenchMat.map = nextTex;
     ctxObj.workbenchMat.needsUpdate = true;
-    ctxObj.dirty = true;
+    ctxObj.requestRender();
   }, [state.theme]);
 
   // Rebuild MCU Board when selectedBoard changes
@@ -750,11 +827,11 @@ export const Simulator3DCanvas: React.FC = () => {
       ctxObj.scene.remove(ctxObj.boardHandle.group);
       disposeObject3D(ctxObj.boardHandle.group);
     }
-    const nextBoard = buildMcuBoard3D(selectedBoard, ctxObj.maxAniso, ctxObj.isSoftwareGl);
+    const nextBoard = buildMcuBoard3D(selectedBoard, ctxObj.maxAniso, ctxObj.lowQuality);
     ctxObj.scene.add(nextBoard.group);
     ctxObj.boardHandle = nextBoard;
     updateMcuBoard3D(nextBoard, selectedBoard, state.pinStates, state.netlist);
-    ctxObj.dirty = true;
+    ctxObj.requestRender();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedBoard.id]);
 
@@ -775,9 +852,17 @@ export const Simulator3DCanvas: React.FC = () => {
     for (const comp of state.components) {
       const def = state.definitions.find((d) => d.id === comp.defId);
       if (!def) continue;
+      const cx = comp.x + def.width / 2;
+      const cy = comp.y + def.height / 2;
+      const surfaceY = getSupportSurfaceY(cx, cy);
       const isPolarized = Boolean(comp.params.polarized ?? def.params.polarized);
       let existing = ctxObj.compMap.get(comp.instanceId);
-      if (existing && (existing.defId !== comp.defId || existing.polarized !== isPolarized)) {
+      if (
+        existing &&
+        (existing.defId !== comp.defId ||
+          existing.polarized !== isPolarized ||
+          Math.abs(existing.surfaceY - surfaceY) > 0.05)
+      ) {
         ctxObj.componentsGroup.remove(existing.handle.group);
         disposeObject3D(existing.handle.group);
         ctxObj.compMap.delete(comp.instanceId);
@@ -785,20 +870,18 @@ export const Simulator3DCanvas: React.FC = () => {
       }
 
       if (!existing) {
-        const handle = buildComponent3D(comp, def, ctxObj.maxAniso, ctxObj.isSoftwareGl);
+        const handle = buildComponent3D(comp, def, ctxObj.maxAniso, ctxObj.lowQuality);
         ctxObj.componentsGroup.add(handle.group);
-        existing = { handle, defId: comp.defId, polarized: isPolarized };
+        existing = { handle, defId: comp.defId, polarized: isPolarized, surfaceY };
         ctxObj.compMap.set(comp.instanceId, existing);
       }
 
-      const cx = comp.x + def.width / 2;
-      const cy = comp.y + def.height / 2;
-      existing.handle.group.position.set(toSceneX(cx), 0.7, toSceneZ(cy));
+      existing.handle.group.position.set(toSceneX(cx), surfaceY, toSceneZ(cy));
       existing.handle.group.rotation.y = -((comp.rotation ?? 0) * Math.PI) / 180;
       existing.handle.selectionRing.visible = comp.instanceId === selectedCompId;
       existing.handle.update(comp, def, state.simRunning);
     }
-    ctxObj.dirty = true;
+    ctxObj.requestRender();
   }, [selectedCompId, state.components, state.definitions, state.simRunning]);
 
   // Rebuild 3D jumper wires when wires, board, or component placement signature changes
@@ -817,11 +900,17 @@ export const Simulator3DCanvas: React.FC = () => {
       ctxObj.scene.remove(ctxObj.wiresGroup);
       disposeObject3D(ctxObj.wiresGroup);
     }
-    const wg = buildWires3DGroup(state.wires, selectedBoard, state.components, state.definitions);
+    const wg = buildWires3DGroup(
+      state.wires,
+      selectedBoard,
+      state.components,
+      state.definitions,
+      ctxObj.lowQuality
+    );
     ctxObj.scene.add(wg.group);
     ctxObj.wiresGroup = wg.group;
     ctxObj.wireHandles = wg.handles;
-    ctxObj.dirty = true;
+    ctxObj.requestRender();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.wires, selectedBoard.id, compLayoutSignature]);
 
@@ -840,7 +929,7 @@ export const Simulator3DCanvas: React.FC = () => {
         entry.handle.update(comp, def, state.simRunning);
       }
     }
-    ctxObj.dirty = true;
+    ctxObj.requestRender();
   }, [
     selectedBoard,
     selectedCompId,
@@ -849,6 +938,7 @@ export const Simulator3DCanvas: React.FC = () => {
     state.netlist,
     state.pinStates,
     state.simRunning,
+    state.simPaused,
   ]);
 
   // Camera transition helpers
@@ -858,7 +948,7 @@ export const Simulator3DCanvas: React.FC = () => {
     ctxObj.camTransition.goalPos.copy(goalPos);
     ctxObj.camTransition.goalTarget.copy(goalTarget);
     ctxObj.camTransition.active = true;
-    ctxObj.dirty = true;
+    ctxObj.requestRender();
   }, []);
 
   const applyPreset = useCallback(
@@ -1123,7 +1213,7 @@ export const Simulator3DCanvas: React.FC = () => {
           </div>
         )}
 
-        <div className="pointer-events-none absolute top-2 right-2 px-2.5 py-1 rounded-md border border-slate-700/70 bg-slate-950/90 text-[10.5px] font-mono-code text-slate-200">
+        <div className="pointer-events-none hidden sm:block absolute top-2 right-2 max-w-[calc(100%-1rem)] truncate px-2.5 py-1 rounded-md border border-slate-700/70 bg-slate-950/90 text-[10.5px] font-mono-code text-slate-200">
           {pointerMode === 'MOVE'
             ? isMs
               ? 'Seret Komponen pada Breadboard (Auto-Snap)'
@@ -1134,8 +1224,8 @@ export const Simulator3DCanvas: React.FC = () => {
         </div>
 
         {selectedEntry && (
-          <div className="absolute bottom-2 left-2 px-2.5 py-1.5 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-md text-[11px] flex items-center gap-2">
-            <span className="font-semibold text-teal-500">
+          <div className="absolute bottom-2 left-2 max-w-[calc(100%-1rem)] flex-wrap px-2.5 py-1.5 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-md text-[11px] flex items-center gap-2">
+            <span className="font-semibold text-teal-500 truncate max-w-[140px]">
               {isMs ? selectedEntry.def.nameMs : selectedEntry.def.name}
             </span>
             <span className="font-mono-code text-slate-500 dark:text-slate-300">

@@ -13,6 +13,7 @@ const ARDUINO_AVR_COMMON = [
 ];
 
 const ESP32_WROOM_FAMILY = ['esp32', 'esp32_wroom_32', 'esp32_wrover'];
+const ESP32_ALL_I2C_21_22 = ['esp32', 'esp32_wroom_32', 'esp32_wrover', 'esp32_s2', 'esp32_s3_devkit'];
 
 export function isExampleForBoard(example: BuiltInExample, board: BoardDefinition): boolean {
   if (example.boardId === board.id) return true;
@@ -898,7 +899,7 @@ void loop() {
     descriptionMs: 'Simulasi protokol Wi-Fi AP/STA, MQTT publish & BLE beacon pada ESP32 (protokol maya).',
     descriptionEn: 'Virtual Wi-Fi Station/AP, MQTT publish, and BLE broadcast protocol simulation on ESP32.',
     boardId: 'esp32',
-    boardIds: ['esp32', 'esp32_wroom_32', 'esp32_s3_devkit', 'esp32_c3_supermini', 'esp8266'],
+    boardIds: ['esp32', 'esp32_wroom_32', 'esp32_wrover', 'esp32_s3_devkit', 'esp32_c3_supermini', 'esp8266'],
     family: 'esp32',
     files: [
       {
@@ -1009,7 +1010,7 @@ while True:
     descriptionMs: 'Pin I2C asal ESP32 (SDA=21, SCL=22) untuk OLED SSD1306 dan DHT11 pada GPIO 4.',
     descriptionEn: 'Native ESP32 I2C pins (SDA=21, SCL=22) with OLED SSD1306 and DHT11 on GPIO 4.',
     boardId: 'esp32',
-    boardIds: ESP32_WROOM_FAMILY,
+    boardIds: ESP32_ALL_I2C_21_22,
     family: 'esp32',
     files: [
       {
@@ -1627,6 +1628,426 @@ while True:
         { id: 'wpw6', fromRef: 'bb:B_14', toRef: 'bb:TN_14', color: '#1e293b' },
         { id: 'wpw7', fromRef: 'board:14', toRef: 'bb:B_17', color: '#f97316' },
         { id: 'wpw8', fromRef: 'bb:B_19', toRef: 'bb:TN_19', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'pico_ultrasonic_servo',
+    titleMs: 'Raspberry Pi Pico / W — Radar Ultrasonik + Servo SG90',
+    titleEn: 'Raspberry Pi Pico / W — Ultrasonic Radar + SG90 Servo',
+    descriptionMs: 'Mengukur jarak objek menggunakan HC-SR04 (GP16/GP17) untuk membuka palang Servo (GP15).',
+    descriptionEn: 'Measures distance with HC-SR04 (GP16/GP17) to sweep SG90 Servo arm (GP15).',
+    boardId: 'pico',
+    boardIds: ['pico', 'pico_w'],
+    family: 'other',
+    files: [
+      {
+        name: 'main.py',
+        content: `# MicroPython Raspberry Pi Pico / Pico W — HC-SR04 + Servo
+from machine import Pin, PWM
+import time
+
+trig = Pin(16, Pin.OUT)
+echo = Pin(17, Pin.IN)
+servo = PWM(Pin(15))
+servo.freq(50)
+
+while True:
+    trig.low()
+    time.sleep_us(2)
+    trig.high()
+    time.sleep_us(10)
+    trig.low()
+    print("Pico Radar Aktif")
+    time.sleep_ms(300)
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_pus_h', defId: 'hcsr04', x: 376, y: 388, rotation: 0, params: { distanceCm: 28 }, runtimeState: defaultRuntimeState({ distanceCm: 28 }) },
+        { instanceId: 'comp_pus_s', defId: 'servo_sg90', x: 510, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+      ],
+      wires: [
+        { id: 'wpu1', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wpu2', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wpu3', fromRef: 'bb:B_8', toRef: 'bb:TP_8', color: '#ef4444' },
+        { id: 'wpu4', fromRef: 'board:16', toRef: 'bb:B_9', color: '#22c55e' },
+        { id: 'wpu5', fromRef: 'board:17', toRef: 'bb:B_10', color: '#eab308' },
+        { id: 'wpu6', fromRef: 'bb:B_11', toRef: 'bb:TN_11', color: '#1e293b' },
+        { id: 'wpu7', fromRef: 'bb:B_15', toRef: 'bb:TN_15', color: '#1e293b' },
+        { id: 'wpu8', fromRef: 'bb:B_16', toRef: 'bb:TP_16', color: '#ef4444' },
+        { id: 'wpu9', fromRef: 'board:15', toRef: 'bb:B_17', color: '#f97316' },
+      ],
+    },
+  },
+  {
+    id: 'bluepill_oled_pot_servo',
+    titleMs: 'STM32 Blue Pill — Potensiometer + Servo SG90 + LED',
+    titleEn: 'STM32 Blue Pill — Potentiometer + SG90 Servo + LED',
+    descriptionMs: 'Membaca input analog PA0 dan memutarkan Servo SG90 (Pin 8) serta LED penunjuk (Pin 13) pada STM32.',
+    descriptionEn: 'Reads PA0/A0 potentiometer to steer SG90 Servo (Pin 8) and status LED (Pin 13) on STM32.',
+    boardId: 'bluepill',
+    boardIds: ['bluepill'],
+    family: 'other',
+    files: [
+      {
+        name: 'STM32_Pot_Servo.ino',
+        content: `// STM32 Blue Pill — Kawalan Servo melalui Potentiometer
+#include <Servo.h>
+
+const int POT_PIN = A0;
+const int SERVO_PIN = 8;
+const int LED_PIN = 13;
+Servo armServo;
+
+void setup() {
+  pinMode(LED_PIN, OUTPUT);
+  armServo.attach(SERVO_PIN);
+  Serial.begin(115200);
+}
+
+void loop() {
+  int val = analogRead(POT_PIN);
+  int ang = map(val, 0, 1023, 0, 180);
+  armServo.write(ang);
+  digitalWrite(LED_PIN, ang > 90 ? HIGH : LOW);
+  Serial.println(ang);
+  delay(80);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_bp2_pot', defId: 'potentiometer', x: 356, y: 386, rotation: 0, params: { maxOhm: 10000, knobPct: 50 }, runtimeState: defaultRuntimeState({ knobPct: 50 }) },
+        { instanceId: 'comp_bp2_srv', defId: 'servo_sg90', x: 472, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_bp2_led', defId: 'led_green', x: 560, y: 382, rotation: 0, params: { color: '#22c55e', forwardVoltage: 2.1 }, runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }) },
+      ],
+      wires: [
+        { id: 'wbps1', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wbps2', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wbps3', fromRef: 'bb:B_5', toRef: 'bb:TP_5', color: '#ef4444' },
+        { id: 'wbps4', fromRef: 'bb:B_6', toRef: 'board:A0', color: '#eab308' },
+        { id: 'wbps5', fromRef: 'bb:B_7', toRef: 'bb:TN_7', color: '#1e293b' },
+        { id: 'wbps6', fromRef: 'bb:B_13', toRef: 'bb:TN_13', color: '#1e293b' },
+        { id: 'wbps7', fromRef: 'bb:B_14', toRef: 'bb:TP_14', color: '#ef4444' },
+        { id: 'wbps8', fromRef: 'board:8', toRef: 'bb:B_15', color: '#f97316' },
+        { id: 'wbps9', fromRef: 'board:13', toRef: 'bb:B_19', color: '#22c55e' },
+        { id: 'wbps10', fromRef: 'bb:B_20', toRef: 'bb:TN_20', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'bluepill_button_buzzer_rgb',
+    titleMs: 'STM32 Blue Pill — Butang + Buzzer + LED RGB',
+    titleEn: 'STM32 Blue Pill — Pushbutton + Buzzer + RGB LED',
+    descriptionMs: 'Tekan butang (Pin 4) untuk menukar warna LED RGB (Pin 5,6,7) dan membunyikan buzzer pada STM32.',
+    descriptionEn: 'Button input (Pin 4) toggles RGB LED channels (Pins 5,6,7) and active buzzer on STM32.',
+    boardId: 'bluepill',
+    boardIds: ['bluepill'],
+    family: 'other',
+    files: [
+      {
+        name: 'STM32_Button_RGB.ino',
+        content: `// STM32 Blue Pill — Butang, Buzzer & LED RGB
+const int BTN = 4;
+const int R_PIN = 5;
+const int G_PIN = 6;
+const int B_PIN = 7;
+const int BUZ = 10;
+
+void setup() {
+  pinMode(BTN, INPUT_PULLUP);
+  pinMode(R_PIN, OUTPUT);
+  pinMode(G_PIN, OUTPUT);
+  pinMode(B_PIN, OUTPUT);
+  pinMode(BUZ, OUTPUT);
+  Serial.begin(115200);
+}
+
+void loop() {
+  if (digitalRead(BTN) == LOW) {
+    digitalWrite(R_PIN, LOW);
+    digitalWrite(G_PIN, HIGH);
+    digitalWrite(B_PIN, HIGH);
+    tone(BUZ, 1100, 120);
+    Serial.println("STM32 Butang Aktif!");
+  } else {
+    digitalWrite(R_PIN, HIGH);
+    digitalWrite(G_PIN, LOW);
+    digitalWrite(B_PIN, LOW);
+  }
+  delay(120);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_bpr_btn', defId: 'pushbutton', x: 356, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_bpr_rgb', defId: 'led_rgb', x: 452, y: 380, rotation: 0, params: { commonCathode: true }, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_bpr_buz', defId: 'buzzer_passive', x: 540, y: 382, rotation: 0, params: { defaultFreqHz: 1100 }, runtimeState: defaultRuntimeState({ defaultFreqHz: 1100 }) },
+      ],
+      wires: [
+        { id: 'wbpr1', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wbpr2', fromRef: 'bb:TN_3', toRef: 'bb:BN_3', color: '#1e293b' },
+        { id: 'wbpr3', fromRef: 'board:4', toRef: 'bb:B_5', color: '#3b82f6' },
+        { id: 'wbpr4', fromRef: 'bb:I_5', toRef: 'bb:BN_5', color: '#1e293b' },
+        { id: 'wbpr5', fromRef: 'board:5', toRef: 'bb:B_11', color: '#ef4444' },
+        { id: 'wbpr6', fromRef: 'bb:B_12', toRef: 'bb:TN_12', color: '#1e293b' },
+        { id: 'wbpr7', fromRef: 'board:6', toRef: 'bb:B_13', color: '#22c55e' },
+        { id: 'wbpr8', fromRef: 'board:7', toRef: 'bb:B_14', color: '#3b82f6' },
+        { id: 'wbpr9', fromRef: 'board:10', toRef: 'bb:B_17', color: '#f97316' },
+        { id: 'wbpr10', fromRef: 'bb:B_19', toRef: 'bb:TN_19', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'teensy_sonar_servo_alert',
+    titleMs: 'Teensy 4.0 / 4.1 — Ultrasonik + Servo + Buzzer',
+    titleEn: 'Teensy 4.0 / 4.1 — Ultrasonic + Servo + Buzzer',
+    descriptionMs: 'Sensor ultrasonik HC-SR04 pada Teensy (pin 7/8) menggerakkan servo (pin 9) & buzzer (pin 10).',
+    descriptionEn: 'HC-SR04 ultrasonic sensor (pins 7/8) actuates SG90 servo (pin 9) and buzzer alert (pin 10) on Teensy.',
+    boardId: 'teensy_41',
+    boardIds: ['teensy_40', 'teensy_41'],
+    family: 'other',
+    files: [
+      {
+        name: 'Teensy_Sonar_Gate.ino',
+        content: `// Teensy 4.0 / 4.1 — Pengukur Jarak & Palang Servo Pantas
+#include <Servo.h>
+
+const int TRIG = 7;
+const int ECHO = 8;
+const int SERVO_PIN = 9;
+const int BUZ = 10;
+Servo gate;
+
+void setup() {
+  pinMode(TRIG, OUTPUT);
+  pinMode(ECHO, INPUT);
+  pinMode(BUZ, OUTPUT);
+  gate.attach(SERVO_PIN);
+  Serial.begin(115200);
+}
+
+void loop() {
+  digitalWrite(TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG, LOW);
+  float cm = pulseIn(ECHO, HIGH) * 0.034 / 2;
+  if (cm < 25) {
+    gate.write(140);
+    tone(BUZ, 1400, 90);
+  } else {
+    gate.write(20);
+  }
+  Serial.print("Teensy cm=");
+  Serial.println(cm);
+  delay(180);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_ts_us', defId: 'hcsr04', x: 374, y: 388, rotation: 0, params: { distanceCm: 20 }, runtimeState: defaultRuntimeState({ distanceCm: 20 }) },
+        { instanceId: 'comp_ts_srv', defId: 'servo_sg90', x: 492, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_ts_buz', defId: 'buzzer_passive', x: 564, y: 382, rotation: 0, params: { defaultFreqHz: 1400 }, runtimeState: defaultRuntimeState({ defaultFreqHz: 1400 }) },
+      ],
+      wires: [
+        { id: 'wts1', fromRef: 'board:5V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wts2', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wts3', fromRef: 'bb:B_8', toRef: 'bb:TP_8', color: '#ef4444' },
+        { id: 'wts4', fromRef: 'board:7', toRef: 'bb:B_9', color: '#22c55e' },
+        { id: 'wts5', fromRef: 'board:8', toRef: 'bb:B_10', color: '#eab308' },
+        { id: 'wts6', fromRef: 'bb:B_11', toRef: 'bb:TN_11', color: '#1e293b' },
+        { id: 'wts7', fromRef: 'bb:B_14', toRef: 'bb:TN_14', color: '#1e293b' },
+        { id: 'wts8', fromRef: 'bb:B_15', toRef: 'bb:TP_15', color: '#ef4444' },
+        { id: 'wts9', fromRef: 'board:9', toRef: 'bb:B_16', color: '#f97316' },
+        { id: 'wts10', fromRef: 'board:10', toRef: 'bb:B_19', color: '#a855f7' },
+        { id: 'wts11', fromRef: 'bb:B_21', toRef: 'bb:TN_21', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'teensy_oled_dht11',
+    titleMs: 'Teensy 4.0 / 4.1 — OLED I2C (18/19) + DHT11',
+    titleEn: 'Teensy 4.0 / 4.1 — I2C OLED (18/19) + DHT11',
+    descriptionMs: 'Paparan telemetri suhu & kelembapan DHT11 pada skrin OLED SSD1306 menggunakan pin I2C Teensy (18/19).',
+    descriptionEn: 'Displays live DHT11 temperature and humidity on SSD1306 OLED using Teensy I2C pins (18/19).',
+    boardId: 'teensy_41',
+    boardIds: ['teensy_40', 'teensy_41'],
+    family: 'other',
+    files: [
+      {
+        name: 'Teensy_OLED_DHT11.ino',
+        content: `// Teensy 4.0 / 4.1 — OLED SSD1306 (SDA=18, SCL=19) + DHT11 (Pin 2)
+#include <Wire.h>
+#include <Adafruit_SSD1306.h>
+#include <DHT.h>
+
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+DHT dht(2, DHT11);
+
+void setup() {
+  Serial.begin(115200);
+  dht.begin();
+  display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+}
+
+void loop() {
+  float t = dht.readTemperature();
+  float h = dht.readHumidity();
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println("TEENSY MONITOR");
+  display.setCursor(0, 16);
+  display.print("Temp: ");
+  display.println(t);
+  display.setCursor(0, 32);
+  display.print("Hum: ");
+  display.println(h);
+  delay(500);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_to_oled', defId: 'oled_ssd1306', x: 357, y: 368, rotation: 0, params: { address: '0x3C' }, runtimeState: defaultRuntimeState({ address: '0x3C' }) },
+        { instanceId: 'comp_to_dht', defId: 'dht11', x: 498, y: 374, rotation: 0, params: { temperatureC: 26, humidityPct: 58 }, runtimeState: defaultRuntimeState({ temperatureC: 26, humidityPct: 58 }) },
+      ],
+      wires: [
+        { id: 'wto1', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wto2', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wto3', fromRef: 'bb:B_7', toRef: 'bb:TN_7', color: '#1e293b' },
+        { id: 'wto4', fromRef: 'bb:B_8', toRef: 'bb:TP_8', color: '#ef4444' },
+        { id: 'wto5', fromRef: 'board:19', toRef: 'bb:B_9', color: '#eab308' },
+        { id: 'wto6', fromRef: 'board:18', toRef: 'bb:B_10', color: '#22c55e' },
+        { id: 'wto7', fromRef: 'bb:B_15', toRef: 'bb:TP_15', color: '#ef4444' },
+        { id: 'wto8', fromRef: 'board:2', toRef: 'bb:B_16', color: '#0ea5e9' },
+        { id: 'wto9', fromRef: 'bb:B_17', toRef: 'bb:TN_17', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'esp32_cam_ultrasonic_led',
+    titleMs: 'ESP32-CAM / DevKit — Ultrasonik HC-SR04 + LED Amaran',
+    titleEn: 'ESP32-CAM / DevKit — Ultrasonic HC-SR04 + Alert LED',
+    descriptionMs: 'Sensor jarak ultrasonik (GPIO 14/15) menyalakan LED Flash (GPIO 4) secara automatik apabila objek dekat.',
+    descriptionEn: 'Ultrasonic distance sensor (GPIO 14/15) lights the Flash LED (GPIO 4) when an object approaches.',
+    boardId: 'esp32_cam',
+    boardIds: ['esp32_cam', 'esp32', 'esp32_wroom_32', 'esp32_wrover'],
+    family: 'esp32',
+    files: [
+      {
+        name: 'ESP32CAM_Proximity.ino',
+        content: `// ESP32-CAM / WROVER — Pengesan Jarak Ultrasonik + Lampu Flash
+const int TRIG = 14;
+const int ECHO = 15;
+const int FLASH_LED = 4;
+
+void setup() {
+  pinMode(TRIG, OUTPUT);
+  pinMode(ECHO, INPUT);
+  pinMode(FLASH_LED, OUTPUT);
+  Serial.begin(115200);
+}
+
+void loop() {
+  digitalWrite(TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG, LOW);
+  float cm = pulseIn(ECHO, HIGH) * 0.034 / 2;
+  digitalWrite(FLASH_LED, cm < 30 ? HIGH : LOW);
+  Serial.print("Jarak: ");
+  Serial.println(cm);
+  delay(250);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_cu_us', defId: 'hcsr04', x: 378, y: 388, rotation: 0, params: { distanceCm: 22 }, runtimeState: defaultRuntimeState({ distanceCm: 22 }) },
+        { instanceId: 'comp_cu_led', defId: 'led_red', x: 540, y: 382, rotation: 0, params: { color: '#f8fafc', forwardVoltage: 2.8 }, runtimeState: defaultRuntimeState({ color: '#f8fafc', forwardVoltage: 2.8 }) },
+      ],
+      wires: [
+        { id: 'wcu1', fromRef: 'board:5V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wcu2', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wcu3', fromRef: 'bb:B_8', toRef: 'bb:TP_8', color: '#ef4444' },
+        { id: 'wcu4', fromRef: 'board:14', toRef: 'bb:B_9', color: '#22c55e' },
+        { id: 'wcu5', fromRef: 'board:15', toRef: 'bb:B_10', color: '#eab308' },
+        { id: 'wcu6', fromRef: 'bb:B_11', toRef: 'bb:TN_11', color: '#1e293b' },
+        { id: 'wcu7', fromRef: 'board:4', toRef: 'bb:B_17', color: '#f8fafc' },
+        { id: 'wcu8', fromRef: 'bb:B_18', toRef: 'bb:TN_18', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'esp32_cam_button_servo',
+    titleMs: 'ESP32-CAM — Butang Pengatup Kamera + Servo Pan',
+    titleEn: 'ESP32-CAM — Shutter Pushbutton + Pan Servo',
+    descriptionMs: 'Tekan butang (GPIO 12) untuk memutar Servo SG90 (GPIO 13) dan menyalakan LED Flash (GPIO 4).',
+    descriptionEn: 'Press shutter button (GPIO 12) to pan SG90 servo (GPIO 13) and blink GPIO 4 Flash LED.',
+    boardId: 'esp32_cam',
+    boardIds: ['esp32_cam', 'esp32', 'esp32_wroom_32', 'esp32_wrover'],
+    family: 'esp32',
+    files: [
+      {
+        name: 'ESP32CAM_PanShutter.ino',
+        content: `// ESP32-CAM — Kawalan Servo Pan & Flash dengan Butang
+#include <Servo.h>
+
+const int BTN = 12;
+const int SERVO_PIN = 13;
+const int FLASH = 4;
+Servo panServo;
+
+void setup() {
+  pinMode(BTN, INPUT_PULLUP);
+  pinMode(FLASH, OUTPUT);
+  panServo.attach(SERVO_PIN);
+  Serial.begin(115200);
+}
+
+void loop() {
+  if (digitalRead(BTN) == LOW) {
+    panServo.write(150);
+    digitalWrite(FLASH, HIGH);
+    Serial.println("Kamera Pan + Flash!");
+  } else {
+    panServo.write(30);
+    digitalWrite(FLASH, LOW);
+  }
+  delay(120);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_cbs_btn', defId: 'pushbutton', x: 356, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_cbs_srv', defId: 'servo_sg90', x: 452, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_cbs_led', defId: 'led_red', x: 548, y: 382, rotation: 0, params: { color: '#f8fafc', forwardVoltage: 2.8 }, runtimeState: defaultRuntimeState({ color: '#f8fafc', forwardVoltage: 2.8 }) },
+      ],
+      wires: [
+        { id: 'wcbs1', fromRef: 'board:5V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wcbs2', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wcbs3', fromRef: 'bb:TN_3', toRef: 'bb:BN_3', color: '#1e293b' },
+        { id: 'wcbs4', fromRef: 'board:12', toRef: 'bb:B_5', color: '#3b82f6' },
+        { id: 'wcbs5', fromRef: 'bb:I_5', toRef: 'bb:BN_5', color: '#1e293b' },
+        { id: 'wcbs6', fromRef: 'bb:B_11', toRef: 'bb:TN_11', color: '#1e293b' },
+        { id: 'wcbs7', fromRef: 'bb:B_12', toRef: 'bb:TP_12', color: '#ef4444' },
+        { id: 'wcbs8', fromRef: 'board:13', toRef: 'bb:B_13', color: '#f97316' },
+        { id: 'wcbs9', fromRef: 'board:4', toRef: 'bb:B_18', color: '#f8fafc' },
+        { id: 'wcbs10', fromRef: 'bb:B_19', toRef: 'bb:TN_19', color: '#1e293b' },
       ],
     },
   },
