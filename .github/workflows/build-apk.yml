@@ -63,7 +63,7 @@ jobs:
 
           let maxRemoteBuild = 0;
           try {
-            const raw = execSync(`gh api "repos/${process.env.GH_REPO}/releases?per_page=30"`, { encoding: "utf8" });
+            const raw = execSync(`gh api "repos/${process.env.GH_REPO}/releases?per_page=100"`, { encoding: "utf8" });
             const releases = JSON.parse(raw);
             if (Array.isArray(releases)) {
               for (const r of releases) {
@@ -76,6 +76,16 @@ jobs:
                   const am = String(a.name || "").match(/-build(\d+)/i);
                   if (am) maxRemoteBuild = Math.max(maxRemoteBuild, Number(am[1]));
                 }
+              }
+            }
+          } catch {}
+
+          try {
+            const rawTags = execSync(`gh api "repos/${process.env.GH_REPO}/tags?per_page=100"`, { encoding: "utf8" });
+            const apiTags = JSON.parse(rawTags);
+            if (Array.isArray(apiTags)) {
+              for (const t of apiTags) {
+                if (t.name) tagSet.add(String(t.name).replace(/^[vV]/, ""));
               }
             }
           } catch {}
@@ -99,7 +109,8 @@ jobs:
           }
 
           const runNum = Number(process.env.GITHUB_RUN_NUMBER || 1);
-          const nextCode = Math.max(runNum, baseCode, maxRemoteBuild + 1);
+          const bumpedBaseCode = cmpSemVer(nextVer, pkgVer) > 0 ? baseCode + 1 : baseCode;
+          const nextCode = Math.max(runNum, bumpedBaseCode, maxRemoteBuild + 1);
 
           const out = [
             `version_name=${nextVer}`,
@@ -421,3 +432,26 @@ jobs:
             Versi v${{ env.VERSION_NAME }} (Build #${{ env.VERSION_CODE }}) dari commit ${{ github.sha }}.
             Muat turun APK untuk Android, atau installer .exe untuk Windows.
             Untuk kemas kini Android, pasang APK ini terus atas versi lama (tak perlu uninstall).
+
+      - name: Kemas kini fail versi di branch main
+        continue-on-error: true
+        run: |
+          git fetch origin main
+          git checkout -B main origin/main
+          node -e "
+          const fs = require('fs');
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          pkg.version = '$VERSION_NAME';
+          fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+          "
+          CHECKER=src/data/appUpdateChecker.ts
+          sed -i -E "s/INSTALLED_VERSION_NAME = '[^']*'/INSTALLED_VERSION_NAME = '$VERSION_NAME'/" "$CHECKER"
+          sed -i -E "s/INSTALLED_VERSION_CODE = [0-9]+/INSTALLED_VERSION_CODE = $VERSION_CODE/" "$CHECKER"
+
+          if ! git diff --quiet package.json "$CHECKER"; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package.json "$CHECKER"
+            git commit -m "chore: bump version to v${VERSION_NAME} (build ${VERSION_CODE}) [skip ci]"
+            git push origin main || true
+          fi

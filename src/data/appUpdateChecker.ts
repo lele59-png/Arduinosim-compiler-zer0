@@ -108,39 +108,19 @@ export function compareSemVer(remote: string, local: string): number {
   return 0;
 }
 
-export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpdateInfo> {
-  const repoSlug = normalizeRepoSlug(repoInput);
-  const res = await fetch(`https://api.github.com/repos/${repoSlug}/releases/latest`, {
-    headers: { Accept: 'application/vnd.github+json' },
-  });
+interface GithubReleaseDto {
+  tag_name?: string;
+  name?: string;
+  html_url?: string;
+  body?: string;
+  published_at?: string;
+  draft?: boolean;
+  assets?: Array<{ name?: string; browser_download_url?: string }>;
+}
 
-  if (res.status === 404) {
-    throw new Error(`No published GitHub Release yet for ${repoSlug}.`);
-  }
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`GitHub API HTTP ${res.status} ${errText.slice(0, 120)}`);
-  }
-
-  const dto = (await res.json()) as {
-    tag_name?: string;
-    name?: string;
-    html_url?: string;
-    body?: string;
-    published_at?: string;
-    assets?: Array<{ name?: string; browser_download_url?: string }>;
-  };
-
-  const remoteTag = dto.tag_name || dto.name || `v${INSTALLED_VERSION_NAME}`;
-  const remoteVer = remoteTag.trim().replace(/^[vV]/, '') || INSTALLED_VERSION_NAME;
-  const assets = dto.assets ?? [];
-  const apkAsset =
-    assets.find((a) => a.name?.toLowerCase().endsWith('.apk') && !a.name.toLowerCase().includes('latest')) ??
-    assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
-  const exeAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
-
+function extractBuildCode(dto: GithubReleaseDto): number | null {
   let remoteBuildCode: number | null = null;
-  for (const a of assets) {
+  for (const a of dto.assets ?? []) {
     const m = a.name?.match(/-build(\d+)/i);
     if (m) {
       const n = Number(m[1]);
@@ -156,7 +136,73 @@ export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpda
       if (Number.isFinite(n)) remoteBuildCode = n;
     }
   }
+  return remoteBuildCode;
+}
 
+export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpdateInfo> {
+  const repoSlug = normalizeRepoSlug(repoInput);
+  const res = await fetch(`https://api.github.com/repos/${repoSlug}/releases?per_page=10`, {
+    cache: 'no-store',
+    headers: { Accept: 'application/vnd.github+json' },
+  });
+
+  if (res.status === 404) {
+    throw new Error(`No published GitHub Release yet for ${repoSlug}.`);
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`GitHub API HTTP ${res.status} ${errText.slice(0, 120)}`);
+  }
+
+  const list = ((await res.json()) as GithubReleaseDto[]).filter((r) => !r.draft);
+
+  let dto: GithubReleaseDto | undefined;
+  if (list.length > 0) {
+    dto = [...list].sort((a, b) => {
+      const va = (a.tag_name || a.name || '0.0.0').trim().replace(/^[vV]/, '');
+      const vb = (b.tag_name || b.name || '0.0.0').trim().replace(/^[vV]/, '');
+      const cmp = compareSemVer(vb, va);
+      if (cmp !== 0) return cmp;
+      return (extractBuildCode(b) ?? 0) - (extractBuildCode(a) ?? 0);
+    })[0];
+  } else {
+    const tagRes = await fetch(`https://api.github.com/repos/${repoSlug}/tags?per_page=10`, {
+      cache: 'no-store',
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (tagRes.ok) {
+      const tags = (await tagRes.json()) as Array<{ name?: string }>;
+      if (tags.length > 0) {
+        const sortedTags = [...tags].sort((a, b) =>
+          compareSemVer((b.name || '0.0.0').replace(/^[vV]/, ''), (a.name || '0.0.0').replace(/^[vV]/, ''))
+        );
+        const topTag = sortedTags[0]?.name;
+        if (topTag) {
+          dto = {
+            tag_name: topTag,
+            name: topTag,
+            html_url: `https://github.com/${repoSlug}/releases/tag/${encodeURIComponent(topTag)}`,
+            body: '',
+            assets: [],
+          };
+        }
+      }
+    }
+  }
+
+  if (!dto) {
+    throw new Error(`No published GitHub Release yet for ${repoSlug}.`);
+  }
+
+  const remoteTag = dto.tag_name || dto.name || `v${INSTALLED_VERSION_NAME}`;
+  const remoteVer = remoteTag.trim().replace(/^[vV]/, '') || INSTALLED_VERSION_NAME;
+  const assets = dto.assets ?? [];
+  const apkAsset =
+    assets.find((a) => a.name?.toLowerCase().endsWith('.apk') && !a.name.toLowerCase().includes('latest')) ??
+    assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
+  const exeAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
+
+  const remoteBuildCode = extractBuildCode(dto);
   const semverCmp = compareSemVer(remoteVer, INSTALLED_VERSION_NAME);
   const hasUpdate =
     semverCmp > 0 ||
