@@ -78,7 +78,16 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          OK=0
+          for i in 1 2 3 4 5; do
+            if ./gradlew assembleRelease --no-daemon; then
+              OK=1
+              break
+            fi
+            echo "Percubaan $i gagal (kemungkinan 429 dari Maven). Tunggu 90 saat..."
+            sleep 90
+          done
+          [ "$OK" = "1" ] || { echo "Build gagal selepas 5 percubaan."; exit 1; }
 
       - name: Sign APK
         env:
