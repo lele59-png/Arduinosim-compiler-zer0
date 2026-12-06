@@ -60,6 +60,15 @@ jobs:
       - name: Sync web assets ke Android
         run: bunx cap sync android
 
+      - name: Pasang ikon & splash APK
+        run: |
+          if [ -d assets/android-res ] && [ -d android/app/src/main/res ]; then
+            cp -rf assets/android-res/* android/app/src/main/res/
+          fi
+          if [ -f assets/splash.png ] && [ -d android/app/src/main/res/drawable ]; then
+            cp -f assets/splash.png android/app/src/main/res/drawable/splash.png
+          fi
+
       - name: Pasang nama app
         run: |
           STRINGS=android/app/src/main/res/values/strings.xml

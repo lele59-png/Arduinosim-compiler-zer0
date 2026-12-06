@@ -1,8 +1,8 @@
 import type { ReleaseUpdateInfo } from '../types/models';
 
 export const DEFAULT_GITHUB_REPO = 'lele59-png/Arduinosim-compiler-zer0';
-export const INSTALLED_VERSION_NAME = '1.0.1';
-export const INSTALLED_VERSION_CODE = 2;
+export const INSTALLED_VERSION_NAME = '1.0.2';
+export const INSTALLED_VERSION_CODE = 3;
 
 export interface VersionChangelogItem {
   version: string;
@@ -14,6 +14,22 @@ export interface VersionChangelogItem {
 }
 
 export const VERSION_CHANGELOG: VersionChangelogItem[] = [
+  {
+    version: '1.0.2',
+    date: '2026-12-06',
+    titleMs: 'Ikon APK & EXE Baharu serta Pembaikan Enjin Simulator',
+    titleEn: 'New APK & EXE Icons and Simulator Engine Fixes',
+    highlightsMs: [
+      'Ikon aplikasi baharu untuk Android APK dan Windows EXE yang menampilkan cip mikropengawal, jejak PCB, LED dan gelombang isyarat.',
+      'Pembaikan pengkompil (do-while, switch/case, tatasusunan, prototaip fungsi), ESP32 LEDC PWM, IRrecv dan pengesanan litar pintas kuasa luaran.',
+      'Penstabilan sentuhan kanvas 2D/3D (pinch-to-zoom, pad kekunci sentuh), paparan Serial.print langsung dan penjajaran lipatan kod.',
+    ],
+    highlightsEn: [
+      'New custom application icons for Android APK and Windows EXE featuring a microcontroller chip, PCB traces, power LED, and signal waveform.',
+      'Compiler & VM fixes (do-while, switch/case fall-through, fixed arrays, prototypes, ESP32 LEDC PWM, IRrecv, external power short detection).',
+      'Smoother 2D/3D touch interactions (midpoint pinch-to-zoom, touch keypad), live Serial.print streaming, and aligned code folding.',
+    ],
+  },
   {
     version: '1.0.1',
     date: '2026-12-05',
