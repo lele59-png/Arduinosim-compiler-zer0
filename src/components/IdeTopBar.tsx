@@ -59,9 +59,12 @@ export const IdeTopBar: React.FC = () => {
 
       {/* Brand */}
       <div className="flex items-center gap-2 shrink-0 pr-1">
-        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-teal-500 to-sky-500 flex items-center justify-center text-white shadow-sm">
-          <Cpu className="w-4 h-4" />
-        </div>
+        <img
+          src="./favicon.svg"
+          alt="ArduinoSim Droid"
+          className="w-8 h-8 rounded-lg shadow-sm shrink-0"
+          referrerPolicy="no-referrer"
+        />
         <span className="font-bold text-sm tracking-tight hidden sm:inline">
           {t.appName}
         </span>

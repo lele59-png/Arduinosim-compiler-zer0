@@ -463,10 +463,18 @@ export const MainMenuScreen: React.FC = () => {
         </div>
 
         {/* Centered App Title */}
-        <div className="min-w-0 text-center">
-          <h1 className="font-extrabold text-sm sm:text-lg tracking-tight text-amber-600 dark:text-amber-400 truncate">
-            {t.appName}
-          </h1>
+        <div className="min-w-0 text-center flex flex-col items-center">
+          <div className="flex items-center justify-center gap-1.5 min-w-0">
+            <img
+              src="./favicon.svg"
+              alt=""
+              className="w-6 h-6 sm:w-7 sm:h-7 rounded-md shadow-xs shrink-0"
+              referrerPolicy="no-referrer"
+            />
+            <h1 className="font-extrabold text-sm sm:text-lg tracking-tight text-amber-600 dark:text-amber-400 truncate">
+              {t.appName}
+            </h1>
+          </div>
           {sectionSubtitle && (
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate -mt-0.5">
               {sectionSubtitle}

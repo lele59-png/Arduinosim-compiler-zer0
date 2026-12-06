@@ -68,6 +68,19 @@ jobs:
             sed -i -E 's|<string name="title_activity_main">[^<]*</string>|<string name="title_activity_main">ArduinoSim Droid</string>|' "$STRINGS"
           fi
 
+      - name: Pasang ikon & splash APK
+        run: |
+          RES_DIR=android/app/src/main/res
+          if [ -d assets/android-res ]; then
+            cp -rf assets/android-res/* "$RES_DIR"/
+          fi
+          if [ -f assets/splash.png ]; then
+            mkdir -p "$RES_DIR/drawable"
+            cp -f assets/splash.png "$RES_DIR/drawable/splash.png"
+            find "$RES_DIR" -type f -name 'splash.png' -exec cp -f assets/splash.png {} \;
+          fi
+          ls -la "$RES_DIR"/mipmap-xxxhdpi "$RES_DIR"/mipmap-anydpi-v26
+
       - name: Set versionCode & versionName
         run: |
           sed -i -E "s/versionCode [0-9]+/versionCode $VERSION_CODE/" android/app/build.gradle
