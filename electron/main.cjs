@@ -8,7 +8,7 @@ if (process.platform === 'win32') {
 
 function resolveAppIcon() {
   const candidates = [
-    path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(__dirname, '..', 'build', 'icon.ico'),
     path.join(__dirname, '..', 'dist', 'icon-512.png'),
   ];
   return candidates.find((p) => fs.existsSync(p));

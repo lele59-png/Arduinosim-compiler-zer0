@@ -45,7 +45,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "build/**/*",
+      "build/icon.ico",
       "package.json"
     ],
     "win": {
