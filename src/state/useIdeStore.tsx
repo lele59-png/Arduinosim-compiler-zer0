@@ -1,0 +1,1846 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import JSZip from 'jszip';
+import {
+  compileArduinoSketch,
+  type CompiledProgramPayload,
+} from '../compiler/arduinoCompiler';
+import { checkLatestRelease } from '../data/appUpdateChecker';
+import { BUILTIN_BOARDS } from '../data/boards';
+import { BUILTIN_COMPONENTS } from '../data/builtinComponents';
+import { BUILTIN_EXAMPLES } from '../data/builtinExamples';
+import {
+  DEFAULT_LIBRARIES,
+  detectIncludesInCode,
+  parseLibraryZip,
+} from '../data/defaultLibraries';
+import { getTranslation, type TranslationDictionary } from '../data/i18n';
+import {
+  buildRp2040Uf2,
+  compileViaArduinoCliBridge,
+  decodeBase64Bytes,
+  flashAvrStk500v1WebSerial,
+  flashEspSlipWebSerial,
+  getDiagnosticBlinkHex,
+  isWebSerialSupported,
+  listGrantedUsbPorts,
+  parseIntelHex,
+  readBoardMemoryWebSerial,
+  requestUsbSerialPort,
+  uploadViaArduinoCliBridge,
+  type WebSerialPortLike,
+} from '../hardware/webSerialAndUploader';
+import { ArduinoVM, type WirelessSimEvent } from '../sim/arduinoVm';
+import {
+  findFreeBreadboardPlacement,
+  findNearestBreadboardHole,
+  getRotatedComponentPinPos,
+} from '../sim/breadboardLayout';
+import { buzzerAudioEngine } from '../sim/buzzerAudioEngine';
+import { computeCircuitFingerprint, synthesizeCircuit } from '../sim/codeCircuitSync';
+import { evaluateComponentBehavior } from '../sim/componentBehavior';
+import {
+  solveCircuitNetlist,
+  type BoardPinElectricalState,
+  type NetlistResult,
+} from '../sim/netlistSolver';
+import {
+  defaultRuntimeState,
+  type ActiveModalType,
+  type ActivePane,
+  type ArduinoLibrary,
+  type BoardDefinition,
+  type BuiltInExample,
+  type CompileResult,
+  type ComponentDefinition,
+  type ComponentRuntimeState,
+  type FirmwareSource,
+  type HardwareUploadUiState,
+  type LanguageCode,
+  type LayoutMode,
+  type OscilloscopeSample,
+  type PendingUnsavedAction,
+  type PlacedComponent,
+  type ReleaseUpdateInfo,
+  type SaveLocation,
+  type SavedSketch,
+  type SerialLogLine,
+  type SerialTab,
+  type SimViewMode,
+  type SketchFileTab,
+  type ThemeMode,
+  type WireConnection,
+  type WirelessPacket,
+  type WirelessSimState,
+} from '../types/models';
+
+const STORAGE_SKETCHES_KEY = 'arduinosim_saved_sketches_v1';
+const STORAGE_LIBS_KEY = 'arduinosim_libraries_v1';
+const STORAGE_PLUGINS_KEY = 'arduinosim_custom_plugins_v1';
+const STORAGE_PREFS_KEY = 'arduinosim_prefs_v1';
+
+const INITIAL_WIRELESS_STATE: WirelessSimState = {
+  isSimulatedOnly: true,
+  wifiMode: 'OFF',
+  wifiSsid: '',
+  wifiIp: '0.0.0.0',
+  wifiConnected: false,
+  mqttConnected: false,
+  mqttBroker: '',
+  mqttSubscriptions: [],
+  bleEnabled: false,
+  bleDeviceName: 'ESP32_BLE_Sim',
+  btClassicConnected: false,
+  btPairedPeer: '',
+  packets: [],
+};
+
+export interface IdeState {
+  lang: LanguageCode;
+  theme: ThemeMode;
+  fontSize: number;
+  layoutMode: LayoutMode;
+  buzzerAudio: boolean;
+  paneView: ActivePane;
+  simViewMode: SimViewMode;
+  isFullscreenLandscape: boolean;
+  autoSyncCircuit: boolean;
+  activeModal: ActiveModalType;
+  showTeaching: boolean;
+  showHardwareUpload: boolean;
+
+  sketchId: string;
+  sketchName: string;
+  selectedBoardId: string;
+  boards: BoardDefinition[];
+  definitions: ComponentDefinition[];
+  libraries: ArduinoLibrary[];
+  savedSketches: SavedSketch[];
+  recentSketches: SavedSketch[];
+  storageSketches: SavedSketch[];
+  discardedUnsavedSketches: SavedSketch[];
+  files: SketchFileTab[];
+  activeFileIndex: number;
+  hasUnsaved: boolean;
+  lastSavedAt: number | null;
+  currentSaveLocation: SaveLocation;
+
+  components: PlacedComponent[];
+  wires: WireConnection[];
+  clipboardComponent: PlacedComponent | null;
+  pinStates: Record<string, BoardPinElectricalState>;
+  netlist: NetlistResult;
+
+  compileResult: CompileResult | null;
+  simRunning: boolean;
+  simPaused: boolean;
+  simSpeed: number;
+  simTimeMs: number;
+  activeSimLine: number | null;
+  jumpToLine: { line: number; token: number } | null;
+
+  serialCollapsed: boolean;
+  serialTab: SerialTab;
+  serialLines: SerialLogLine[];
+  baudRate: number;
+  usbMonitorConnected: boolean;
+  usbMonitorStatus: string | null;
+
+  oscilloscopeSamples: OscilloscopeSample[];
+  wireless: WirelessSimState;
+  hardware: HardwareUploadUiState;
+
+  githubRepo: string;
+  installedVersionName: string;
+  updateChecking: boolean;
+  updateInfo: ReleaseUpdateInfo | null;
+  updateError: string | null;
+  statusMessage: string | null;
+  pendingUnsavedAction: PendingUnsavedAction | null;
+}
+
+interface PrefsSnapshot {
+  lang: LanguageCode;
+  theme: ThemeMode;
+  fontSize: number;
+  layoutMode: LayoutMode;
+  buzzerAudio: boolean;
+  githubRepo: string;
+}
+
+function loadPrefs(): Partial<PrefsSnapshot> {
+  try {
+    const raw = localStorage.getItem(STORAGE_PREFS_KEY);
+    return raw ? (JSON.parse(raw) as Partial<PrefsSnapshot>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function loadSavedSketches(): SavedSketch[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_SKETCHES_KEY);
+    return raw ? (JSON.parse(raw) as SavedSketch[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadSavedLibraries(): ArduinoLibrary[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_LIBS_KEY);
+    if (!raw) return DEFAULT_LIBRARIES;
+    const saved = JSON.parse(raw) as ArduinoLibrary[];
+    const merged = DEFAULT_LIBRARIES.map((def) => {
+      const match = saved.find((s) => s.id === def.id);
+      return match ? { ...def, installed: match.installed, version: match.version } : def;
+    });
+    const customOnly = saved.filter((s) => !DEFAULT_LIBRARIES.some((d) => d.id === s.id));
+    return [...merged, ...customOnly];
+  } catch {
+    return DEFAULT_LIBRARIES;
+  }
+}
+
+function loadCustomPlugins(): ComponentDefinition[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_PLUGINS_KEY);
+    return raw ? (JSON.parse(raw) as ComponentDefinition[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface IdeContextValue {
+  state: IdeState;
+  selectedBoard: BoardDefinition;
+  t: TranslationDictionary;
+  examples: BuiltInExample[];
+
+  setActiveModal: (modal: ActiveModalType) => void;
+  setShowTeaching: (show: boolean) => void;
+  setShowHardwareUpload: (show: boolean) => void;
+  setPaneView: (view: ActivePane) => void;
+  setSimViewMode: (mode: SimViewMode) => void;
+  toggleFullscreenLandscape: () => void;
+  toggleAutoSyncCircuit: () => void;
+  selectBoard: (boardId: string) => void;
+
+  selectFileTab: (index: number) => void;
+  addSketchFile: (rawName: string) => void;
+  deleteSketchFile: (index: number) => void;
+  updateFileCode: (index: number, content: string) => void;
+  jumpToCodeLine: (line: number) => void;
+
+  verifyCode: () => CompileResult;
+  runSimulator: () => void;
+  pauseSimulation: () => void;
+  stopSimulation: () => void;
+  stepSimulation: () => void;
+  resetSimulation: () => void;
+  setSimSpeed: (speed: number) => void;
+
+  addComponent: (defId: string) => void;
+  copyComponent: (instanceId: string) => void;
+  cutComponent: (instanceId: string) => void;
+  pasteComponent: () => string | null;
+  duplicateComponent: (instanceId: string) => string | null;
+  moveComponent: (instanceId: string, x: number, y: number) => void;
+  snapComponentToHole: (instanceId: string) => void;
+  rotateComponent: (instanceId: string) => void;
+  removeComponent: (instanceId: string) => void;
+  updateComponentRuntime: (
+    instanceId: string,
+    updater: (rt: ComponentRuntimeState) => ComponentRuntimeState
+  ) => void;
+  updateResistorValue: (instanceId: string, ohms: number) => void;
+
+  addWire: (fromRef: string, toRef: string, color: string) => void;
+  removeWire: (wireId: string) => void;
+  clearWires: () => void;
+
+  setSerialTab: (tab: SerialTab) => void;
+  toggleSerialCollapsed: () => void;
+  setBaudRate: (baud: number) => void;
+  toggleUsbSerialMonitor: () => void;
+  clearSerial: () => void;
+  sendSerialText: (text: string) => void;
+
+  triggerVirtualWirelessRx: (protocol: WirelessPacket['protocol'], topicOrPeer: string, payload: string) => void;
+  clearWirelessPackets: () => void;
+  toggleVirtualBle: () => void;
+  toggleVirtualWifi: () => void;
+
+  saveSimulatorToApk: () => void;
+  saveSimulatorToStorageFolder: () => void;
+  duplicateSimulator: () => void;
+  deleteSimulator: () => void;
+  deleteSavedSketch: (sketchOrId: SavedSketch | string) => void;
+  exportCurrentSketchZip: () => Promise<void>;
+  importSketchZip: (file: File) => Promise<void>;
+  requestLoadExample: (example: BuiltInExample) => void;
+  requestLoadRecent: (sketch: SavedSketch) => void;
+  requestCreateNewSketch: (rawName: string) => void;
+  resolvePendingUnsaved: (saveFirst: boolean, location?: SaveLocation) => void;
+  dismissPendingUnsavedAction: () => void;
+
+  toggleInstallLibrary: (libId: string) => void;
+  updateLibrary: (libId: string) => void;
+  installMissingLibByHeader: (header: string) => void;
+  importLibraryZip: (
+    file: File
+  ) => Promise<{ ok: true; lib: ArduinoLibrary } | { ok: false; error: string }>;
+  registerCustomPlugin: (
+    jsonStr: string,
+    svgStr: string
+  ) => { ok: true; def: ComponentDefinition } | { ok: false; error: string };
+
+  setLang: (lang: LanguageCode) => void;
+  setTheme: (theme: ThemeMode) => void;
+  setFontSize: (size: number) => void;
+  setLayoutMode: (mode: LayoutMode) => void;
+  setBuzzerAudio: (enabled: boolean) => void;
+  setGithubRepo: (repo: string) => void;
+  checkForAppUpdates: (repoOverride?: string) => Promise<void>;
+
+  refreshUsbDevices: () => Promise<void>;
+  setBridgeUrl: (url: string) => void;
+  setBridgePort: (port: string) => void;
+  setUploadBaud: (baud: number) => void;
+  setEspFlashOffset: (offset: number) => void;
+  setFirmwareSource: (src: FirmwareSource) => void;
+  readBoardMemoryOtg: () => Promise<void>;
+  runHardwareVerifyOnly: () => void;
+  loadFirmwareFromFile: (file: File) => Promise<void>;
+  runHardwareCompileOnly: () => Promise<void>;
+  runHardwareUpload: (mode: 'normal' | 'avr_blink_test' | 'esp_probe_only') => Promise<void>;
+  exportFirmwareDownload: () => void;
+
+  clearStatusMessage: () => void;
+}
+
+const IdeContext = createContext<IdeContextValue | null>(null);
+
+export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const initialPrefs = useMemo(() => loadPrefs(), []);
+  const firstExample = BUILTIN_EXAMPLES[0];
+  const defaultBoard = BUILTIN_BOARDS.find((b) => b.id === firstExample.boardId) ?? BUILTIN_BOARDS[0];
+  const initialPlugins = useMemo(() => loadCustomPlugins(), []);
+  const initialDefs = useMemo(() => [...BUILTIN_COMPONENTS, ...initialPlugins], [initialPlugins]);
+
+  const initialNetlist = useMemo(
+    () =>
+      solveCircuitNetlist(
+        defaultBoard,
+        firstExample.circuit.components,
+        initialDefs,
+        firstExample.circuit.wires,
+        {}
+      ),
+    [defaultBoard, firstExample.circuit.components, firstExample.circuit.wires, initialDefs]
+  );
+
+  const [state, setState] = useState<IdeState>(() => ({
+    lang: initialPrefs.lang ?? 'ms',
+    theme: initialPrefs.theme ?? 'DARK',
+    fontSize: initialPrefs.fontSize ?? 14,
+    layoutMode: initialPrefs.layoutMode ?? (typeof window !== 'undefined' && window.innerWidth < 760 ? 'PHONE' : 'TABLET'),
+    buzzerAudio: initialPrefs.buzzerAudio ?? true,
+    paneView: 'SPLIT',
+    simViewMode: 'VIEW_2D',
+    isFullscreenLandscape: false,
+    autoSyncCircuit: false,
+    activeModal: null,
+    showTeaching: false,
+    showHardwareUpload: false,
+
+    sketchId: `sketch_${Date.now()}`,
+    sketchName: firstExample.titleEn,
+    selectedBoardId: defaultBoard.id,
+    boards: BUILTIN_BOARDS,
+    definitions: initialDefs,
+    libraries: loadSavedLibraries(),
+    savedSketches: loadSavedSketches(),
+    recentSketches: [],
+    storageSketches: [],
+    discardedUnsavedSketches: [],
+    files: firstExample.files.map((f) => ({ ...f })),
+    activeFileIndex: 0,
+    hasUnsaved: false,
+    lastSavedAt: null,
+    currentSaveLocation: 'APK',
+
+    components: firstExample.circuit.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
+    wires: firstExample.circuit.wires.map((w) => ({ ...w })),
+    clipboardComponent: null,
+    pinStates: {},
+    netlist: initialNetlist,
+
+    compileResult: null,
+    simRunning: false,
+    simPaused: false,
+    simSpeed: 1,
+    simTimeMs: 0,
+    activeSimLine: null,
+    jumpToLine: null,
+
+    serialCollapsed: false,
+    serialTab: 'COMPILE',
+    serialLines: [],
+    baudRate: 9600,
+    usbMonitorConnected: false,
+    usbMonitorStatus: null,
+
+    oscilloscopeSamples: [],
+    wireless: { ...INITIAL_WIRELESS_STATE },
+    hardware: {
+      connectedPortLabel: null,
+      bridgeUrl: 'http://127.0.0.1:8765',
+      bridgePort: '/dev/ttyUSB0',
+      uploadBaud: 115200,
+      espFlashOffset: 0x10000,
+      firmwareSource: 'BRIDGE',
+      compiledHex: null,
+      compiledBin: null,
+      customFileName: null,
+      verifySnapshot: '',
+      isBusy: false,
+      progress: null,
+      logs: [],
+      usbSupported: isWebSerialSupported(),
+      usbDevices: [],
+      memoryReport: null,
+    },
+
+    githubRepo: initialPrefs.githubRepo ?? 'lele59-png/Arduinosim-compiler-zer0',
+    installedVersionName: '2.4.0-web',
+    updateChecking: false,
+    updateInfo: null,
+    updateError: null,
+    statusMessage: null,
+    pendingUnsavedAction: null,
+  }));
+
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const vmRef = useRef<ArduinoVM | null>(null);
+  const serialRxQueueRef = useRef<number[]>([]);
+  const lastFingerprintRef = useRef<string>('');
+  const activeUsbPortRef = useRef<WebSerialPortLike | null>(null);
+  const monitorPortRef = useRef<WebSerialPortLike | null>(null);
+  const monitorCancelRef = useRef(false);
+
+  const selectedBoard = useMemo(
+    () => state.boards.find((b) => b.id === state.selectedBoardId) ?? state.boards[0],
+    [state.boards, state.selectedBoardId]
+  );
+
+  const t = useMemo(() => getTranslation(state.lang), [state.lang]);
+
+  const exposedState = useMemo<IdeState>(
+    () => ({
+      ...state,
+      recentSketches: state.savedSketches.filter((sk) => sk.saveLocation === 'APK'),
+      storageSketches: state.savedSketches.filter((sk) => sk.saveLocation === 'STORAGE_ARDUINOSIM'),
+      discardedUnsavedSketches: state.savedSketches.filter(
+        (sk) => sk.saveLocation === 'UNSAVED_DISCARDED'
+      ),
+    }),
+    [state]
+  );
+
+  // Apply root theme class cleanly
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.remove('dark', 'theme-black-red');
+    if (state.theme === 'DARK') {
+      root.classList.add('dark');
+    } else if (state.theme === 'BLACK_RED') {
+      root.classList.add('dark', 'theme-black-red');
+    }
+  }, [state.theme]);
+
+  // Persist user preferences
+  useEffect(() => {
+    try {
+      const prefs: PrefsSnapshot = {
+        lang: state.lang,
+        theme: state.theme,
+        fontSize: state.fontSize,
+        layoutMode: state.layoutMode,
+        buzzerAudio: state.buzzerAudio,
+        githubRepo: state.githubRepo,
+      };
+      localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs));
+    } catch {
+      // ignore quota errors
+    }
+  }, [state.lang, state.theme, state.fontSize, state.layoutMode, state.buzzerAudio, state.githubRepo]);
+
+  // Persist libraries
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_LIBS_KEY, JSON.stringify(state.libraries));
+    } catch {
+      // ignore quota errors
+    }
+  }, [state.libraries]);
+
+  // Sync buzzer engine setting
+  useEffect(() => {
+    buzzerAudioEngine.setEnabled(state.buzzerAudio);
+  }, [state.buzzerAudio]);
+
+  const showToast = useCallback((msg: string) => {
+    setState((s) => ({ ...s, statusMessage: msg }));
+  }, []);
+
+  const clearStatusMessage = useCallback(() => {
+    setState((s) => ({ ...s, statusMessage: null }));
+  }, []);
+
+  const appendSerialLine = useCallback((text: string, source: SerialLogLine['source'] = 'sim') => {
+    setState((s) => {
+      const next: SerialLogLine[] = [
+        ...s.serialLines.slice(-240),
+        { id: `ser_${Date.now()}_${Math.random()}`, timestampMs: Date.now(), text, source },
+      ];
+      return { ...s, serialLines: next };
+    });
+  }, []);
+
+  const handleWirelessEvent = useCallback((ev: WirelessSimEvent) => {
+    setState((s) => {
+      const w = { ...s.wireless };
+      if (ev.wifiMode !== undefined) w.wifiMode = ev.wifiMode;
+      if (ev.wifiSsid !== undefined) w.wifiSsid = ev.wifiSsid;
+      if (ev.wifiIp !== undefined) w.wifiIp = ev.wifiIp;
+      if (ev.wifiConnected !== undefined) w.wifiConnected = ev.wifiConnected;
+      if (ev.mqttConnected !== undefined) w.mqttConnected = ev.mqttConnected;
+      if (ev.mqttBroker !== undefined) w.mqttBroker = ev.mqttBroker;
+      if (ev.mqttSubscribe && !w.mqttSubscriptions.includes(ev.mqttSubscribe)) {
+        w.mqttSubscriptions = [...w.mqttSubscriptions, ev.mqttSubscribe];
+      }
+      if (ev.bleEnabled !== undefined) w.bleEnabled = ev.bleEnabled;
+      if (ev.bleDeviceName !== undefined) w.bleDeviceName = ev.bleDeviceName;
+      if (ev.btClassicConnected !== undefined) w.btClassicConnected = ev.btClassicConnected;
+      if (ev.btPairedPeer !== undefined) w.btPairedPeer = ev.btPairedPeer;
+      if (ev.packet) {
+        w.packets = [
+          ...w.packets.slice(-119),
+          {
+            id: `wp_${Date.now()}_${Math.random()}`,
+            timestampMs: Date.now(),
+            ...ev.packet,
+          },
+        ];
+      }
+      return { ...s, wireless: w };
+    });
+  }, []);
+
+  const recomputeStaticNetlist = useCallback(
+    (
+      board: BoardDefinition,
+      components: PlacedComponent[],
+      definitions: ComponentDefinition[],
+      wires: WireConnection[],
+      pinStates: Record<string, BoardPinElectricalState>
+    ) => {
+      const nl = solveCircuitNetlist(board, components, definitions, wires, pinStates);
+      const vm = vmRef.current;
+      const evalCtx = {
+        netlist: nl,
+        boardVoltage: board.voltage,
+        servoAnglesByPin: vm ? vm.servoAnglesByPin : {},
+        lcdI2cState: vm ? vm.lcdI2cState : { lines: ['', ''] as [string, string], backlight: false },
+        lcdParallelState: vm
+          ? vm.lcdParallelState
+          : { lines: ['', ''] as [string, string], backlight: false },
+        oledLines: vm ? vm.oledLines : [],
+        buzzerStateByPin: vm ? vm.buzzerStateByPin : {},
+      };
+      const updatedComps = components.map((c) => {
+        const def = definitions.find((d) => d.id === c.defId);
+        return def ? { ...c, runtimeState: evaluateComponentBehavior(c, def, evalCtx) } : c;
+      });
+      return { nl, updatedComps };
+    },
+    []
+  );
+
+  // Recompute netlist reactively whenever circuit geometry or board changes while stopped
+  useEffect(() => {
+    if (state.simRunning) return;
+    const { nl, updatedComps } = recomputeStaticNetlist(
+      selectedBoard,
+      state.components,
+      state.definitions,
+      state.wires,
+      state.pinStates
+    );
+    setState((s) => ({ ...s, netlist: nl, components: updatedComps }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.selectedBoardId, state.wires, state.components.length]);
+
+  // Auto-sync circuit from code when enabled
+  useEffect(() => {
+    if (!state.autoSyncCircuit) return;
+    const fp = computeCircuitFingerprint(state.files, selectedBoard);
+    if (fp === lastFingerprintRef.current) return;
+    lastFingerprintRef.current = fp;
+    const synth = synthesizeCircuit(state.files, selectedBoard, state.definitions);
+    if (synth) {
+      const { nl, updatedComps } = recomputeStaticNetlist(
+        selectedBoard,
+        synth.components,
+        state.definitions,
+        synth.wires,
+        state.pinStates
+      );
+      setState((s) => ({
+        ...s,
+        components: updatedComps,
+        wires: synth.wires,
+        netlist: nl,
+      }));
+    }
+  }, [state.autoSyncCircuit, state.files, selectedBoard, state.definitions, state.pinStates, recomputeStaticNetlist]);
+
+  // Simulation 60Hz animation tick loop
+  useEffect(() => {
+    if (!state.simRunning || state.simPaused) {
+      buzzerAudioEngine.stop();
+      return;
+    }
+
+    let timer = 0;
+    let lastTs = performance.now();
+
+    const stepFrame = () => {
+      const now = performance.now();
+      const dt = Math.min(48, Math.max(8, now - lastTs)) * stateRef.current.simSpeed;
+      lastTs = now;
+
+      const vm = vmRef.current;
+      if (!vm || !vm.running) {
+        buzzerAudioEngine.stop();
+        setState((s) => ({ ...s, simRunning: false, simPaused: false }));
+        return;
+      }
+
+      vm.tick(dt);
+      const cur = stateRef.current;
+      const board = cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
+      const nl = solveCircuitNetlist(board, cur.components, cur.definitions, cur.wires, vm.pinStates);
+      const evalCtx = {
+        netlist: nl,
+        boardVoltage: board.voltage,
+        servoAnglesByPin: vm.servoAnglesByPin,
+        lcdI2cState: vm.lcdI2cState,
+        lcdParallelState: vm.lcdParallelState,
+        oledLines: vm.oledLines,
+        buzzerStateByPin: vm.buzzerStateByPin,
+      };
+      const updatedComps = cur.components.map((c) => {
+        const def = cur.definitions.find((d) => d.id === c.defId);
+        return def ? { ...c, runtimeState: evaluateComponentBehavior(c, def, evalCtx) } : c;
+      });
+
+      const activeBuzzer = updatedComps.find((c) => c.runtimeState.buzzerOn && c.runtimeState.buzzerFreq > 0);
+      if (activeBuzzer) {
+        buzzerAudioEngine.update(true, activeBuzzer.runtimeState.buzzerFreq);
+      } else {
+        buzzerAudioEngine.update(false, 0);
+      }
+
+      // Sample real pin voltages for Oscilloscope & Logic Analyzer
+      const voltages: Record<string, number> = {};
+      for (const [pin, st] of Object.entries(vm.pinStates)) {
+        if (st.analogOutVoltage !== undefined && st.analogOutVoltage !== null) {
+          voltages[pin] = st.analogOutVoltage;
+        } else if (st.pwmDuty > 0 && st.pwmDuty < 1) {
+          // Square-wave PWM phase snapshot based on simulated time (~490Hz)
+          const periodMs = 2.04;
+          const phase = (vm.simTimeMs % periodMs) / periodMs;
+          voltages[pin] = phase < st.pwmDuty ? board.voltage : 0;
+        } else {
+          voltages[pin] = st.digitalOut ? board.voltage : 0;
+        }
+      }
+      for (const aPin of board.analogPins.slice(0, 4)) {
+        const inv = nl.getBoardPinInputVoltage(aPin);
+        if (inv !== null) voltages[aPin] = inv;
+      }
+
+      const sample: OscilloscopeSample = {
+        timeMs: vm.simTimeMs,
+        voltages,
+      };
+
+      setState((s) => ({
+        ...s,
+        pinStates: { ...vm.pinStates },
+        netlist: nl,
+        components: updatedComps,
+        simTimeMs: vm.simTimeMs,
+        activeSimLine: vm.currentLine,
+        simRunning: vm.running,
+        oscilloscopeSamples: [...s.oscilloscopeSamples.slice(-119), sample],
+      }));
+
+      timer = window.setTimeout(stepFrame, 32);
+    };
+
+    timer = window.setTimeout(stepFrame, 32);
+    return () => {
+      window.clearTimeout(timer);
+      buzzerAudioEngine.stop();
+    };
+  }, [state.simRunning, state.simPaused]);
+
+  const verifyCode = useCallback((): CompileResult => {
+    const cur = stateRef.current;
+    const board = cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
+    const res = compileArduinoSketch(cur.files, board, cur.libraries);
+    setState((s) => ({
+      ...s,
+      compileResult: res,
+      serialTab: !res.success || res.missingLibraries.length > 0 ? 'COMPILE' : s.serialTab,
+      serialCollapsed: !res.success ? false : s.serialCollapsed,
+    }));
+    return res;
+  }, []);
+
+  const createVmAndBridge = useCallback(
+    (payload: CompiledProgramPayload) => {
+      return new ArduinoVM(payload, {
+        get board() {
+          const cur = stateRef.current;
+          return cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
+        },
+        getNetlist: () => stateRef.current.netlist,
+        getComponents: () => stateRef.current.components,
+        onSerialPrint: (chunk, isNewline) => {
+          if (isNewline) {
+            appendSerialLine(chunk, 'sim');
+          }
+        },
+        consumeSerialByte: () =>
+          serialRxQueueRef.current.length > 0 ? serialRxQueueRef.current.shift()! : -1,
+        serialAvailable: () => serialRxQueueRef.current.length,
+        onWirelessEvent: handleWirelessEvent,
+      });
+    },
+    [appendSerialLine, handleWirelessEvent]
+  );
+
+  const runSimulator = useCallback(() => {
+    if (stateRef.current.simRunning && stateRef.current.simPaused && vmRef.current) {
+      vmRef.current.paused = false;
+      setState((s) => ({ ...s, simPaused: false }));
+      return;
+    }
+
+    const res = verifyCode();
+    if (!res.success || !res.program) {
+      showToast(t.compileFailed);
+      return;
+    }
+
+    const vm = createVmAndBridge(res.program as CompiledProgramPayload);
+    vm.running = true;
+    vm.paused = false;
+    vmRef.current = vm;
+
+    setState((s) => ({
+      ...s,
+      simRunning: true,
+      simPaused: false,
+      simTimeMs: 0,
+      oscilloscopeSamples: [],
+      wireless: { ...INITIAL_WIRELESS_STATE },
+      serialTab: s.serialTab === 'COMPILE' ? 'MONITOR' : s.serialTab,
+    }));
+  }, [createVmAndBridge, showToast, t.compileFailed, verifyCode]);
+
+  const pauseSimulation = useCallback(() => {
+    if (vmRef.current) vmRef.current.paused = true;
+    buzzerAudioEngine.stop();
+    setState((s) => ({ ...s, simPaused: true }));
+  }, []);
+
+  const stopSimulation = useCallback(() => {
+    if (vmRef.current) {
+      vmRef.current.running = false;
+      vmRef.current.paused = false;
+    }
+    vmRef.current = null;
+    buzzerAudioEngine.stop();
+    setState((s) => {
+      const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+      const resetComps = s.components.map((c) => ({
+        ...c,
+        runtimeState: defaultRuntimeState(c.params),
+      }));
+      const nl = solveCircuitNetlist(board, resetComps, s.definitions, s.wires, {});
+      return {
+        ...s,
+        simRunning: false,
+        simPaused: false,
+        simTimeMs: 0,
+        activeSimLine: null,
+        pinStates: {},
+        components: resetComps,
+        netlist: nl,
+      };
+    });
+  }, []);
+
+  const stepSimulation = useCallback(() => {
+    let vm = vmRef.current;
+    if (!vm) {
+      const res = verifyCode();
+      if (!res.success || !res.program) return;
+      vm = createVmAndBridge(res.program as CompiledProgramPayload);
+      vm.running = true;
+      vm.paused = true;
+      vmRef.current = vm;
+    }
+    vm.stepOnce();
+    const cur = stateRef.current;
+    const board = cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
+    const { nl, updatedComps } = recomputeStaticNetlist(
+      board,
+      cur.components,
+      cur.definitions,
+      cur.wires,
+      vm.pinStates
+    );
+    setState((s) => ({
+      ...s,
+      simRunning: true,
+      simPaused: true,
+      pinStates: { ...vm!.pinStates },
+      netlist: nl,
+      components: updatedComps,
+      simTimeMs: vm!.simTimeMs,
+      activeSimLine: vm!.currentLine,
+    }));
+  }, [createVmAndBridge, recomputeStaticNetlist, verifyCode]);
+
+  const resetSimulation = useCallback(() => {
+    stopSimulation();
+    setState((s) => ({ ...s, serialLines: [], oscilloscopeSamples: [] }));
+  }, [stopSimulation]);
+
+  // Saving helpers
+  const persistCurrentSketch = useCallback((location: SaveLocation) => {
+    const cur = stateRef.current;
+    const savedItem: SavedSketch = {
+      id: cur.sketchId,
+      name: cur.sketchName,
+      boardId: cur.selectedBoardId,
+      files: cur.files.map((f) => ({ ...f })),
+      circuit: {
+        components: cur.components.map((c) => ({ ...c })),
+        wires: cur.wires.map((w) => ({ ...w })),
+      },
+      updatedAt: Date.now(),
+      saveLocation: location,
+    };
+    const nextList = [savedItem, ...cur.savedSketches.filter((s) => s.id !== savedItem.id)];
+    try {
+      localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(nextList));
+    } catch {
+      // ignore storage errors
+    }
+    setState((s) => ({
+      ...s,
+      savedSketches: nextList,
+      hasUnsaved: false,
+      lastSavedAt: Date.now(),
+      currentSaveLocation: location,
+    }));
+  }, []);
+
+  // Auto-save debounce
+  useEffect(() => {
+    if (!state.hasUnsaved) return;
+    const id = window.setTimeout(() => {
+      persistCurrentSketch(stateRef.current.currentSaveLocation);
+    }, 2200);
+    return () => window.clearTimeout(id);
+  }, [state.hasUnsaved, state.files, state.components, state.wires, persistCurrentSketch]);
+
+  const applyPendingAction = useCallback(
+    (action: PendingUnsavedAction) => {
+      stopSimulation();
+      if (action.type === 'LOAD_EXAMPLE') {
+        const ex = action.example;
+        const board = stateRef.current.boards.find((b) => b.id === ex.boardId) ?? stateRef.current.boards[0];
+        const nl = solveCircuitNetlist(
+          board,
+          ex.circuit.components,
+          stateRef.current.definitions,
+          ex.circuit.wires,
+          {}
+        );
+        setState((s) => ({
+          ...s,
+          sketchId: `ex_${ex.id}_${Date.now()}`,
+          sketchName: s.lang === 'ms' ? ex.titleMs : ex.titleEn,
+          selectedBoardId: board.id,
+          files: ex.files.map((f) => ({ ...f })),
+          activeFileIndex: 0,
+          components: ex.circuit.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
+          wires: ex.circuit.wires.map((w) => ({ ...w })),
+          netlist: nl,
+          pinStates: {},
+          compileResult: null,
+          serialLines: [],
+          oscilloscopeSamples: [],
+          wireless: { ...INITIAL_WIRELESS_STATE },
+          hasUnsaved: false,
+          activeModal: null,
+          showTeaching: false,
+          pendingUnsavedAction: null,
+        }));
+      } else if (action.type === 'LOAD_RECENT') {
+        const sk = action.sketch;
+        const board = stateRef.current.boards.find((b) => b.id === sk.boardId) ?? stateRef.current.boards[0];
+        const nl = solveCircuitNetlist(
+          board,
+          sk.circuit.components,
+          stateRef.current.definitions,
+          sk.circuit.wires,
+          {}
+        );
+        setState((s) => ({
+          ...s,
+          sketchId: sk.id,
+          sketchName: sk.name,
+          selectedBoardId: board.id,
+          files: sk.files.map((f) => ({ ...f })),
+          activeFileIndex: 0,
+          components: sk.circuit.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
+          wires: sk.circuit.wires.map((w) => ({ ...w })),
+          netlist: nl,
+          pinStates: {},
+          compileResult: null,
+          serialLines: [],
+          oscilloscopeSamples: [],
+          wireless: { ...INITIAL_WIRELESS_STATE },
+          hasUnsaved: false,
+          currentSaveLocation: sk.saveLocation,
+          activeModal: null,
+          pendingUnsavedAction: null,
+        }));
+      } else if (action.type === 'CREATE_NEW') {
+        const cleanName = action.rawName.trim() || 'NewSketch';
+        const template = `void setup() {\n  Serial.begin(9600);\n  pinMode(LED_BUILTIN, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, HIGH);\n  delay(500);\n  digitalWrite(LED_BUILTIN, LOW);\n  delay(500);\n}\n`;
+        const nl = solveCircuitNetlist(selectedBoard, [], stateRef.current.definitions, [], {});
+        setState((s) => ({
+          ...s,
+          sketchId: `sketch_${Date.now()}`,
+          sketchName: cleanName,
+          files: [{ name: `${cleanName}.ino`, content: template }],
+          activeFileIndex: 0,
+          components: [],
+          wires: [],
+          netlist: nl,
+          pinStates: {},
+          compileResult: null,
+          serialLines: [],
+          oscilloscopeSamples: [],
+          wireless: { ...INITIAL_WIRELESS_STATE },
+          hasUnsaved: true,
+          activeModal: null,
+          pendingUnsavedAction: null,
+        }));
+      }
+    },
+    [selectedBoard, stopSimulation]
+  );
+
+  // Actions object
+  const value = useMemo<IdeContextValue>(
+    () => ({
+      state: exposedState,
+      selectedBoard,
+      t,
+      examples: BUILTIN_EXAMPLES,
+
+      setActiveModal: (modal) => setState((s) => ({ ...s, activeModal: modal })),
+      setShowTeaching: (show) => setState((s) => ({ ...s, showTeaching: show })),
+      setShowHardwareUpload: (show) => setState((s) => ({ ...s, showHardwareUpload: show })),
+      setPaneView: (view) => setState((s) => ({ ...s, paneView: view })),
+      setSimViewMode: (mode) => setState((s) => ({ ...s, simViewMode: mode })),
+      toggleFullscreenLandscape: () =>
+        setState((s) => ({ ...s, isFullscreenLandscape: !s.isFullscreenLandscape })),
+      toggleAutoSyncCircuit: () =>
+        setState((s) => ({ ...s, autoSyncCircuit: !s.autoSyncCircuit })),
+      selectBoard: (boardId) =>
+        setState((s) => ({ ...s, selectedBoardId: boardId, hasUnsaved: true })),
+
+      selectFileTab: (index) => setState((s) => ({ ...s, activeFileIndex: index })),
+      addSketchFile: (rawName) => {
+        const clean = rawName.trim();
+        if (!clean) return;
+        const normalized = /\.(ino|cpp|c|h|hpp|py)$/i.test(clean) ? clean : `${clean}.h`;
+        setState((s) => {
+          if (s.files.some((f) => f.name.toLowerCase() === normalized.toLowerCase())) return s;
+          const starter = normalized.endsWith('.py')
+            ? `from machine import Pin\nimport time\n\nled = Pin(${selectedBoard.ledBuiltin}, Pin.OUT)\nfor i in range(5):\n    led.on()\n    time.sleep(0.5)\n    led.off()\n    time.sleep(0.5)\n`
+            : `// ${normalized}\n`;
+          return {
+            ...s,
+            files: [...s.files, { name: normalized, content: starter }],
+            activeFileIndex: s.files.length,
+            hasUnsaved: true,
+          };
+        });
+      },
+      deleteSketchFile: (index) =>
+        setState((s) => {
+          if (s.files.length <= 1) return s;
+          const next = s.files.filter((_, i) => i !== index);
+          return {
+            ...s,
+            files: next,
+            activeFileIndex: Math.min(s.activeFileIndex, next.length - 1),
+            hasUnsaved: true,
+          };
+        }),
+      updateFileCode: (index, content) =>
+        setState((s) => {
+          const next = s.files.map((f, i) => (i === index ? { ...f, content } : f));
+          return { ...s, files: next, hasUnsaved: true };
+        }),
+      jumpToCodeLine: (line) =>
+        setState((s) => ({
+          ...s,
+          paneView: s.paneView === 'CIRCUIT' ? 'SPLIT' : s.paneView,
+          jumpToLine: { line, token: Date.now() },
+        })),
+
+      verifyCode,
+      runSimulator,
+      pauseSimulation,
+      stopSimulation,
+      stepSimulation,
+      resetSimulation,
+      setSimSpeed: (speed) => setState((s) => ({ ...s, simSpeed: speed })),
+
+      addComponent: (defId) =>
+        setState((s) => {
+          const def = s.definitions.find((d) => d.id === defId);
+          if (!def) return s;
+          const [x, y] = findFreeBreadboardPlacement(def, s.components, s.definitions);
+          const comp: PlacedComponent = {
+            instanceId: `comp_${defId}_${Date.now().toString(36)}`,
+            defId,
+            x,
+            y,
+            rotation: 0,
+            params: { ...def.params },
+            runtimeState: defaultRuntimeState(def.params),
+          };
+          const nextComps = [...s.components, comp];
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const nl = solveCircuitNetlist(board, nextComps, s.definitions, s.wires, s.pinStates);
+          return { ...s, components: nextComps, netlist: nl, hasUnsaved: true };
+        }),
+      copyComponent: (instanceId) =>
+        setState((s) => {
+          const comp = s.components.find((c) => c.instanceId === instanceId);
+          return comp ? { ...s, clipboardComponent: { ...comp } } : s;
+        }),
+      cutComponent: (instanceId) =>
+        setState((s) => {
+          const comp = s.components.find((c) => c.instanceId === instanceId);
+          if (!comp) return s;
+          const nextComps = s.components.filter((c) => c.instanceId !== instanceId);
+          const nextWires = s.wires.filter(
+            (w) => !w.fromRef.startsWith(`${instanceId}:`) && !w.toRef.startsWith(`${instanceId}:`)
+          );
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const nl = solveCircuitNetlist(board, nextComps, s.definitions, nextWires, s.pinStates);
+          return {
+            ...s,
+            clipboardComponent: { ...comp },
+            components: nextComps,
+            wires: nextWires,
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        }),
+      pasteComponent: () => {
+        const clip = stateRef.current.clipboardComponent;
+        if (!clip) return null;
+        const newId = `comp_${clip.defId}_${Date.now().toString(36)}`;
+        setState((s) => {
+          const pasted: PlacedComponent = {
+            ...clip,
+            instanceId: newId,
+            x: clip.x + 24,
+            y: clip.y + 24,
+            runtimeState: defaultRuntimeState(clip.params),
+          };
+          const nextComps = [...s.components, pasted];
+          return { ...s, components: nextComps, hasUnsaved: true };
+        });
+        return newId;
+      },
+      duplicateComponent: (instanceId) => {
+        const comp = stateRef.current.components.find((c) => c.instanceId === instanceId);
+        if (!comp) return null;
+        const newId = `comp_${comp.defId}_${Date.now().toString(36)}`;
+        setState((s) => {
+          const target = s.components.find((c) => c.instanceId === instanceId);
+          if (!target) return s;
+          const copy: PlacedComponent = {
+            ...target,
+            instanceId: newId,
+            x: target.x + 20,
+            y: target.y + 20,
+            runtimeState: defaultRuntimeState(target.params),
+          };
+          return { ...s, components: [...s.components, copy], hasUnsaved: true };
+        });
+        return newId;
+      },
+      moveComponent: (instanceId, x, y) =>
+        setState((s) => ({
+          ...s,
+          components: s.components.map((c) => (c.instanceId === instanceId ? { ...c, x, y } : c)),
+          hasUnsaved: true,
+        })),
+      snapComponentToHole: (instanceId) =>
+        setState((s) => {
+          const comp = s.components.find((c) => c.instanceId === instanceId);
+          const def = comp ? s.definitions.find((d) => d.id === comp.defId) : undefined;
+          if (!comp || !def || def.pins.length === 0) return s;
+          const pin0 = def.pins[0];
+          const [px, py] = getRotatedComponentPinPos(comp, def, pin0.name);
+          const hole = findNearestBreadboardHole(px, py, 16);
+          if (!hole) return s;
+          const dx = hole.x - px;
+          const dy = hole.y - py;
+          const nextComps = s.components.map((c) =>
+            c.instanceId === instanceId ? { ...c, x: c.x + dx, y: c.y + dy } : c
+          );
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const nl = solveCircuitNetlist(board, nextComps, s.definitions, s.wires, s.pinStates);
+          return { ...s, components: nextComps, netlist: nl, hasUnsaved: true };
+        }),
+      rotateComponent: (instanceId) =>
+        setState((s) => {
+          const nextComps = s.components.map((c) =>
+            c.instanceId === instanceId ? { ...c, rotation: ((c.rotation ?? 0) + 90) % 360 } : c
+          );
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const nl = solveCircuitNetlist(board, nextComps, s.definitions, s.wires, s.pinStates);
+          return { ...s, components: nextComps, netlist: nl, hasUnsaved: true };
+        }),
+      removeComponent: (instanceId) =>
+        setState((s) => {
+          const nextComps = s.components.filter((c) => c.instanceId !== instanceId);
+          const nextWires = s.wires.filter(
+            (w) => !w.fromRef.startsWith(`${instanceId}:`) && !w.toRef.startsWith(`${instanceId}:`)
+          );
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const nl = solveCircuitNetlist(board, nextComps, s.definitions, nextWires, s.pinStates);
+          return { ...s, components: nextComps, wires: nextWires, netlist: nl, hasUnsaved: true };
+        }),
+      updateComponentRuntime: (instanceId, updater) =>
+        setState((s) => {
+          const nextComps = s.components.map((c) =>
+            c.instanceId === instanceId ? { ...c, runtimeState: updater(c.runtimeState) } : c
+          );
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const nl = solveCircuitNetlist(board, nextComps, s.definitions, s.wires, s.pinStates);
+          return { ...s, components: nextComps, netlist: nl };
+        }),
+      updateResistorValue: (instanceId, ohms) =>
+        setState((s) => {
+          const nextComps = s.components.map((c) =>
+            c.instanceId === instanceId
+              ? { ...c, params: { ...c.params, resistanceOhm: ohms } }
+              : c
+          );
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const nl = solveCircuitNetlist(board, nextComps, s.definitions, s.wires, s.pinStates);
+          return { ...s, components: nextComps, netlist: nl, hasUnsaved: true };
+        }),
+
+      addWire: (fromRef, toRef, color) =>
+        setState((s) => {
+          if (fromRef === toRef) return s;
+          const dup = s.wires.some(
+            (w) =>
+              (w.fromRef === fromRef && w.toRef === toRef) ||
+              (w.fromRef === toRef && w.toRef === fromRef)
+          );
+          if (dup) return s;
+          const wire: WireConnection = {
+            id: `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            fromRef,
+            toRef,
+            color,
+          };
+          const nextWires = [...s.wires, wire];
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const nl = solveCircuitNetlist(board, s.components, s.definitions, nextWires, s.pinStates);
+          return { ...s, wires: nextWires, netlist: nl, hasUnsaved: true };
+        }),
+      removeWire: (wireId) =>
+        setState((s) => {
+          const nextWires = s.wires.filter((w) => w.id !== wireId);
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const nl = solveCircuitNetlist(board, s.components, s.definitions, nextWires, s.pinStates);
+          return { ...s, wires: nextWires, netlist: nl, hasUnsaved: true };
+        }),
+      clearWires: () =>
+        setState((s) => {
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const nl = solveCircuitNetlist(board, s.components, s.definitions, [], s.pinStates);
+          return { ...s, wires: [], netlist: nl, hasUnsaved: true };
+        }),
+
+      setSerialTab: (tab) => setState((s) => ({ ...s, serialTab: tab, serialCollapsed: false })),
+      toggleSerialCollapsed: () => setState((s) => ({ ...s, serialCollapsed: !s.serialCollapsed })),
+      setBaudRate: (baud) => setState((s) => ({ ...s, baudRate: baud })),
+      toggleUsbSerialMonitor: async () => {
+        if (stateRef.current.usbMonitorConnected) {
+          monitorCancelRef.current = true;
+          await monitorPortRef.current?.close().catch(() => undefined);
+          monitorPortRef.current = null;
+          setState((s) => ({
+            ...s,
+            usbMonitorConnected: false,
+            usbMonitorStatus:
+              s.lang === 'ms' ? 'USB Serial diputuskan.' : 'USB Serial disconnected.',
+          }));
+          return;
+        }
+        try {
+          const port = await requestUsbSerialPort();
+          await port.open({ baudRate: stateRef.current.baudRate });
+          monitorPortRef.current = port;
+          activeUsbPortRef.current = port;
+          monitorCancelRef.current = false;
+          setState((s) => ({
+            ...s,
+            usbMonitorConnected: true,
+            usbMonitorStatus: `${t.usbConnected} (${s.baudRate} baud)`,
+          }));
+          if (port.readable) {
+            const reader = port.readable.getReader();
+            const decoder = new TextDecoder();
+            let lineBuf = '';
+            void (async () => {
+              try {
+                while (!monitorCancelRef.current) {
+                  const { value, done } = await reader.read();
+                  if (done) break;
+                  if (value) {
+                    lineBuf += decoder.decode(value, { stream: true });
+                    const parts = lineBuf.split(/\r?\n/);
+                    lineBuf = parts.pop() ?? '';
+                    for (const p of parts) appendSerialLine(p, 'usb');
+                  }
+                }
+              } catch {
+                // ignore
+              } finally {
+                reader.releaseLock();
+              }
+            })();
+          }
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : t.usbNotSupported);
+        }
+      },
+      clearSerial: () => setState((s) => ({ ...s, serialLines: [] })),
+      sendSerialText: (text) => {
+        for (let i = 0; i < text.length; i++) {
+          serialRxQueueRef.current.push(text.charCodeAt(i));
+        }
+        appendSerialLine(`> ${text.replace(/\r?\n$/, '')}`, 'rx');
+        if (monitorPortRef.current?.writable) {
+          const writer = monitorPortRef.current.writable.getWriter();
+          void writer.write(new TextEncoder().encode(text)).finally(() => writer.releaseLock());
+        }
+      },
+
+      triggerVirtualWirelessRx: (protocol, topicOrPeer, payload) => {
+        handleWirelessEvent({
+          packet: { protocol, direction: 'RX', topicOrPeer, payload },
+        });
+      },
+      clearWirelessPackets: () =>
+        setState((s) => ({ ...s, wireless: { ...s.wireless, packets: [] } })),
+      toggleVirtualBle: () =>
+        setState((s) => ({
+          ...s,
+          wireless: { ...s.wireless, bleEnabled: !s.wireless.bleEnabled },
+        })),
+      toggleVirtualWifi: () =>
+        setState((s) => ({
+          ...s,
+          wireless: {
+            ...s.wireless,
+            wifiConnected: !s.wireless.wifiConnected,
+            wifiMode: !s.wireless.wifiConnected ? 'STA' : 'OFF',
+            wifiIp: !s.wireless.wifiConnected ? '192.168.4.102' : '0.0.0.0',
+            wifiSsid: s.wireless.wifiSsid || 'ArduinoSim-Lab',
+          },
+        })),
+
+      saveSimulatorToApk: () => {
+        persistCurrentSketch('APK');
+        showToast(t.autoSaved);
+      },
+      saveSimulatorToStorageFolder: () => {
+        persistCurrentSketch('STORAGE_ARDUINOSIM');
+        showToast(t.autoSaved);
+      },
+      duplicateSimulator: () => {
+        setState((s) => ({
+          ...s,
+          sketchId: `sketch_${Date.now()}`,
+          sketchName: `${s.sketchName} Copy`,
+          hasUnsaved: true,
+        }));
+      },
+      deleteSimulator: () => {
+        stopSimulation();
+        setState((s) => {
+          const nextSaved = s.savedSketches.filter((sk) => sk.id !== s.sketchId);
+          localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(nextSaved));
+          return {
+            ...s,
+            savedSketches: nextSaved,
+            components: [],
+            wires: [],
+            hasUnsaved: false,
+          };
+        });
+      },
+      deleteSavedSketch: (sketchOrId) =>
+        setState((s) => {
+          const targetId = typeof sketchOrId === 'string' ? sketchOrId : sketchOrId.id;
+          const next = s.savedSketches.filter((sk) => sk.id !== targetId);
+          localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(next));
+          return { ...s, savedSketches: next };
+        }),
+      exportCurrentSketchZip: async () => {
+        const cur = stateRef.current;
+        const zip = new JSZip();
+        const folder = zip.folder(cur.sketchName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'sketch');
+        cur.files.forEach((f) => folder?.file(f.name, f.content));
+        folder?.file(
+          'circuit.json',
+          JSON.stringify(
+            {
+              boardId: cur.selectedBoardId,
+              components: cur.components,
+              wires: cur.wires,
+            },
+            null,
+            2
+          )
+        );
+        const blob = await zip.generateAsync({ type: 'blob' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${cur.sketchName.replace(/\s+/g, '_')}.zip`;
+        a.click();
+        URL.revokeObjectURL(url);
+      },
+      importSketchZip: async (file) => {
+        try {
+          const buf = await file.arrayBuffer();
+          const zip = await JSZip.loadAsync(buf);
+          const nextFiles: SketchFileTab[] = [];
+          let circuitData: { boardId?: string; components?: PlacedComponent[]; wires?: WireConnection[] } | null = null;
+          for (const [path, entry] of Object.entries(zip.files)) {
+            if (entry.dir) continue;
+            const base = path.split('/').pop() ?? path;
+            if (base === 'circuit.json') {
+              circuitData = JSON.parse(await entry.async('text'));
+            } else if (/\.(ino|cpp|c|h|hpp|py)$/i.test(base)) {
+              nextFiles.push({ name: base, content: await entry.async('text') });
+            }
+          }
+          if (nextFiles.length === 0) {
+            showToast(stateRef.current.lang === 'ms' ? 'Tiada fail kod ditemui dalam ZIP.' : 'No code files found in ZIP.');
+            return;
+          }
+          stopSimulation();
+          setState((s) => {
+            const bId = circuitData?.boardId ?? s.selectedBoardId;
+            const board = s.boards.find((b) => b.id === bId) ?? s.boards[0];
+            const comps = circuitData?.components ?? [];
+            const wires = circuitData?.wires ?? [];
+            return {
+              ...s,
+              sketchId: `zip_${Date.now()}`,
+              sketchName: file.name.replace(/\.zip$/i, ''),
+              selectedBoardId: board.id,
+              files: nextFiles,
+              activeFileIndex: 0,
+              components: comps,
+              wires,
+              netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
+              activeModal: null,
+              hasUnsaved: true,
+            };
+          });
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Gagal membaca projek ZIP.');
+        }
+      },
+      requestLoadExample: (example) => {
+        if (stateRef.current.hasUnsaved) {
+          setState((s) => ({ ...s, pendingUnsavedAction: { type: 'LOAD_EXAMPLE', example } }));
+        } else {
+          applyPendingAction({ type: 'LOAD_EXAMPLE', example });
+        }
+      },
+      requestLoadRecent: (sketch) => {
+        if (stateRef.current.hasUnsaved) {
+          setState((s) => ({ ...s, pendingUnsavedAction: { type: 'LOAD_RECENT', sketch } }));
+        } else {
+          applyPendingAction({ type: 'LOAD_RECENT', sketch });
+        }
+      },
+      requestCreateNewSketch: (rawName) => {
+        if (stateRef.current.hasUnsaved) {
+          setState((s) => ({ ...s, pendingUnsavedAction: { type: 'CREATE_NEW', rawName } }));
+        } else {
+          applyPendingAction({ type: 'CREATE_NEW', rawName });
+        }
+      },
+      resolvePendingUnsaved: (saveFirst, location = 'APK') => {
+        const pending = stateRef.current.pendingUnsavedAction;
+        if (saveFirst) {
+          persistCurrentSketch(location);
+        } else if (stateRef.current.hasUnsaved) {
+          persistCurrentSketch('UNSAVED_DISCARDED');
+        }
+        if (pending) applyPendingAction(pending);
+      },
+      dismissPendingUnsavedAction: () =>
+        setState((s) => ({ ...s, pendingUnsavedAction: null })),
+
+      toggleInstallLibrary: (libId) =>
+        setState((s) => ({
+          ...s,
+          libraries: s.libraries.map((l) => (l.id === libId ? { ...l, installed: !l.installed } : l)),
+        })),
+      updateLibrary: (libId) =>
+        setState((s) => ({
+          ...s,
+          libraries: s.libraries.map((l) =>
+            l.id === libId
+              ? { ...l, version: l.availableVersion ?? l.version, availableVersion: null }
+              : l
+          ),
+        })),
+      installMissingLibByHeader: (header) =>
+        setState((s) => {
+          const lower = header.toLowerCase();
+          const exists = s.libraries.some((l) => l.headers.some((h) => h.toLowerCase() === lower));
+          if (exists) {
+            return {
+              ...s,
+              libraries: s.libraries.map((l) =>
+                l.headers.some((h) => h.toLowerCase() === lower) ? { ...l, installed: true } : l
+              ),
+            };
+          }
+          const customLib: ArduinoLibrary = {
+            id: `lib_${header.replace(/[^a-zA-Z0-9]/g, '_')}`,
+            name: header.replace(/\.h$/i, ''),
+            version: '1.0.0',
+            author: 'Custom Header',
+            category: 'Other',
+            headers: [header],
+            simStatus: 'STUB',
+            descriptionMs: `Library terpasang untuk #include <${header}>.`,
+            descriptionEn: `Installed library for #include <${header}>.`,
+            installed: true,
+          };
+          return { ...s, libraries: [...s.libraries, customLib] };
+        }),
+      importLibraryZip: async (file) => {
+        try {
+          const lib = await parseLibraryZip(file);
+          setState((s) => ({
+            ...s,
+            libraries: [lib, ...s.libraries.filter((l) => l.id !== lib.id)],
+          }));
+          return { ok: true, lib };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : t.zipInvalid,
+          };
+        }
+      },
+      registerCustomPlugin: (jsonStr, svgStr) => {
+        try {
+          const parsed = JSON.parse(jsonStr) as ComponentDefinition;
+          if (!parsed.id || !parsed.name || !Array.isArray(parsed.pins)) {
+            return { ok: false, error: 'JSON mesti mempunyai id, name, dan pins.' };
+          }
+          const def: ComponentDefinition = {
+            ...parsed,
+            nameMs: parsed.nameMs || parsed.name,
+            category: parsed.category || 'Plugins',
+            model: parsed.model || 'custom',
+            width: parsed.width || 56,
+            height: parsed.height || 44,
+            params: parsed.params || {},
+            svg: svgStr.trim(),
+            isCustomPlugin: true,
+          };
+          setState((s) => {
+            const custom = [def, ...s.definitions.filter((d) => d.isCustomPlugin && d.id !== def.id)];
+            localStorage.setItem(STORAGE_PLUGINS_KEY, JSON.stringify(custom));
+            return {
+              ...s,
+              definitions: [...BUILTIN_COMPONENTS, ...custom],
+            };
+          });
+          return { ok: true, def };
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : 'JSON tidak sah.' };
+        }
+      },
+
+      setLang: (lang) => setState((s) => ({ ...s, lang })),
+      setTheme: (theme) => setState((s) => ({ ...s, theme })),
+      setFontSize: (fontSize) => setState((s) => ({ ...s, fontSize })),
+      setLayoutMode: (layoutMode) => setState((s) => ({ ...s, layoutMode })),
+      setBuzzerAudio: (buzzerAudio) => setState((s) => ({ ...s, buzzerAudio })),
+      setGithubRepo: (githubRepo) => setState((s) => ({ ...s, githubRepo })),
+      checkForAppUpdates: async (repoOverride) => {
+        const repo = repoOverride ?? stateRef.current.githubRepo;
+        setState((s) => ({ ...s, updateChecking: true, updateError: null }));
+        try {
+          const info = await checkLatestRelease(repo);
+          setState((s) => ({ ...s, updateChecking: false, updateInfo: info }));
+        } catch (err) {
+          setState((s) => ({
+            ...s,
+            updateChecking: false,
+            updateError: err instanceof Error ? err.message : 'Gagal menyemak kemas kini.',
+          }));
+        }
+      },
+
+      refreshUsbDevices: async () => {
+        try {
+          const port = await requestUsbSerialPort();
+          activeUsbPortRef.current = port;
+          const { briefs } = await listGrantedUsbPorts();
+          const info = port.getInfo?.() ?? {};
+          const lbl = info.usbVendorId
+            ? `USB 0x${info.usbVendorId.toString(16).toUpperCase()}`
+            : 'Web Serial Port';
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              connectedPortLabel: lbl,
+              usbDevices: briefs,
+              logs: [...s.hardware.logs, `Port dipilih: ${lbl}`],
+            },
+          }));
+        } catch (err) {
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              logs: [...s.hardware.logs, `USB Error: ${err instanceof Error ? err.message : String(err)}`],
+            },
+          }));
+        }
+      },
+      setBridgeUrl: (bridgeUrl) =>
+        setState((s) => ({ ...s, hardware: { ...s.hardware, bridgeUrl } })),
+      setBridgePort: (bridgePort) =>
+        setState((s) => ({ ...s, hardware: { ...s.hardware, bridgePort } })),
+      setUploadBaud: (uploadBaud) =>
+        setState((s) => ({ ...s, hardware: { ...s.hardware, uploadBaud } })),
+      setEspFlashOffset: (espFlashOffset) =>
+        setState((s) => ({ ...s, hardware: { ...s.hardware, espFlashOffset } })),
+      setFirmwareSource: (firmwareSource) =>
+        setState((s) => ({ ...s, hardware: { ...s.hardware, firmwareSource } })),
+      readBoardMemoryOtg: async () => {
+        let port = activeUsbPortRef.current;
+        if (!port) {
+          port = await requestUsbSerialPort();
+          activeUsbPortRef.current = port;
+        }
+        setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: true } }));
+        try {
+          const report = await readBoardMemoryWebSerial(
+            port,
+            selectedBoard,
+            stateRef.current.hardware.uploadBaud,
+            (progress) => setState((s) => ({ ...s, hardware: { ...s.hardware, progress } }))
+          );
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              memoryReport: report,
+              logs: [...s.hardware.logs, `Dibaca: ${report.chipName} (${report.flashUsedBytes} B)`],
+            },
+          }));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              progress: { phase: 'ERROR', pct: 0, message: msg },
+              logs: [...s.hardware.logs, `ERR: ${msg}`],
+            },
+          }));
+        }
+      },
+      runHardwareVerifyOnly: () => {
+        const res = verifyCode();
+        setState((s) => ({
+          ...s,
+          hardware: {
+            ...s.hardware,
+            verifySnapshot: res.success ? `OK (${res.flashBytes} B)` : `${res.errors.length} error(s)`,
+            logs: [
+              ...s.hardware.logs,
+              res.success
+                ? `Verify OK: ${res.flashBytes} B flash, ${res.sramBytes} B SRAM`
+                : `Verify Gagal: ${res.errors[0]?.message ?? 'Ralat sintaks'}`,
+            ],
+          },
+        }));
+      },
+      loadFirmwareFromFile: async (file) => {
+        const name = file.name.toLowerCase();
+        if (name.endsWith('.hex')) {
+          const text = await file.text();
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              firmwareSource: 'FILE',
+              compiledHex: text,
+              compiledBin: null,
+              customFileName: file.name,
+              logs: [...s.hardware.logs, `Dimuat fail HEX: ${file.name} (${file.size} B)`],
+            },
+          }));
+        } else {
+          const bin = new Uint8Array(await file.arrayBuffer());
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              firmwareSource: 'FILE',
+              compiledBin: bin,
+              compiledHex: null,
+              customFileName: file.name,
+              logs: [...s.hardware.logs, `Dimuat fail BIN: ${file.name} (${bin.length} B)`],
+            },
+          }));
+        }
+      },
+      runHardwareCompileOnly: async () => {
+        setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: true } }));
+        try {
+          const cur = stateRef.current;
+          const resp = await compileViaArduinoCliBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+          if (!resp.success) throw new Error(resp.stderr || 'Kompilasi Bridge gagal.');
+          const bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              compiledHex: resp.hex ?? null,
+              compiledBin: bin,
+              espFlashOffset: resp.binOffset ?? s.hardware.espFlashOffset,
+              customFileName: resp.fileName ?? null,
+              progress: { phase: 'DONE', pct: 100, message: `Kompilasi selesai (${resp.fileName ?? 'firmware'})` },
+              logs: [...s.hardware.logs, resp.stdout || 'Bridge compile OK'],
+            },
+          }));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              progress: { phase: 'ERROR', pct: 0, message: msg },
+              logs: [...s.hardware.logs, `ERR: ${msg}`],
+            },
+          }));
+        }
+      },
+      runHardwareUpload: async (mode) => {
+        const cur = stateRef.current;
+        setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: true } }));
+        try {
+          if (mode === 'avr_blink_test') {
+            const port = activeUsbPortRef.current ?? (await requestUsbSerialPort());
+            activeUsbPortRef.current = port;
+            const parsed = parseIntelHex(getDiagnosticBlinkHex(selectedBoard));
+            await flashAvrStk500v1WebSerial(port, parsed, cur.hardware.uploadBaud, (progress) =>
+              setState((s) => ({ ...s, hardware: { ...s.hardware, progress } }))
+            );
+            setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: false } }));
+            return;
+          }
+
+          if (mode === 'esp_probe_only') {
+            const port = activeUsbPortRef.current ?? (await requestUsbSerialPort());
+            activeUsbPortRef.current = port;
+            await readBoardMemoryWebSerial(port, selectedBoard, 115200, (progress) =>
+              setState((s) => ({ ...s, hardware: { ...s.hardware, progress } }))
+            );
+            setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: false } }));
+            return;
+          }
+
+          if (cur.hardware.firmwareSource === 'BRIDGE_DIRECT') {
+            const resp = await uploadViaArduinoCliBridge(
+              cur.hardware.bridgeUrl,
+              selectedBoard,
+              cur.files,
+              cur.hardware.bridgePort
+            );
+            if (!resp.success) throw new Error(resp.stderr || 'Upload Bridge gagal.');
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                isBusy: false,
+                progress: { phase: 'DONE', pct: 100, message: 'Dimuat naik melalui Bridge arduino-cli!' },
+                logs: [...s.hardware.logs, resp.stdout || 'Bridge upload OK'],
+              },
+            }));
+            return;
+          }
+
+          let hex = cur.hardware.compiledHex;
+          let bin = cur.hardware.compiledBin;
+          let offset = cur.hardware.espFlashOffset;
+
+          if (cur.hardware.firmwareSource === 'BRIDGE' && !hex && !bin) {
+            const resp = await compileViaArduinoCliBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+            if (!resp.success) throw new Error(resp.stderr || 'Kompilasi Bridge gagal.');
+            hex = resp.hex ?? null;
+            bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
+            offset = resp.binOffset ?? offset;
+          }
+
+          const port = activeUsbPortRef.current ?? (await requestUsbSerialPort());
+          activeUsbPortRef.current = port;
+
+          if (hex) {
+            const parsed = parseIntelHex(hex);
+            await flashAvrStk500v1WebSerial(port, parsed, cur.hardware.uploadBaud, (progress) =>
+              setState((s) => ({ ...s, hardware: { ...s.hardware, progress } }))
+            );
+          } else if (bin) {
+            await flashEspSlipWebSerial(port, bin, offset, (progress) =>
+              setState((s) => ({ ...s, hardware: { ...s.hardware, progress } }))
+            );
+          } else {
+            throw new Error('Tiada firmware .hex atau .bin. Gunakan Compile Bridge atau muat fail tempatan.');
+          }
+          setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: false } }));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              progress: { phase: 'ERROR', pct: 0, message: msg },
+              logs: [...s.hardware.logs, `ERR: ${msg}`],
+            },
+          }));
+        }
+      },
+      exportFirmwareDownload: () => {
+        const hw = stateRef.current.hardware;
+        let blob: Blob;
+        let name: string;
+        if (hw.compiledBin) {
+          const isRp = selectedBoard.family === 'rp2040' || selectedBoard.id.includes('pico');
+          const bytes = isRp ? buildRp2040Uf2(hw.compiledBin) : hw.compiledBin;
+          blob = new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' });
+          name = isRp ? `${stateRef.current.sketchName}.uf2` : `${stateRef.current.sketchName}.bin`;
+        } else {
+          const hexText = hw.compiledHex || getDiagnosticBlinkHex(selectedBoard);
+          blob = new Blob([hexText], { type: 'text/plain' });
+          name = `${stateRef.current.sketchName}.hex`;
+        }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.click();
+        URL.revokeObjectURL(url);
+      },
+
+      clearStatusMessage,
+    }),
+    [
+      exposedState,
+      selectedBoard,
+      t,
+      verifyCode,
+      runSimulator,
+      pauseSimulation,
+      stopSimulation,
+      stepSimulation,
+      resetSimulation,
+      clearStatusMessage,
+      persistCurrentSketch,
+      applyPendingAction,
+      showToast,
+      appendSerialLine,
+      handleWirelessEvent,
+    ]
+  );
+
+  // Keep includes list evaluated cleanly if helper needed anywhere
+  void detectIncludesInCode;
+
+  return <IdeContext.Provider value={value}>{children}</IdeContext.Provider>;
+};
+
+export function useIde(): IdeContextValue {
+  const ctx = useContext(IdeContext);
+  if (!ctx) throw new Error('useIde must be used inside IdeProvider');
+  return ctx;
+}

@@ -1,0 +1,369 @@
+import type {
+  ComponentDefinition,
+  ComponentRuntimeState,
+  PlacedComponent,
+} from '../types/models';
+import type { NetlistResult } from './netlistSolver';
+
+export interface BuzzerState {
+  on: boolean;
+  freq: number;
+}
+
+export interface LcdDisplayState {
+  lines: [string, string];
+  backlight: boolean;
+}
+
+export interface NetEvaluationContext {
+  netlist: NetlistResult;
+  boardVoltage: number;
+  servoAnglesByPin: Record<string, number>;
+  lcdI2cState: LcdDisplayState;
+  lcdParallelState: LcdDisplayState;
+  oledLines: string[];
+  buzzerStateByPin: Record<string, BuzzerState>;
+}
+
+const round1 = (v: number): number => Math.round(v * 10) / 10;
+const round2 = (v: number): number => Math.round(v * 100) / 100;
+
+export function evaluateComponentBehavior(
+  comp: PlacedComponent,
+  def: ComponentDefinition,
+  ctx: NetEvaluationContext
+): ComponentRuntimeState {
+  const prev = comp.runtimeState;
+  const nl = ctx.netlist;
+
+  switch (def.model) {
+    case 'led':
+    case 'custom_led': {
+      const vA = nl.getPinVoltage(comp.instanceId, 'A');
+      const vK = nl.getPinVoltage(comp.instanceId, 'K');
+      const pwmA = nl.getPinPwm(comp.instanceId, 'A');
+      const vf = Number(comp.params.forwardVoltage ?? def.params.forwardVoltage ?? 2.0);
+      if (vA !== null && vK !== null) {
+        const diff = vA - vK;
+        if (diff >= vf - 0.2) {
+          const factor = Math.min(1, Math.max(0.15, (diff - vf + 0.5) / 2.5));
+          const duty = pwmA > 0 && pwmA < 1 ? pwmA : 1;
+          const brightness = Math.min(1, factor * duty);
+          let ma = round1(((diff - vf) / 0.22) * duty);
+          if (ma < 1) ma = round1(12 * duty);
+          return {
+            ...prev,
+            brightness,
+            voltageDrop: Math.min(diff, vf),
+            currentMa: ma,
+          };
+        }
+        return {
+          ...prev,
+          brightness: 0,
+          voltageDrop: Math.max(0, diff),
+          currentMa: 0,
+        };
+      }
+      return { ...prev, brightness: 0, currentMa: 0 };
+    }
+
+    case 'led_rgb': {
+      const vGnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const evalChan = (pin: string): number => {
+        const v = nl.getPinVoltage(comp.instanceId, pin);
+        const pwm = nl.getPinPwm(comp.instanceId, pin);
+        if (v !== null && vGnd !== null && v - vGnd >= 1.6) {
+          const duty = pwm > 0 && pwm < 1 ? pwm : 1;
+          return Math.round(255 * duty);
+        }
+        return 0;
+      };
+      const r = evalChan('R');
+      const g = evalChan('G');
+      const b = evalChan('B');
+      return {
+        ...prev,
+        rgb: [r, g, b],
+        brightness: Math.max(r, g, b) / 255,
+        currentMa: round1(((r + g + b) / 255) * 15),
+      };
+    }
+
+    case 'resistor': {
+      const v1 = nl.getPinVoltage(comp.instanceId, 'P1');
+      const v2 = nl.getPinVoltage(comp.instanceId, 'P2');
+      const r = Math.max(1, Number(comp.params.resistanceOhm ?? def.params.resistanceOhm ?? 220));
+      if (v1 !== null && v2 !== null) {
+        const dv = Math.abs(v1 - v2);
+        return { ...prev, voltageDrop: round2(dv), currentMa: round2((dv / r) * 1000) };
+      }
+      return { ...prev, voltageDrop: 0, currentMa: 0 };
+    }
+
+    case 'potentiometer':
+      return { ...prev, voltageDrop: round2((prev.knobPct / 100) * ctx.boardVoltage) };
+
+    case 'ldr':
+      return { ...prev, voltageDrop: round2((prev.lightPct / 100) * ctx.boardVoltage) };
+
+    case 'buzzer': {
+      const posPin = def.pins[0]?.name ?? '+';
+      const negPin = def.pins[1]?.name ?? '-';
+      const vPos = nl.getPinVoltage(comp.instanceId, posPin);
+      const vNeg = nl.getPinVoltage(comp.instanceId, negPin);
+      const boardPin = nl.getBoardPinForCompPin(comp.instanceId, posPin);
+      const toneState = boardPin ? ctx.buzzerStateByPin[boardPin] : undefined;
+      if (toneState && toneState.on && vNeg !== null && vNeg < 1) {
+        return { ...prev, buzzerOn: true, buzzerFreq: toneState.freq, currentMa: 18 };
+      }
+      if (vPos !== null && vNeg !== null && vPos - vNeg >= 2.2) {
+        const freq = Number(comp.params.defaultFreqHz ?? def.params.defaultFreqHz ?? 2000);
+        return { ...prev, buzzerOn: true, buzzerFreq: freq, currentMa: 22 };
+      }
+      return { ...prev, buzzerOn: false, buzzerFreq: 0, currentMa: 0 };
+    }
+
+    case 'servo': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const sigBoardPin = nl.getBoardPinForCompPin(comp.instanceId, 'SIG');
+      if (vcc !== null && vcc >= 3 && gnd !== null && gnd < 1 && sigBoardPin) {
+        const targetAngle = ctx.servoAnglesByPin[sigBoardPin];
+        return targetAngle !== undefined
+          ? { ...prev, angleDeg: targetAngle, currentMa: 45 }
+          : prev;
+      }
+      return { ...prev, currentMa: 0 };
+    }
+
+    case 'dc_motor': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const in1 = nl.getPinVoltage(comp.instanceId, 'IN1') ?? 0;
+      const in2 = nl.getPinVoltage(comp.instanceId, 'IN2') ?? 0;
+      const enaPwm = nl.getPinPwm(comp.instanceId, 'ENA');
+      const enaV = nl.getPinVoltage(comp.instanceId, 'ENA');
+      const speedScale =
+        enaV !== null ? (enaV > 1.5 ? (enaPwm > 0 && enaPwm < 1 ? enaPwm : 1) : 0) : 1;
+      const maxRpm = Number(comp.params.maxRpm ?? 240);
+      if (vcc !== null && vcc >= 3 && gnd !== null && gnd < 1) {
+        if (in1 > 2 && in2 < 1) {
+          return {
+            ...prev,
+            rpm: Math.round(maxRpm * speedScale),
+            currentMa: Math.round(110 * speedScale),
+          };
+        }
+        if (in2 > 2 && in1 < 1) {
+          return {
+            ...prev,
+            rpm: -Math.round(maxRpm * speedScale),
+            currentMa: Math.round(110 * speedScale),
+          };
+        }
+        return { ...prev, rpm: 0, currentMa: 5 };
+      }
+      return { ...prev, rpm: 0, currentMa: 0 };
+    }
+
+    case 'relay': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const inV = nl.getPinVoltage(comp.instanceId, 'IN');
+      const powered = vcc !== null && vcc >= 3 && gnd !== null && gnd < 1;
+      const closed = powered && inV !== null && inV >= 2.2;
+      return { ...prev, relayClosed: closed, currentMa: closed ? 65 : powered ? 2 : 0 };
+    }
+
+    case 'ultrasonic': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 3 && gnd !== null && gnd < 1;
+      return { ...prev, currentMa: powered ? 15 : 0 };
+    }
+
+    case 'dht11': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 3 && gnd !== null && gnd < 1;
+      return { ...prev, currentMa: powered ? 2.5 : 0 };
+    }
+
+    case 'pir': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 3 && gnd !== null && gnd < 1;
+      return { ...prev, currentMa: powered ? (prev.motionDetected ? 8 : 0.8) : 0 };
+    }
+
+    case 'lcd_i2c': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 3 && gnd !== null && gnd < 1;
+      if (powered) {
+        return {
+          ...prev,
+          lcdLines: ctx.lcdI2cState.lines,
+          lcdBacklight: ctx.lcdI2cState.backlight,
+          currentMa: ctx.lcdI2cState.backlight ? 24 : 4,
+        };
+      }
+      return { ...prev, lcdLines: ['', ''], lcdBacklight: false, currentMa: 0 };
+    }
+
+    case 'lcd_parallel': {
+      const vdd = nl.getPinVoltage(comp.instanceId, 'VDD');
+      const vss = nl.getPinVoltage(comp.instanceId, 'VSS');
+      const powered = vdd !== null && vdd >= 3 && vss !== null && vss < 1;
+      if (powered) {
+        return {
+          ...prev,
+          lcdLines: ctx.lcdParallelState.lines,
+          lcdBacklight: true,
+          currentMa: 20,
+        };
+      }
+      return { ...prev, lcdLines: ['', ''], lcdBacklight: false, currentMa: 0 };
+    }
+
+    case 'oled_ssd1306': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.8 && gnd !== null && gnd < 1;
+      return powered
+        ? { ...prev, oledLines: ctx.oledLines, currentMa: 14 }
+        : { ...prev, oledLines: [], currentMa: 0 };
+    }
+
+    case 'seven_seg': {
+      const comV = nl.getPinVoltage(comp.instanceId, 'COM');
+      const segNames = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'DP'];
+      let mask = 0;
+      let litCount = 0;
+      segNames.forEach((seg, idx) => {
+        const v = nl.getPinVoltage(comp.instanceId, seg);
+        if (v !== null && comV !== null && v - comV >= 1.6) {
+          mask |= 1 << idx;
+          litCount++;
+        }
+      });
+      return { ...prev, sevenSegBits: mask, currentMa: litCount * 8 };
+    }
+
+    case 'capacitor': {
+      const p1 = def.pins[0]?.name ?? 'P1';
+      const p2 = def.pins[1]?.name ?? 'P2';
+      const v1 = nl.getPinVoltage(comp.instanceId, p1);
+      const v2 = nl.getPinVoltage(comp.instanceId, p2);
+      return {
+        ...prev,
+        voltageDrop: v1 !== null && v2 !== null ? round2(Math.abs(v1 - v2)) : 0,
+        currentMa: 0,
+      };
+    }
+
+    case 'diode': {
+      const vA = nl.getPinVoltage(comp.instanceId, 'A');
+      const vK = nl.getPinVoltage(comp.instanceId, 'K');
+      const conducting = vA !== null && vK !== null && vA - vK >= 0.65;
+      return {
+        ...prev,
+        voltageDrop: conducting ? round2((vA as number) - (vK as number)) : 0,
+        currentMa: conducting ? 15 : 0,
+      };
+    }
+
+    case 'transistor': {
+      const vB = nl.getPinVoltage(comp.instanceId, 'B');
+      const vE = nl.getPinVoltage(comp.instanceId, 'E');
+      const conducting = vB !== null && (vE === null || vB - vE >= 0.7);
+      return { ...prev, currentMa: conducting ? 25 : 0 };
+    }
+
+    case 'mosfet': {
+      const vG = nl.getPinVoltage(comp.instanceId, 'G');
+      const vS = nl.getPinVoltage(comp.instanceId, 'S');
+      const conducting = vG !== null && (vS === null || vG - vS >= 1.8);
+      return { ...prev, currentMa: conducting ? 180 : 0 };
+    }
+
+    case 'stepper': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const in1 = (nl.getPinVoltage(comp.instanceId, 'IN1') ?? 0) > 2 ? 1 : 0;
+      const in2 = (nl.getPinVoltage(comp.instanceId, 'IN2') ?? 0) > 2 ? 1 : 0;
+      const in3 = (nl.getPinVoltage(comp.instanceId, 'IN3') ?? 0) > 2 ? 1 : 0;
+      const in4 = (nl.getPinVoltage(comp.instanceId, 'IN4') ?? 0) > 2 ? 1 : 0;
+      const activeCoils = in1 + in2 + in3 + in4;
+      if (vcc !== null && vcc >= 3 && gnd !== null && gnd < 1 && activeCoils > 0) {
+        const phase = in1 + in2 * 2 + in3 * 4 + in4 * 8;
+        const stepDelta = phase % 2 === 0 ? 4 : 6;
+        return {
+          ...prev,
+          angleDeg: (prev.angleDeg + stepDelta) % 360,
+          currentMa: activeCoils * 45,
+        };
+      }
+      return { ...prev, currentMa: 0 };
+    }
+
+    case 'tft_ili9341': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.8 && gnd !== null && gnd < 1;
+      if (powered) {
+        return {
+          ...prev,
+          tftLines:
+            ctx.oledLines.length > 0 ? ctx.oledLines : ['ILI9341 320x240', 'SPI READY'],
+          lcdBacklight: true,
+          currentMa: 42,
+        };
+      }
+      return { ...prev, tftLines: [], lcdBacklight: false, currentMa: 0 };
+    }
+
+    case 'battery':
+      return {
+        ...prev,
+        voltageDrop: Number(comp.params.voltage ?? def.params.voltage ?? 9),
+        currentMa: 0,
+      };
+
+    case 'power_supply':
+      return {
+        ...prev,
+        voltageDrop: Number(comp.params.railVoltage ?? def.params.railVoltage ?? 5),
+        currentMa: 12,
+      };
+
+    case 'bluetooth_hc05':
+    case 'wifi_esp01': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.8 && gnd !== null && gnd < 1;
+      return {
+        ...prev,
+        currentMa: powered ? (def.model === 'wifi_esp01' ? 75 : 35) : 0,
+      };
+    }
+
+    case 'rfid_rc522': {
+      const vcc = nl.getPinVoltage(comp.instanceId, '3.3V');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.5 && gnd !== null && gnd < 1;
+      return { ...prev, currentMa: powered ? 18 : 0 };
+    }
+
+    case 'ir_receiver': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.8 && gnd !== null && gnd < 1;
+      return { ...prev, currentMa: powered ? 1.5 : 0 };
+    }
+
+    default:
+      return prev;
+  }
+}

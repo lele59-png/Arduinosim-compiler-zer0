@@ -1,0 +1,323 @@
+import JSZip from 'jszip';
+import type { ArduinoLibrary } from '../types/models';
+
+export const DEFAULT_LIBRARIES: ArduinoLibrary[] = [
+  {
+    id: 'servo',
+    name: 'Servo',
+    version: '1.2.1',
+    author: 'Arduino',
+    category: 'Actuators',
+    headers: ['Servo.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Kawalan motor servo RC (SG90/MG996R) sehingga 180 darjah melalui PWM.',
+    descriptionEn: 'Control RC servo motors (SG90/MG996R) up to 180 degrees via PWM.',
+    installed: true,
+    availableVersion: '1.2.1',
+    sampleSnippet: '#include <Servo.h>\nServo s; s.attach(9); s.write(90);',
+  },
+  {
+    id: 'liquidcrystal',
+    name: 'LiquidCrystal',
+    version: '1.0.7',
+    author: 'Arduino',
+    category: 'Display',
+    headers: ['LiquidCrystal.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Paparan aksara LCD 16x2 dalam mod selari 4-bit atau 8-bit.',
+    descriptionEn: 'Drive 16x2 character LCD displays in parallel 4-bit or 8-bit mode.',
+    installed: true,
+    availableVersion: '1.0.7',
+    sampleSnippet: '#include <LiquidCrystal.h>\nLiquidCrystal lcd(12, 11, 5, 4, 3, 2);',
+  },
+  {
+    id: 'liquidcrystal_i2c',
+    name: 'LiquidCrystal_I2C',
+    version: '1.1.2',
+    author: 'Frank de Brabander',
+    category: 'Display',
+    headers: ['LiquidCrystal_I2C.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Paparan LCD 16x2 melalui bas I2C (PCF8574) dengan hanya 2 wayar SDA/SCL.',
+    descriptionEn: 'Drive 16x2 LCD displays over I2C (PCF8574) using only SDA/SCL.',
+    installed: true,
+    availableVersion: '1.1.4',
+    sampleSnippet: '#include <LiquidCrystal_I2C.h>\nLiquidCrystal_I2C lcd(0x27, 16, 2);',
+  },
+  {
+    id: 'wire',
+    name: 'Wire',
+    version: '1.0.0',
+    author: 'Arduino',
+    category: 'Communication',
+    headers: ['Wire.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Protokol komunikasi bersiri I2C / TWI (Two-Wire Interface).',
+    descriptionEn: 'I2C / TWI (Two-Wire Interface) synchronous serial bus.',
+    installed: true,
+    availableVersion: '1.0.0',
+    sampleSnippet: '#include <Wire.h>\nWire.begin();',
+  },
+  {
+    id: 'spi',
+    name: 'SPI',
+    version: '1.0.0',
+    author: 'Arduino',
+    category: 'Communication',
+    headers: ['SPI.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Komunikasi bas pantas Serial Peripheral Interface (MOSI, MISO, SCK, SS).',
+    descriptionEn: 'High-speed Serial Peripheral Interface (MOSI, MISO, SCK, SS).',
+    installed: true,
+    availableVersion: '1.0.0',
+    sampleSnippet: '#include <SPI.h>\nSPI.begin();',
+  },
+  {
+    id: 'adafruit_gfx',
+    name: 'Adafruit_GFX',
+    version: '1.11.9',
+    author: 'Adafruit',
+    category: 'Display',
+    headers: ['Adafruit_GFX.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Teras grafik untuk melukis teks, piksel, garis, dan bentuk pada OLED/TFT.',
+    descriptionEn: 'Core graphics primitives for text, pixels, lines, and shapes on OLED/TFT.',
+    installed: true,
+    availableVersion: '1.11.11',
+    sampleSnippet: '#include <Adafruit_GFX.h>',
+  },
+  {
+    id: 'adafruit_ssd1306',
+    name: 'Adafruit_SSD1306',
+    version: '2.5.9',
+    author: 'Adafruit',
+    category: 'Display',
+    headers: ['Adafruit_SSD1306.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Pemacu paparan OLED I2C/SPI 128x64 dengan penimbal piksel langsung.',
+    descriptionEn: 'Driver for 128x64 I2C/SPI OLED displays with live pixel framebuffer.',
+    installed: true,
+    availableVersion: '2.5.13',
+    sampleSnippet: '#include <Adafruit_SSD1306.h>\nAdafruit_SSD1306 display(128, 64, &Wire, -1);',
+  },
+  {
+    id: 'dht_sensor',
+    name: 'DHT sensor library',
+    version: '1.4.6',
+    author: 'Adafruit',
+    category: 'Sensors',
+    headers: ['DHT.h', 'DHT_U.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Bacaan suhu (°C/°F) dan kelembapan (%) daripada sensor DHT11/DHT22.',
+    descriptionEn: 'Read temperature (°C/°F) and humidity (%) from DHT11/DHT22 sensors.',
+    installed: true,
+    availableVersion: '1.4.6',
+    sampleSnippet: '#include <DHT.h>\nDHT dht(2, DHT11); dht.begin();',
+  },
+  {
+    id: 'newping',
+    name: 'NewPing',
+    version: '1.9.7',
+    author: 'Tim Eckel',
+    category: 'Sensors',
+    headers: ['NewPing.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Pengukuran jarak ultrasonik HC-SR04 yang pantas (ping_cm()).',
+    descriptionEn: 'Fast HC-SR04 ultrasonic distance measurement (ping_cm()).',
+    installed: true,
+    availableVersion: '1.9.7',
+    sampleSnippet: '#include <NewPing.h>\nNewPing sonar(9, 10, 400);',
+  },
+  {
+    id: 'mfrc522',
+    name: 'MFRC522',
+    version: '1.4.11',
+    author: 'GithubCommunity',
+    category: 'Sensors',
+    headers: ['MFRC522.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Pembaca kad RFID 13.56MHz RC522 melalui bas SPI.',
+    descriptionEn: '13.56MHz RC522 RFID card reader over SPI bus.',
+    installed: true,
+    availableVersion: '1.4.11',
+    sampleSnippet: '#include <MFRC522.h>\nMFRC522 rfid(10, 9);',
+  },
+  {
+    id: 'keypad',
+    name: 'Keypad',
+    version: '3.1.1',
+    author: 'Mark Stanley',
+    category: 'Input',
+    headers: ['Keypad.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Imbasan matriks kekunci 4x4 dan 4x3 untuk input PIN/menu.',
+    descriptionEn: '4x4 and 4x3 matrix keypad scanning for PIN/menu entry.',
+    installed: true,
+    availableVersion: '3.1.1',
+    sampleSnippet: '#include <Keypad.h>',
+  },
+  {
+    id: 'irremote',
+    name: 'IRremote',
+    version: '4.3.1',
+    author: 'shirriff',
+    category: 'Sensors',
+    headers: ['IRremote.h', 'IRremote.hpp'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Penyahkodan isyarat inframerah NEC daripada penerima VS1838B.',
+    descriptionEn: 'NEC infrared signal decoding from VS1838B receiver.',
+    installed: true,
+    availableVersion: '4.4.0',
+    sampleSnippet: '#include <IRremote.h>',
+  },
+  {
+    id: 'wifi_esp',
+    name: 'WiFi (Virtual AP/STA + HTTP Sim)',
+    version: '2.0.0',
+    author: 'Espressif / Virtual Sim',
+    category: 'Communication',
+    headers: ['WiFi.h', 'ESP8266WiFi.h', 'HTTPClient.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Simulasi protokol Wi-Fi AP/Station & HTTP maya (bukan radio perkakasan sebenar).',
+    descriptionEn: 'Virtual Wi-Fi AP/Station & HTTP protocol simulation (not physical hardware RF radio).',
+    installed: true,
+    availableVersion: '2.0.0',
+    sampleSnippet: '#include <WiFi.h>\nWiFi.begin("StudioWiFi", "12345678");',
+  },
+  {
+    id: 'pubsubclient',
+    name: 'PubSubClient (Virtual MQTT)',
+    version: '2.8.0',
+    author: 'Nick OLeary',
+    category: 'Communication',
+    headers: ['PubSubClient.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Broker MQTT maya untuk publish/subscribe topik IoT antara peranti simulasi.',
+    descriptionEn: 'Virtual MQTT broker for IoT topic publish/subscribe simulation.',
+    installed: true,
+    availableVersion: '2.8.0',
+    sampleSnippet: '#include <PubSubClient.h>\nclient.publish("sensors/temp", "28.5");',
+  },
+  {
+    id: 'bluetooth_sim',
+    name: 'BluetoothSerial & BLE (Virtual)',
+    version: '2.0.0',
+    author: 'Espressif / Virtual Sim',
+    category: 'Communication',
+    headers: ['BluetoothSerial.h', 'BLEDevice.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Simulasi Bluetooth Classic SPP & BLE GATT maya untuk penemuan peranti & paket.',
+    descriptionEn: 'Virtual Bluetooth Classic SPP & BLE GATT device discovery and packet simulation.',
+    installed: true,
+    availableVersion: '2.0.0',
+    sampleSnippet: '#include <BluetoothSerial.h>\nBluetoothSerial SerialBT;\nSerialBT.begin("ESP32_Sim");',
+  },
+  {
+    id: 'arduinojson',
+    name: 'ArduinoJson',
+    version: '7.1.0',
+    author: 'Benoit Blanchon',
+    category: 'Data',
+    headers: ['ArduinoJson.h'],
+    simStatus: 'STUB',
+    descriptionMs: 'Penghuraian dan serialisasi JSON cekap memori untuk IoT (Stub API).',
+    descriptionEn: 'Memory-efficient JSON parsing and serialization for IoT (API Stub).',
+    installed: false,
+    availableVersion: '7.2.1',
+    sampleSnippet: '#include <ArduinoJson.h>',
+  },
+  {
+    id: 'fastled',
+    name: 'FastLED',
+    version: '3.7.0',
+    author: 'Daniel Garcia',
+    category: 'Display',
+    headers: ['FastLED.h'],
+    simStatus: 'STUB',
+    descriptionMs: 'Kawalan jalur LED beralamat WS2812B/NeoPixel (Stub API tanpa pemasaan masa nyata).',
+    descriptionEn: 'WS2812B/NeoPixel addressable LED control (API Stub without cycle-exact timing).',
+    installed: false,
+    availableVersion: '3.7.8',
+    sampleSnippet: '#include <FastLED.h>',
+  },
+];
+
+const INCLUDE_REGEX = /^\s*#include\s*[<"]([^>"]+)[>"]/gm;
+
+export function detectIncludesInCode(code: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  INCLUDE_REGEX.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = INCLUDE_REGEX.exec(code)) !== null) {
+    const hdr = m[1].trim();
+    if (hdr && !seen.has(hdr)) {
+      seen.add(hdr);
+      found.push(hdr);
+    }
+  }
+  return found;
+}
+
+export function findLibraryForHeader(
+  header: string,
+  libraries: ArduinoLibrary[]
+): ArduinoLibrary | undefined {
+  const lower = header.toLowerCase();
+  return libraries.find((lib) => lib.headers.some((h) => h.toLowerCase() === lower));
+}
+
+export async function parseLibraryZip(file: File): Promise<ArduinoLibrary> {
+  const zip = await JSZip.loadAsync(file);
+  const headerFiles: string[] = [];
+  let propsText: string | null = null;
+
+  const entries = Object.values(zip.files);
+  for (const entry of entries) {
+    if (entry.dir) continue;
+    const name = entry.name;
+    const base = name.split('/').pop() ?? name;
+    if (/\.(h|hpp)$/i.test(base)) {
+      headerFiles.push(base);
+    } else if (/library\.properties$/i.test(name)) {
+      propsText = await entry.async('string');
+    }
+  }
+
+  const uniqueHeaders = Array.from(new Set(headerFiles.filter(Boolean))).slice(0, 6);
+  if (uniqueHeaders.length === 0) {
+    throw new Error('NO_HEADERS');
+  }
+
+  let libName = file.name.replace(/\.zip$/i, '').replace(/-[\d.]+$/, '');
+  let version = '1.0.0';
+  let author = 'Custom (.zip)';
+  let description = 'Library installed from local .zip archive.';
+
+  if (propsText) {
+    const getProp = (key: string): string | null => {
+      const m = new RegExp(`^${key}\\s*=\\s*(.+)$`, 'm').exec(propsText!);
+      return m ? m[1].trim() : null;
+    };
+    libName = getProp('name') ?? libName;
+    version = getProp('version') ?? version;
+    author = getProp('author') ?? author;
+    description = getProp('sentence') ?? getProp('paragraph') ?? description;
+  }
+
+  const safeId = libName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  return {
+    id: `zip_${safeId}_${Date.now()}`,
+    name: libName,
+    version,
+    author,
+    category: 'Custom',
+    headers: uniqueHeaders,
+    simStatus: 'STUB',
+    descriptionMs: description,
+    descriptionEn: description,
+    installed: true,
+    availableVersion: version,
+    isCustomZip: true,
+  };
+}

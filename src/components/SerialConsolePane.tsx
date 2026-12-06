@@ -3,17 +3,22 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  Bluetooth,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Eraser,
   GripHorizontal,
+  Radio,
   Send,
   Terminal,
   Usb,
+  Waves,
+  Wifi,
   Wrench,
 } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
+import type { WirelessPacket } from '../types/models';
 
 const BAUD_OPTIONS = [9600, 19200, 38400, 57600, 115200];
 const LINE_ENDINGS = [
@@ -22,11 +27,12 @@ const LINE_ENDINGS = [
   { label: 'NL+CR', suffix: '\r\n' },
   { label: 'None', suffix: '' },
 ];
-const PLOTTER_COLORS = ['#2dd4bf', '#fbbf24', '#38bdf8', '#fb7185'];
+const PLOTTER_COLORS = ['#2dd4bf', '#fbbf24', '#38bdf8', '#fb7185', '#a78bfa', '#34d399'];
 
 export const SerialConsolePane: React.FC = () => {
   const {
     state,
+    selectedBoard,
     t,
     setSerialTab,
     toggleSerialCollapsed,
@@ -37,16 +43,29 @@ export const SerialConsolePane: React.FC = () => {
     sendSerialText,
     jumpToCodeLine,
     installMissingLibByHeader,
+    triggerVirtualWirelessRx,
+    clearWirelessPackets,
+    toggleVirtualBle,
+    toggleVirtualWifi,
   } = useIde();
 
-  const [panelHeight, setPanelHeight] = useState(210);
+  const [panelHeight, setPanelHeight] = useState(220);
   const [lineEndingIdx, setLineEndingIdx] = useState(0);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showTimestamp, setShowTimestamp] = useState(false);
   const [inputText, setInputText] = useState('');
 
+  // Wireless RX test injector state
+  const [rxProtocol, setRxProtocol] = useState<WirelessPacket['protocol']>('MQTT');
+  const [rxTopic, setRxTopic] = useState('sensors/cmd');
+  const [rxPayload, setRxPayload] = useState('{"led":1}');
+
   const logScrollRef = useRef<HTMLDivElement | null>(null);
   const plotterCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const logicCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const isMs = state.lang === 'ms';
 
   useEffect(() => {
     if (autoScroll && logScrollRef.current && !state.serialCollapsed && state.serialTab === 'MONITOR') {
@@ -60,7 +79,7 @@ export const SerialConsolePane: React.FC = () => {
     const startY = e.clientY;
     const startH = panelHeight;
     const onMove = (mv: PointerEvent) => {
-      const next = Math.min(440, Math.max(120, startH - (mv.clientY - startY)));
+      const next = Math.min(460, Math.max(120, startH - (mv.clientY - startY)));
       setPanelHeight(next);
     };
     const onUp = () => {
@@ -82,6 +101,20 @@ export const SerialConsolePane: React.FC = () => {
     }
     return out;
   }, [state.serialLines]);
+
+  // Active oscilloscope channels derived purely from real VM/netlist samples
+  const scopePins = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of state.oscilloscopeSamples.slice(-40)) {
+      for (const k of Object.keys(s.voltages)) {
+        set.add(k);
+      }
+    }
+    for (const k of Object.keys(state.pinStates)) {
+      set.add(k);
+    }
+    return Array.from(set).slice(0, 6);
+  }, [state.oscilloscopeSamples, state.pinStates]);
 
   // Draw Plotter canvas
   useEffect(() => {
@@ -141,7 +174,137 @@ export const SerialConsolePane: React.FC = () => {
     }
   }, [parsedSamples, state.serialCollapsed, state.serialTab, panelHeight]);
 
+  // Draw Simulation-Driven Virtual Oscilloscope & Logic Analyzer
+  useEffect(() => {
+    if (state.serialCollapsed || state.serialTab !== 'OSCILLOSCOPE') return;
+    const samples = state.oscilloscopeSamples;
+    const maxV = Math.max(3.3, selectedBoard.voltage);
+
+    // 1. Oscilloscope Analog/PWM Waveform Canvas
+    const scopeCanvas = scopeCanvasRef.current;
+    if (scopeCanvas && samples.length > 0 && scopePins.length > 0) {
+      const rect = scopeCanvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const dpr = window.devicePixelRatio || 1;
+        scopeCanvas.width = Math.round(rect.width * dpr);
+        scopeCanvas.height = Math.round(rect.height * dpr);
+        const ctx = scopeCanvas.getContext('2d');
+        if (ctx) {
+          ctx.scale(dpr, dpr);
+          const w = rect.width;
+          const h = rect.height;
+          ctx.clearRect(0, 0, w, h);
+
+          // Graticule grid
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+          ctx.lineWidth = 1;
+          for (let g = 1; g <= 3; g++) {
+            const gy = (h * g) / 4;
+            ctx.beginPath();
+            ctx.moveTo(0, gy);
+            ctx.lineTo(w, gy);
+            ctx.stroke();
+          }
+          for (let xDiv = 1; xDiv <= 7; xDiv++) {
+            const gx = (w * xDiv) / 8;
+            ctx.beginPath();
+            ctx.moveTo(gx, 0);
+            ctx.lineTo(gx, h);
+            ctx.stroke();
+          }
+
+          ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
+          ctx.font = '10px monospace';
+          ctx.fillText(`${maxV.toFixed(1)}V`, 4, 11);
+          ctx.fillText('0.0V', 4, h - 4);
+
+          const stepX = samples.length > 1 ? w / (samples.length - 1) : w;
+          scopePins.forEach((pin, idx) => {
+            ctx.strokeStyle = PLOTTER_COLORS[idx % PLOTTER_COLORS.length];
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            samples.forEach((s, si) => {
+              const v = s.voltages[pin] ?? 0;
+              const clamped = Math.max(0, Math.min(maxV, v));
+              const x = si * stepX;
+              const y = h - 6 - (clamped / maxV) * (h - 14);
+              if (si === 0) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            });
+            ctx.stroke();
+          });
+        }
+      }
+    }
+
+    // 2. Digital Logic Analyzer Lanes
+    const logicCanvas = logicCanvasRef.current;
+    if (logicCanvas && samples.length > 0 && scopePins.length > 0) {
+      const rect = logicCanvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const dpr = window.devicePixelRatio || 1;
+        logicCanvas.width = Math.round(rect.width * dpr);
+        logicCanvas.height = Math.round(rect.height * dpr);
+        const ctx = logicCanvas.getContext('2d');
+        if (ctx) {
+          ctx.scale(dpr, dpr);
+          const w = rect.width;
+          const h = rect.height;
+          ctx.clearRect(0, 0, w, h);
+
+          const lanes = scopePins.slice(0, 4);
+          const laneH = h / Math.max(1, lanes.length);
+          const threshold = maxV * 0.45;
+          const labelOffset = 40;
+          const graphW = Math.max(20, w - labelOffset - 6);
+          const stepX = samples.length > 1 ? graphW / (samples.length - 1) : graphW;
+
+          lanes.forEach((pin, li) => {
+            const topY = li * laneH;
+            const highY = topY + 5;
+            const lowY = topY + laneH - 5;
+
+            ctx.fillStyle = PLOTTER_COLORS[li % PLOTTER_COLORS.length];
+            ctx.font = 'bold 10px monospace';
+            ctx.fillText(`D:${pin}`, 4, topY + laneH * 0.62);
+
+            ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+            ctx.beginPath();
+            ctx.moveTo(0, topY + laneH);
+            ctx.lineTo(w, topY + laneH);
+            ctx.stroke();
+
+            ctx.strokeStyle = PLOTTER_COLORS[li % PLOTTER_COLORS.length];
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            let prevHigh = (samples[0].voltages[pin] ?? 0) >= threshold;
+            ctx.moveTo(labelOffset, prevHigh ? highY : lowY);
+            samples.forEach((s, si) => {
+              const isHigh = (s.voltages[pin] ?? 0) >= threshold;
+              const x = labelOffset + si * stepX;
+              if (isHigh !== prevHigh) {
+                ctx.lineTo(x, prevHigh ? highY : lowY);
+                ctx.lineTo(x, isHigh ? highY : lowY);
+                prevHigh = isHigh;
+              } else {
+                ctx.lineTo(x, isHigh ? highY : lowY);
+              }
+            });
+            ctx.stroke();
+          });
+        }
+      }
+    }
+  }, [state.oscilloscopeSamples, state.serialCollapsed, state.serialTab, scopePins, selectedBoard.voltage, panelHeight]);
+
+  // Live Pin & Component Multimeter Summary
+  const totalCurrentMa = useMemo(
+    () => state.components.reduce((acc, c) => acc + (c.runtimeState.currentMa || 0), 0),
+    [state.components]
+  );
+
   const errCount = state.compileResult?.errors.length ?? 0;
+  const diagCount = state.netlist.diagnostics.length;
 
   return (
     <div className="w-full shrink-0 border-t border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] flex flex-col">
@@ -196,6 +359,37 @@ export const SerialConsolePane: React.FC = () => {
         >
           <Activity className="w-3.5 h-3.5" />
           <span>{t.serialPlotter}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSerialTab('OSCILLOSCOPE')}
+          className={`h-7 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer ${
+            state.serialTab === 'OSCILLOSCOPE'
+              ? 'bg-teal-600/20 text-teal-600 dark:text-teal-400 font-semibold'
+              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
+          }`}
+        >
+          <Waves className="w-3.5 h-3.5" />
+          <span>{t.oscilloscopeTitle}</span>
+          {diagCount > 0 && (
+            <span className="px-1 rounded bg-rose-500/20 text-rose-500 text-[10px] font-bold">
+              {diagCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSerialTab('WIRELESS')}
+          className={`h-7 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer ${
+            state.serialTab === 'WIRELESS'
+              ? 'bg-teal-600/20 text-teal-600 dark:text-teal-400 font-semibold'
+              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
+          }`}
+        >
+          <Radio className="w-3.5 h-3.5" />
+          <span>{t.wirelessTitle}</span>
         </button>
 
         <select
@@ -285,6 +479,9 @@ export const SerialConsolePane: React.FC = () => {
                     )}
                     <span className={state.compileResult.success ? 'text-emerald-500' : 'text-rose-500'}>
                       {state.compileResult.success ? t.compileSuccess : t.compileFailed}
+                    </span>
+                    <span className="ml-auto font-mono-code text-[10.5px] text-slate-400">
+                      {state.compileResult.language.toUpperCase()}
                     </span>
                   </div>
 
@@ -509,6 +706,251 @@ export const SerialConsolePane: React.FC = () => {
                   />
                 </>
               )}
+            </div>
+          )}
+
+          {/* ================= VIRTUAL OSCILLOSCOPE, LOGIC ANALYZER & METER ================= */}
+          {state.serialTab === 'OSCILLOSCOPE' && (
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
+              {/* Live Voltage & Current Meter Bar */}
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono-code">
+                <span className="px-2 py-1 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]">
+                  Vbus: <strong className="text-teal-500">{selectedBoard.voltage.toFixed(1)}V</strong>
+                </span>
+                <span className="px-2 py-1 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]">
+                  Iload: <strong className="text-sky-500">{totalCurrentMa.toFixed(1)}mA</strong>
+                </span>
+                <span className="px-2 py-1 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]">
+                  P: <strong className="text-amber-500">{(selectedBoard.voltage * totalCurrentMa).toFixed(1)}mW</strong>
+                </span>
+                {scopePins.map((pin, idx) => {
+                  const st = state.pinStates[pin];
+                  const latestV =
+                    state.oscilloscopeSamples[state.oscilloscopeSamples.length - 1]?.voltages[pin];
+                  return (
+                    <span
+                      key={pin}
+                      className="px-2 py-1 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)] flex items-center gap-1.5"
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: PLOTTER_COLORS[idx % PLOTTER_COLORS.length] }}
+                      />
+                      <span>Pin {pin}:</span>
+                      <strong>
+                        {latestV !== undefined ? `${latestV.toFixed(2)}V` : st?.digitalOut ? `${selectedBoard.voltage}V` : '0.00V'}
+                      </strong>
+                      {st && st.pwmDuty > 0 && st.pwmDuty < 1 && (
+                        <span className="text-amber-500">({Math.round(st.pwmDuty * 100)}% PWM)</span>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+
+              {/* Circuit Diagnostics */}
+              {state.netlist.diagnostics.length > 0 ? (
+                <div className="space-y-1">
+                  {state.netlist.diagnostics.map((d, idx) => (
+                    <div
+                      key={`${d.code}_${idx}`}
+                      className={`px-2.5 py-1.5 rounded-md flex items-center gap-2 font-mono-code text-[11px] ${
+                        d.severity === 'error'
+                          ? 'bg-rose-500/15 text-rose-500 border border-rose-500/30'
+                          : 'bg-amber-500/12 text-amber-500 border border-amber-500/30'
+                      }`}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        [{d.code}] {isMs ? d.messageMs : d.messageEn}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="px-2.5 py-1 rounded-md bg-emerald-500/10 text-emerald-500 text-[11px] flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    {isMs
+                      ? 'Diagnostik litar sihat — tiada litar pintas atau konflik pin.'
+                      : 'Circuit diagnostics healthy — zero short circuits or pin conflicts.'}
+                  </span>
+                </div>
+              )}
+
+              {/* Oscilloscope + Logic Analyzer Canvases */}
+              {state.oscilloscopeSamples.length === 0 || scopePins.length === 0 ? (
+                <div className="py-6 text-center text-slate-500">
+                  {isMs
+                    ? 'Jalankan simulasi untuk merakam gelombang Osiloskop & Penganalisis Logik daripada pin aktif.'
+                    : 'Run the simulation to capture real-time Oscilloscope & Logic Analyzer waveforms from active pins.'}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <div className="text-[10.5px] font-mono-code text-slate-400">
+                      {isMs ? 'Osiloskop Voltan / PWM Sebenar' : 'Voltage / PWM Oscilloscope'}
+                    </div>
+                    <canvas
+                      ref={scopeCanvasRef}
+                      className="w-full h-28 rounded-md bg-[var(--ide-canvas-bench)] border border-[var(--ide-border-subtle)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[10.5px] font-mono-code text-slate-400">
+                      {isMs ? 'Penganalisis Logik Digital (HIGH/LOW)' : 'Digital Logic Analyzer (HIGH/LOW)'}
+                    </div>
+                    <canvas
+                      ref={logicCanvasRef}
+                      className="w-full h-28 rounded-md bg-[var(--ide-canvas-bench)] border border-[var(--ide-border-subtle)]"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ================= VIRTUAL WI-FI, MQTT & BLUETOOTH SIMULATOR ================= */}
+          {state.serialTab === 'WIRELESS' && (
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
+              <div className="px-2.5 py-1.5 rounded-md bg-sky-500/12 border border-sky-500/30 text-sky-600 dark:text-sky-300 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  {isMs
+                    ? 'SIMULASI PROTOKOL MAYA SAHAJA (Bukan pemancar radio RF fizikal): Wi-Fi STA/AP, HTTP, MQTT, Bluetooth Classic & BLE.'
+                    : 'VIRTUAL PROTOCOL SIMULATION ONLY (Not physical RF radio hardware): Wi-Fi STA/AP, HTTP, MQTT, Bluetooth Classic & BLE.'}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={toggleVirtualWifi}
+                    className={`px-2 py-0.5 rounded font-semibold flex items-center gap-1 cursor-pointer ${
+                      state.wireless.wifiConnected
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
+                    }`}
+                  >
+                    <Wifi className="w-3 h-3" />
+                    <span>Wi-Fi: {state.wireless.wifiMode}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleVirtualBle}
+                    className={`px-2 py-0.5 rounded font-semibold flex items-center gap-1 cursor-pointer ${
+                      state.wireless.bleEnabled
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
+                    }`}
+                  >
+                    <Bluetooth className="w-3 h-3" />
+                    <span>BLE: {state.wireless.bleEnabled ? 'ON' : 'OFF'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono-code">
+                <div className="p-2 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]">
+                  <div className="text-slate-400">Wi-Fi STA/AP</div>
+                  <div className="truncate font-bold">
+                    {state.wireless.wifiConnected ? `${state.wireless.wifiSsid} (${state.wireless.wifiIp})` : 'OFFLINE'}
+                  </div>
+                </div>
+                <div className="p-2 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]">
+                  <div className="text-slate-400">MQTT Broker</div>
+                  <div className="truncate font-bold">
+                    {state.wireless.mqttConnected ? state.wireless.mqttBroker : 'Disconnected'}
+                  </div>
+                </div>
+                <div className="p-2 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]">
+                  <div className="text-slate-400">BLE GATT</div>
+                  <div className="truncate font-bold">
+                    {state.wireless.bleEnabled ? state.wireless.bleDeviceName : 'Disabled'}
+                  </div>
+                </div>
+                <div className="p-2 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]">
+                  <div className="text-slate-400">BT Classic SPP</div>
+                  <div className="truncate font-bold">
+                    {state.wireless.btClassicConnected ? state.wireless.btPairedPeer : 'Idle'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Virtual RX Packet Injector */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!rxTopic.trim() && !rxPayload.trim()) return;
+                  triggerVirtualWirelessRx(rxProtocol, rxTopic.trim() || 'peer', rxPayload);
+                }}
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <select
+                  value={rxProtocol}
+                  onChange={(e) => setRxProtocol(e.target.value as WirelessPacket['protocol'])}
+                  className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-[11px]"
+                >
+                  <option value="MQTT">MQTT</option>
+                  <option value="HTTP">HTTP</option>
+                  <option value="WS">WS</option>
+                  <option value="BLE">BLE</option>
+                  <option value="BT_CLASSIC">BT Classic</option>
+                </select>
+                <input
+                  type="text"
+                  value={rxTopic}
+                  onChange={(e) => setRxTopic(e.target.value)}
+                  placeholder="Topic / Peer"
+                  className="w-32 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-[11px]"
+                />
+                <input
+                  type="text"
+                  value={rxPayload}
+                  onChange={(e) => setRxPayload(e.target.value)}
+                  placeholder="RX Payload..."
+                  className="flex-1 min-w-[120px] h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-[11px]"
+                />
+                <button
+                  type="submit"
+                  className="h-7 px-2.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  {isMs ? 'Hantar RX Maya' : 'Inject Virtual RX'}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearWirelessPackets}
+                  className="h-7 px-2 rounded bg-slate-200/70 dark:bg-slate-800/70 text-[11px] cursor-pointer"
+                >
+                  {t.clear}
+                </button>
+              </form>
+
+              {/* Packet Log */}
+              <div className="rounded-md border border-[var(--ide-border-subtle)] bg-slate-950 text-slate-200 font-mono-code text-[11px] max-h-28 overflow-y-auto p-2 space-y-1">
+                {state.wireless.packets.length === 0 ? (
+                  <div className="text-slate-500 text-center py-2">
+                    {isMs
+                      ? 'Belum ada paket Wi-Fi / MQTT / BLE. Gunakan WiFi.begin(), PubSubClient, atau BluetoothSerial dalam kod.'
+                      : 'No virtual Wi-Fi / MQTT / BLE packets yet. Call WiFi.begin(), PubSubClient, or BluetoothSerial in sketch.'}
+                  </div>
+                ) : (
+                  state.wireless.packets.map((pkt) => (
+                    <div key={pkt.id} className="flex items-start gap-2 break-all">
+                      <span
+                        className={`px-1 rounded text-[10px] font-bold shrink-0 ${
+                          pkt.direction === 'TX'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : pkt.direction === 'RX'
+                            ? 'bg-sky-500/20 text-sky-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        {pkt.protocol}:{pkt.direction}
+                      </span>
+                      <span className="text-teal-300 shrink-0">[{pkt.topicOrPeer}]</span>
+                      <span>{pkt.payload}</span>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           )}
         </div>

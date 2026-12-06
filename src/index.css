@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --ide-app-bg: #f1f5f9;
+  --ide-panel-surface: #ffffff;
+  --ide-header-surface: #f8fafc;
+  --ide-editor-bg: #ffffff;
+  --ide-canvas-bench: #e2e8f0;
+  --ide-border-subtle: #cbd5e1;
+  --ide-accent: #0d9488;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+
+:root.dark {
+  --ide-app-bg: #0b111c;
+  --ide-panel-surface: #111927;
+  --ide-header-surface: #162032;
+  --ide-editor-bg: #0d1522;
+  --ide-canvas-bench: #0a101b;
+  --ide-border-subtle: #243249;
+  --ide-accent: #14b8a6;
+}
+
+:root.theme-black-red {
+  --ide-app-bg: #09090b;
+  --ide-panel-surface: #121216;
+  --ide-header-surface: #1a1215;
+  --ide-editor-bg: #0c0c0f;
+  --ide-canvas-bench: #08080a;
+  --ide-border-subtle: #3f1d24;
+  --ide-accent: #dc2626;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--ide-app-bg);
+}
+
+.font-mono-code {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

@@ -173,7 +173,7 @@ export const Simulator3DCanvas: React.FC = () => {
 
     ctx.save();
     ctx.scale(dpr, dpr);
-    const isDark = state.theme === 'DARK';
+    const isDark = state.theme !== 'LIGHT';
     const scale = baseScale * zoom;
 
     // Background gradient workbench

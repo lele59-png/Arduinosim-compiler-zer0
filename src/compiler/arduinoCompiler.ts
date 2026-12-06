@@ -1,0 +1,1455 @@
+import type {
+  ArduinoLibrary,
+  BoardDefinition,
+  CompileDiagnostic,
+  CompileResult,
+  SketchFileTab,
+} from '../types/models';
+
+export interface FuncParam {
+  name: string;
+  dataType: string;
+}
+
+export type ASTNode =
+  | { kind: 'Program'; body: ASTNode[]; line: number }
+  | { kind: 'FuncDecl'; name: string; returnType: string; params: FuncParam[]; body: ASTNode[]; line: number }
+  | { kind: 'Block'; statements: ASTNode[]; line: number }
+  | {
+      kind: 'VarDecl';
+      dataType: string;
+      name: string;
+      init?: ASTNode | null;
+      isArray?: boolean;
+      arrayElements?: ASTNode[] | null;
+      ctorArgs?: ASTNode[] | null;
+      line: number;
+    }
+  | { kind: 'ExprStmt'; expression: ASTNode; line: number }
+  | { kind: 'If'; test: ASTNode; consequent: ASTNode; alternate?: ASTNode | null; line: number }
+  | {
+      kind: 'For';
+      init?: ASTNode | null;
+      test?: ASTNode | null;
+      update?: ASTNode | null;
+      body: ASTNode;
+      rangeVar?: string;
+      rangeIter?: ASTNode;
+      line: number;
+    }
+  | { kind: 'While'; test: ASTNode; body: ASTNode; line: number }
+  | { kind: 'Break'; line: number }
+  | { kind: 'Continue'; line: number }
+  | { kind: 'Return'; argument?: ASTNode | null; line: number }
+  | { kind: 'Literal'; value: number | string | boolean; line: number }
+  | { kind: 'ArrayLiteral'; elements: ASTNode[]; line: number }
+  | { kind: 'Identifier'; name: string; line: number }
+  | { kind: 'Index'; obj: ASTNode; index: ASTNode; line: number }
+  | { kind: 'Member'; obj: ASTNode; property: string; line: number }
+  | { kind: 'Unary'; operator: string; argument: ASTNode; prefix: boolean; line: number }
+  | { kind: 'Binary'; operator: string; left: ASTNode; right: ASTNode; line: number }
+  | { kind: 'Ternary'; test: ASTNode; consequent: ASTNode; alternate: ASTNode; line: number }
+  | { kind: 'Assign'; operator: string; left: ASTNode; right: ASTNode; line: number }
+  | { kind: 'Call'; callee: ASTNode; args: ASTNode[]; line: number };
+
+export interface CompiledProgramPayload {
+  ast: Extract<ASTNode, { kind: 'Program' }>;
+  defines: Record<string, string>;
+  language: 'cpp' | 'micropython';
+}
+
+type TokKind = 'ID' | 'NUM' | 'STR' | 'PUNC' | 'EOF';
+
+interface Token {
+  kind: TokKind;
+  value: string;
+  line: number;
+  col: number;
+}
+
+interface IncludeDirective {
+  header: string;
+  line: number;
+}
+
+const TYPE_QUALIFIERS = new Set([
+  'const',
+  'static',
+  'volatile',
+  'unsigned',
+  'signed',
+  'extern',
+  'inline',
+]);
+
+const BASE_TYPES = new Set([
+  'void',
+  'int',
+  'long',
+  'short',
+  'float',
+  'double',
+  'bool',
+  'boolean',
+  'char',
+  'byte',
+  'word',
+  'String',
+  'size_t',
+  'uint8_t',
+  'uint16_t',
+  'uint32_t',
+  'int8_t',
+  'int16_t',
+  'int32_t',
+  'Servo',
+  'LiquidCrystal',
+  'LiquidCrystal_I2C',
+  'Adafruit_SSD1306',
+  'DHT',
+  'NewPing',
+  'MFRC522',
+  'Keypad',
+  'IRrecv',
+  'decode_results',
+  'WiFiClient',
+  'PubSubClient',
+  'HTTPClient',
+  'BluetoothSerial',
+  'WebSocketsClient',
+]);
+
+const CORE_BUILTIN_HEADERS = new Set([
+  'arduino.h',
+  'stdint.h',
+  'stdbool.h',
+  'stddef.h',
+  'math.h',
+  'string.h',
+  'stdlib.h',
+  'stdio.h',
+  'avr/pgmspace.h',
+  'avr/io.h',
+  'avr/interrupt.h',
+  'esp_wifi.h',
+  'esp_system.h',
+]);
+
+const MULTI_CHAR_OPS = [
+  '<<=',
+  '>>=',
+  '++',
+  '--',
+  '<=',
+  '>=',
+  '==',
+  '!=',
+  '&&',
+  '||',
+  '<<',
+  '>>',
+  '+=',
+  '-=',
+  '*=',
+  '/=',
+  '%=',
+  '&=',
+  '|=',
+  '^=',
+  '->',
+  '::',
+];
+
+function tokenizeCpp(
+  source: string,
+  fileName: string,
+  errors: CompileDiagnostic[]
+): {
+  tokens: Token[];
+  includes: IncludeDirective[];
+  defines: Record<string, string>;
+} {
+  const tokens: Token[] = [];
+  const includes: IncludeDirective[] = [];
+  const defines: Record<string, string> = {};
+
+  const lines = source.split(/\r?\n/);
+  const cleanedLines: string[] = [];
+  let inBlockComment = false;
+
+  const incRegex = /^#\s*include\s*[<"]([^>"]+)[>"]/;
+  const defRegex = /^#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s*(.*)$/;
+
+  for (const raw of lines) {
+    let out = '';
+    let i = 0;
+    while (i < raw.length) {
+      if (inBlockComment) {
+        if (raw[i] === '*' && raw[i + 1] === '/') {
+          inBlockComment = false;
+          out += '  ';
+          i += 2;
+        } else {
+          out += ' ';
+          i++;
+        }
+        continue;
+      }
+      if (raw[i] === '/' && raw[i + 1] === '*') {
+        inBlockComment = true;
+        out += '  ';
+        i += 2;
+        continue;
+      }
+      if (raw[i] === '/' && raw[i + 1] === '/') {
+        break;
+      }
+      if (raw[i] === '"' || raw[i] === "'") {
+        const q = raw[i];
+        out += raw[i++];
+        while (i < raw.length && raw[i] !== q) {
+          if (raw[i] === '\\' && i + 1 < raw.length) {
+            out += raw[i++];
+          }
+          out += raw[i++];
+        }
+        if (i < raw.length) out += raw[i++];
+        continue;
+      }
+      out += raw[i++];
+    }
+
+    const trimmed = out.trim();
+    const lineNum = cleanedLines.length + 1;
+    if (trimmed.startsWith('#')) {
+      const incMatch = trimmed.match(incRegex);
+      if (incMatch) {
+        includes.push({ header: incMatch[1].trim(), line: lineNum });
+      } else {
+        const defMatch = trimmed.match(defRegex);
+        if (defMatch) {
+          defines[defMatch[1]] = defMatch[2].trim() || '1';
+        }
+      }
+      cleanedLines.push('');
+    } else {
+      cleanedLines.push(out);
+    }
+  }
+
+  for (let li = 0; li < cleanedLines.length; li++) {
+    const lineNum = li + 1;
+    const text = cleanedLines[li];
+    let i = 0;
+    while (i < text.length) {
+      const ch = text[i];
+      if (/\s/.test(ch)) {
+        i++;
+        continue;
+      }
+      const col = i + 1;
+
+      if (ch === '"' || ch === "'") {
+        const q = ch;
+        i++;
+        let strVal = '';
+        let closed = false;
+        while (i < text.length) {
+          if (text[i] === '\\' && i + 1 < text.length) {
+            const esc = text[i + 1];
+            strVal +=
+              esc === 'n'
+                ? '\n'
+                : esc === 't'
+                ? '\t'
+                : esc === 'r'
+                ? '\r'
+                : esc;
+            i += 2;
+            continue;
+          }
+          if (text[i] === q) {
+            i++;
+            closed = true;
+            break;
+          }
+          strVal += text[i++];
+        }
+        if (!closed) {
+          errors.push({
+            severity: 'error',
+            file: fileName,
+            line: lineNum,
+            column: col,
+            message: 'Rentetan (string/char) tidak ditutup.',
+          });
+        }
+        tokens.push({ kind: 'STR', value: strVal, line: lineNum, col });
+        continue;
+      }
+
+      if (/[0-9]/.test(ch) || (ch === '.' && /[0-9]/.test(text[i + 1] ?? ''))) {
+        const start = i;
+        if (ch === '0' && (text[i + 1] === 'x' || text[i + 1] === 'X')) {
+          i += 2;
+          while (i < text.length && /[0-9a-fA-F]/.test(text[i])) i++;
+        } else if (ch === '0' && (text[i + 1] === 'b' || text[i + 1] === 'B')) {
+          i += 2;
+          while (i < text.length && /[01]/.test(text[i])) i++;
+        } else {
+          while (i < text.length && /[0-9.]/.test(text[i])) i++;
+          if (i < text.length && (text[i] === 'e' || text[i] === 'E')) {
+            i++;
+            if (text[i] === '+' || text[i] === '-') i++;
+            while (i < text.length && /[0-9]/.test(text[i])) i++;
+          }
+        }
+        while (i < text.length && /[uUlLfF]/.test(text[i])) i++;
+        tokens.push({ kind: 'NUM', value: text.slice(start, i), line: lineNum, col });
+        continue;
+      }
+
+      if (/[A-Za-z_]/.test(ch)) {
+        const start = i;
+        while (i < text.length && /[A-Za-z0-9_]/.test(text[i])) i++;
+        tokens.push({ kind: 'ID', value: text.slice(start, i), line: lineNum, col });
+        continue;
+      }
+
+      let matchedMulti: string | null = null;
+      for (const op of MULTI_CHAR_OPS) {
+        if (text.startsWith(op, i)) {
+          matchedMulti = op;
+          break;
+        }
+      }
+      if (matchedMulti) {
+        tokens.push({ kind: 'PUNC', value: matchedMulti, line: lineNum, col });
+        i += matchedMulti.length;
+        continue;
+      }
+
+      tokens.push({ kind: 'PUNC', value: ch, line: lineNum, col });
+      i++;
+    }
+  }
+
+  tokens.push({ kind: 'EOF', value: '', line: lines.length || 1, col: 1 });
+  return { tokens, includes, defines };
+}
+
+class CppParser {
+  private pos = 0;
+
+  constructor(
+    private tokens: Token[],
+    private fileName: string,
+    private errors: CompileDiagnostic[],
+    private extraTypes: Set<string>
+  ) {}
+
+  private cur(offset = 0): Token {
+    return this.tokens[this.pos + offset] ?? this.tokens[this.tokens.length - 1];
+  }
+
+  private next(): Token {
+    const t = this.cur();
+    if (this.pos < this.tokens.length - 1) this.pos++;
+    return t;
+  }
+
+  private matchPunc(val: string): boolean {
+    if (this.cur().kind === 'PUNC' && this.cur().value === val) {
+      this.next();
+      return true;
+    }
+    return false;
+  }
+
+  private matchId(val: string): boolean {
+    if (this.cur().kind === 'ID' && this.cur().value === val) {
+      this.next();
+      return true;
+    }
+    return false;
+  }
+
+  private expectPunc(val: string, msg?: string): boolean {
+    if (this.matchPunc(val)) return true;
+    const t = this.cur();
+    this.errors.push({
+      severity: 'error',
+      file: this.fileName,
+      line: t.line,
+      column: t.col,
+      message: msg ?? `Dijangka '${val}' sebelum '${t.value || 'EOF'}'.`,
+    });
+    return false;
+  }
+
+  private isTypeStart(idx = this.pos): boolean {
+    const t = this.tokens[idx];
+    if (!t || t.kind !== 'ID') return false;
+    return TYPE_QUALIFIERS.has(t.value) || BASE_TYPES.has(t.value) || this.extraTypes.has(t.value);
+  }
+
+  private parseTypeName(): string {
+    const parts: string[] = [];
+    while (this.cur().kind === 'ID' && TYPE_QUALIFIERS.has(this.cur().value)) {
+      parts.push(this.next().value);
+    }
+    if (this.cur().kind === 'ID') {
+      const base = this.next().value;
+      parts.push(base);
+      if (
+        (base === 'unsigned' || base === 'long' || base === 'short') &&
+        this.cur().kind === 'ID' &&
+        BASE_TYPES.has(this.cur().value)
+      ) {
+        parts.push(this.next().value);
+      }
+    }
+    while (this.matchPunc('*') || this.matchPunc('&')) {
+      // pointer/reference suffix
+    }
+    return parts.join(' ') || 'int';
+  }
+
+  parseProgram(): Extract<ASTNode, { kind: 'Program' }> {
+    const body: ASTNode[] = [];
+    while (this.cur().kind !== 'EOF') {
+      try {
+        if (this.matchPunc(';')) continue;
+        if (this.matchId('struct') || this.matchId('class') || this.matchId('enum')) {
+          this.skipBraceOrSemi();
+          continue;
+        }
+        if (this.matchId('typedef') || this.matchId('using')) {
+          this.skipToSemi();
+          continue;
+        }
+
+        if (this.isTypeStart()) {
+          const savedPos = this.pos;
+          const line = this.cur().line;
+          const typeName = this.parseTypeName();
+          if (this.cur().kind !== 'ID') {
+            this.pos = savedPos;
+            const t = this.next();
+            this.errors.push({
+              severity: 'error',
+              file: this.fileName,
+              line: t.line,
+              column: t.col,
+              message: `Pengisytiharan tidak sah berhampiran '${t.value}'.`,
+            });
+            continue;
+          }
+          const nameTok = this.next();
+          if (this.cur().kind === 'PUNC' && this.cur().value === '(' && this.looksLikeFuncDecl()) {
+            body.push(this.parseFuncDecl(typeName, nameTok.value, line));
+            continue;
+          }
+          body.push(...this.parseVarDeclRest(typeName, nameTok.value, line, true));
+          continue;
+        }
+
+        const st = this.parseStatement();
+        if (st) body.push(st);
+      } catch {
+        this.synchronize();
+      }
+    }
+    return { kind: 'Program', body, line: 1 };
+  }
+
+  private looksLikeFuncDecl(): boolean {
+    if (this.cur().value !== '(') return false;
+    let depth = 0;
+    let j = this.pos;
+    while (j < this.tokens.length && this.tokens[j].kind !== 'EOF') {
+      const tok = this.tokens[j];
+      if (tok.kind === 'PUNC') {
+        if (tok.value === '(') depth++;
+        else if (tok.value === ')') {
+          depth--;
+          if (depth === 0) {
+            const after = this.tokens[j + 1];
+            return Boolean(after && after.kind === 'PUNC' && after.value === '{');
+          }
+        }
+      }
+      j++;
+    }
+    return false;
+  }
+
+  private parseFuncDecl(
+    returnType: string,
+    name: string,
+    line: number
+  ): Extract<ASTNode, { kind: 'FuncDecl' }> {
+    this.expectPunc('(');
+    const params: FuncParam[] = [];
+    while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === ')')) {
+      const pType = this.parseTypeName();
+      const pName = this.cur().kind === 'ID' ? this.next().value : `arg${params.length}`;
+      if (this.matchPunc('[')) {
+        while (this.cur().kind !== 'EOF' && !this.matchPunc(']')) this.next();
+      }
+      params.push({ name: pName, dataType: pType });
+      if (!this.matchPunc(',')) break;
+    }
+    this.expectPunc(')');
+    const block = this.parseBlock();
+    return { kind: 'FuncDecl', name, returnType, params, body: block.statements, line };
+  }
+
+  private parseVarDeclRest(
+    dataType: string,
+    firstName: string,
+    line: number,
+    expectSemi: boolean
+  ): Array<Extract<ASTNode, { kind: 'VarDecl' }>> {
+    const out: Array<Extract<ASTNode, { kind: 'VarDecl' }>> = [];
+    let curName = firstName;
+    while (true) {
+      let isArray = false;
+      let arrayElements: ASTNode[] | null = null;
+      let ctorArgs: ASTNode[] | null = null;
+      let init: ASTNode | null = null;
+
+      if (this.matchPunc('(')) {
+        const args: ASTNode[] = [];
+        while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === ')')) {
+          args.push(this.parseExpr());
+          if (!this.matchPunc(',')) break;
+        }
+        this.expectPunc(')');
+        ctorArgs = args;
+      } else {
+        while (this.matchPunc('[')) {
+          isArray = true;
+          if (!(this.cur().kind === 'PUNC' && this.cur().value === ']')) {
+            this.parseExpr();
+          }
+          this.expectPunc(']');
+        }
+
+        if (this.matchPunc('=')) {
+          if (this.matchPunc('{')) {
+            isArray = true;
+            const elems: ASTNode[] = [];
+            while (
+              this.cur().kind !== 'EOF' &&
+              !(this.cur().kind === 'PUNC' && this.cur().value === '}')
+            ) {
+              elems.push(this.parseExpr());
+              if (!this.matchPunc(',')) break;
+            }
+            this.expectPunc('}');
+            arrayElements = elems;
+          } else {
+            init = this.parseExpr();
+          }
+        }
+      }
+
+      out.push({
+        kind: 'VarDecl',
+        dataType,
+        name: curName,
+        init,
+        isArray,
+        arrayElements,
+        ctorArgs,
+        line,
+      });
+
+      if (this.matchPunc(',') && this.cur().kind === 'ID') {
+        curName = this.next().value;
+        continue;
+      }
+      break;
+    }
+    if (expectSemi) {
+      this.expectPunc(';', `Dijangka ';' selepas pengisytiharan '${firstName}'.`);
+    }
+    return out;
+  }
+
+  private parseBlock(): Extract<ASTNode, { kind: 'Block' }> {
+    const line = this.cur().line;
+    this.expectPunc('{');
+    const statements: ASTNode[] = [];
+    while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === '}')) {
+      const before = this.pos;
+      const st = this.parseStatement();
+      if (st) statements.push(st);
+      if (this.pos === before) this.next();
+    }
+    this.expectPunc('}', "Dijangka '}' untuk menutup blok kod.");
+    return { kind: 'Block', statements, line };
+  }
+
+  private parseStatement(): ASTNode | null {
+    if (this.cur().kind === 'EOF') return null;
+    if (this.matchPunc(';')) return null;
+    const line = this.cur().line;
+
+    if (this.cur().kind === 'PUNC' && this.cur().value === '{') {
+      return this.parseBlock();
+    }
+    if (this.matchId('if')) {
+      this.expectPunc('(');
+      const test = this.parseExpr();
+      this.expectPunc(')');
+      const consequent = this.parseStatement() ?? { kind: 'Block', statements: [], line };
+      const alternate = this.matchId('else')
+        ? this.parseStatement() ?? { kind: 'Block', statements: [], line }
+        : null;
+      return { kind: 'If', test, consequent, alternate, line };
+    }
+    if (this.matchId('for')) {
+      this.expectPunc('(');
+      let init: ASTNode | null = null;
+      if (!this.matchPunc(';')) {
+        if (this.isTypeStart()) {
+          const dt = this.parseTypeName();
+          const nm = this.cur().kind === 'ID' ? this.next().value : 'i';
+          init = this.parseVarDeclRest(dt, nm, line, false)[0] ?? null;
+        } else {
+          init = this.parseExpr();
+        }
+        this.expectPunc(';');
+      }
+      let test: ASTNode | null = null;
+      if (!this.matchPunc(';')) {
+        test = this.parseExpr();
+        this.expectPunc(';');
+      }
+      let update: ASTNode | null = null;
+      if (!(this.cur().kind === 'PUNC' && this.cur().value === ')')) {
+        update = this.parseExpr();
+      }
+      this.expectPunc(')');
+      const body = this.parseStatement() ?? { kind: 'Block', statements: [], line };
+      return { kind: 'For', init, test, update, body, line };
+    }
+    if (this.matchId('while')) {
+      this.expectPunc('(');
+      const test = this.parseExpr();
+      this.expectPunc(')');
+      const body = this.parseStatement() ?? { kind: 'Block', statements: [], line };
+      return { kind: 'While', test, body, line };
+    }
+    if (this.matchId('do')) {
+      const body = this.parseStatement() ?? { kind: 'Block', statements: [], line };
+      this.matchId('while');
+      this.expectPunc('(');
+      const test = this.parseExpr();
+      this.expectPunc(')');
+      this.expectPunc(';');
+      return { kind: 'While', test, body, line };
+    }
+    if (this.matchId('switch')) {
+      return this.parseSwitchAsIf(line);
+    }
+    if (this.matchId('break')) {
+      this.expectPunc(';');
+      return { kind: 'Break', line };
+    }
+    if (this.matchId('continue')) {
+      this.expectPunc(';');
+      return { kind: 'Continue', line };
+    }
+    if (this.matchId('return')) {
+      const argument =
+        !(this.cur().kind === 'PUNC' && this.cur().value === ';') ? this.parseExpr() : null;
+      this.expectPunc(';');
+      return { kind: 'Return', argument, line };
+    }
+    if (this.isTypeStart()) {
+      const dt = this.parseTypeName();
+      if (this.cur().kind === 'ID') {
+        const nm = this.next().value;
+        const decls = this.parseVarDeclRest(dt, nm, line, true);
+        return decls.length === 1 ? decls[0] : { kind: 'Block', statements: decls, line };
+      }
+    }
+    const expr = this.parseExpr();
+    this.expectPunc(';', "Dijangka ';' pada akhir penyataan.");
+    return { kind: 'ExprStmt', expression: expr, line };
+  }
+
+  private parseSwitchAsIf(line: number): ASTNode {
+    this.expectPunc('(');
+    const disc = this.parseExpr();
+    this.expectPunc(')');
+    this.expectPunc('{');
+
+    const branches: Array<{ test: ASTNode | null; stmts: ASTNode[] }> = [];
+    let current: { test: ASTNode | null; stmts: ASTNode[] } | null = null;
+
+    while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === '}')) {
+      if (this.matchId('case')) {
+        const valExpr = this.parseExpr();
+        this.expectPunc(':');
+        current = { test: { kind: 'Binary', operator: '==', left: disc, right: valExpr, line }, stmts: [] };
+        branches.push(current);
+      } else if (this.matchId('default')) {
+        this.expectPunc(':');
+        current = { test: null, stmts: [] };
+        branches.push(current);
+      } else {
+        const st = this.parseStatement();
+        if (st && current && st.kind !== 'Break') {
+          current.stmts.push(st);
+        }
+      }
+    }
+    this.expectPunc('}');
+
+    let chain: ASTNode = { kind: 'Block', statements: [], line };
+    for (let i = branches.length - 1; i >= 0; i--) {
+      const b = branches[i];
+      const block: ASTNode = { kind: 'Block', statements: b.stmts, line };
+      chain = b.test === null ? block : { kind: 'If', test: b.test, consequent: block, alternate: chain, line };
+    }
+    return chain;
+  }
+
+  private parseExpr(): ASTNode {
+    return this.parseAssign();
+  }
+
+  private parseAssign(): ASTNode {
+    const left = this.parseTernary();
+    const c = this.cur();
+    if (c.kind === 'PUNC' && ['=', '+=', '-=', '*=', '/=', '%='].includes(c.value)) {
+      const op = this.next().value;
+      const right = this.parseAssign();
+      return { kind: 'Assign', operator: op, left, right, line: c.line };
+    }
+    return left;
+  }
+
+  private parseTernary(): ASTNode {
+    const test = this.parseLogicalOr();
+    if (this.matchPunc('?')) {
+      const line = this.cur().line;
+      const consequent = this.parseExpr();
+      this.expectPunc(':');
+      const alternate = this.parseTernary();
+      return { kind: 'Ternary', test, consequent, alternate, line };
+    }
+    return test;
+  }
+
+  private parseLogicalOr(): ASTNode {
+    let left = this.parseLogicalAnd();
+    while (this.cur().kind === 'PUNC' && this.cur().value === '||') {
+      const op = this.next().value;
+      const right = this.parseLogicalAnd();
+      left = { kind: 'Binary', operator: op, left, right, line: left.line };
+    }
+    return left;
+  }
+
+  private parseLogicalAnd(): ASTNode {
+    let left = this.parseBitOr();
+    while (this.cur().kind === 'PUNC' && this.cur().value === '&&') {
+      const op = this.next().value;
+      const right = this.parseBitOr();
+      left = { kind: 'Binary', operator: op, left, right, line: left.line };
+    }
+    return left;
+  }
+
+  private parseBitOr(): ASTNode {
+    let left = this.parseBitXor();
+    while (this.cur().kind === 'PUNC' && this.cur().value === '|') {
+      const op = this.next().value;
+      const right = this.parseBitXor();
+      left = { kind: 'Binary', operator: op, left, right, line: left.line };
+    }
+    return left;
+  }
+
+  private parseBitXor(): ASTNode {
+    let left = this.parseBitAnd();
+    while (this.cur().kind === 'PUNC' && this.cur().value === '^') {
+      const op = this.next().value;
+      const right = this.parseBitAnd();
+      left = { kind: 'Binary', operator: op, left, right, line: left.line };
+    }
+    return left;
+  }
+
+  private parseBitAnd(): ASTNode {
+    let left = this.parseEquality();
+    while (this.cur().kind === 'PUNC' && this.cur().value === '&') {
+      const op = this.next().value;
+      const right = this.parseEquality();
+      left = { kind: 'Binary', operator: op, left, right, line: left.line };
+    }
+    return left;
+  }
+
+  private parseEquality(): ASTNode {
+    let left = this.parseRelational();
+    while (this.cur().kind === 'PUNC' && (this.cur().value === '==' || this.cur().value === '!=')) {
+      const op = this.next().value;
+      const right = this.parseRelational();
+      left = { kind: 'Binary', operator: op, left, right, line: left.line };
+    }
+    return left;
+  }
+
+  private parseRelational(): ASTNode {
+    let left = this.parseShift();
+    while (this.cur().kind === 'PUNC' && ['<', '<=', '>', '>='].includes(this.cur().value)) {
+      const op = this.next().value;
+      const right = this.parseShift();
+      left = { kind: 'Binary', operator: op, left, right, line: left.line };
+    }
+    return left;
+  }
+
+  private parseShift(): ASTNode {
+    let left = this.parseAdditive();
+    while (this.cur().kind === 'PUNC' && (this.cur().value === '<<' || this.cur().value === '>>')) {
+      const op = this.next().value;
+      const right = this.parseAdditive();
+      left = { kind: 'Binary', operator: op, left, right, line: left.line };
+    }
+    return left;
+  }
+
+  private parseAdditive(): ASTNode {
+    let left = this.parseMultiplicative();
+    while (this.cur().kind === 'PUNC' && (this.cur().value === '+' || this.cur().value === '-')) {
+      const op = this.next().value;
+      const right = this.parseMultiplicative();
+      left = { kind: 'Binary', operator: op, left, right, line: left.line };
+    }
+    return left;
+  }
+
+  private parseMultiplicative(): ASTNode {
+    let left = this.parseUnary();
+    while (
+      this.cur().kind === 'PUNC' &&
+      (this.cur().value === '*' || this.cur().value === '/' || this.cur().value === '%')
+    ) {
+      const op = this.next().value;
+      const right = this.parseUnary();
+      left = { kind: 'Binary', operator: op, left, right, line: left.line };
+    }
+    return left;
+  }
+
+  private parseUnary(): ASTNode {
+    const c = this.cur();
+    if (c.kind === 'PUNC' && c.value === '(' && this.isTypeStart(this.pos + 1)) {
+      const saved = this.pos;
+      this.next();
+      this.parseTypeName();
+      if (this.matchPunc(')')) {
+        return this.parseUnary();
+      }
+      this.pos = saved;
+    }
+    if (c.kind === 'PUNC' && ['!', '-', '+', '~', '++', '--', '&', '*'].includes(c.value)) {
+      const op = this.next().value;
+      const arg = this.parseUnary();
+      return { kind: 'Unary', operator: op, argument: arg, prefix: true, line: c.line };
+    }
+    return this.parsePostfix();
+  }
+
+  private parsePostfix(): ASTNode {
+    let expr = this.parsePrimary();
+    while (true) {
+      const c = this.cur();
+      if (this.matchPunc('(')) {
+        const args: ASTNode[] = [];
+        while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === ')')) {
+          args.push(this.parseExpr());
+          if (!this.matchPunc(',')) break;
+        }
+        this.expectPunc(')');
+        expr = { kind: 'Call', callee: expr, args, line: c.line };
+        continue;
+      }
+      if (this.matchPunc('[')) {
+        const idx = this.parseExpr();
+        this.expectPunc(']');
+        expr = { kind: 'Index', obj: expr, index: idx, line: c.line };
+        continue;
+      }
+      if (this.matchPunc('.') || this.matchPunc('->') || this.matchPunc('::')) {
+        const prop = this.cur().kind === 'ID' ? this.next().value : '';
+        expr = { kind: 'Member', obj: expr, property: prop, line: c.line };
+        continue;
+      }
+      if (c.kind === 'PUNC' && (c.value === '++' || c.value === '--')) {
+        const op = this.next().value;
+        expr = { kind: 'Unary', operator: op, argument: expr, prefix: false, line: c.line };
+        continue;
+      }
+      break;
+    }
+    return expr;
+  }
+
+  private parsePrimary(): ASTNode {
+    const c = this.cur();
+    if (c.kind === 'NUM') {
+      this.next();
+      const cleaned = c.value.replace(/[uUlLfF]+$/, '');
+      let numVal = 0;
+      if (/^0b/i.test(cleaned)) {
+        numVal = parseInt(cleaned.slice(2), 2) || 0;
+      } else if (/^0x/i.test(cleaned)) {
+        numVal = parseInt(cleaned.slice(2), 16) || 0;
+      } else {
+        numVal = parseFloat(cleaned) || 0;
+      }
+      return { kind: 'Literal', value: numVal, line: c.line };
+    }
+    if (c.kind === 'STR') {
+      this.next();
+      return { kind: 'Literal', value: c.value, line: c.line };
+    }
+    if (c.kind === 'ID') {
+      this.next();
+      if (c.value === 'true') return { kind: 'Literal', value: true, line: c.line };
+      if (c.value === 'false') return { kind: 'Literal', value: false, line: c.line };
+      if (c.value === 'NULL' || c.value === 'nullptr') return { kind: 'Literal', value: 0, line: c.line };
+      return { kind: 'Identifier', name: c.value, line: c.line };
+    }
+    if (this.matchPunc('(')) {
+      const expr = this.parseExpr();
+      this.expectPunc(')');
+      return expr;
+    }
+    if (this.matchPunc('{')) {
+      const elems: ASTNode[] = [];
+      while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === '}')) {
+        elems.push(this.parseExpr());
+        if (!this.matchPunc(',')) break;
+      }
+      this.expectPunc('}');
+      return { kind: 'ArrayLiteral', elements: elems, line: c.line };
+    }
+    this.errors.push({
+      severity: 'error',
+      file: this.fileName,
+      line: c.line,
+      column: c.col,
+      message: `Token tidak dijangka '${c.value || 'EOF'}'.`,
+    });
+    this.next();
+    return { kind: 'Literal', value: 0, line: c.line };
+  }
+
+  private skipToSemi(): void {
+    while (this.cur().kind !== 'EOF' && !this.matchPunc(';')) this.next();
+  }
+
+  private skipBraceOrSemi(): void {
+    while (this.cur().kind !== 'EOF') {
+      if (this.matchPunc(';')) return;
+      if (this.matchPunc('{')) {
+        let depth = 1;
+        while (this.cur().kind !== 'EOF' && depth > 0) {
+          if (this.matchPunc('{')) depth++;
+          else if (this.matchPunc('}')) depth--;
+          else this.next();
+        }
+        this.matchPunc(';');
+        return;
+      }
+      this.next();
+    }
+  }
+
+  private synchronize(): void {
+    while (this.cur().kind !== 'EOF') {
+      if (this.matchPunc(';')) return;
+      if (this.cur().kind === 'PUNC' && this.cur().value === '}') return;
+      this.next();
+    }
+  }
+}
+
+// =====================================================================
+// MicroPython Parser & Validator (.py files)
+// =====================================================================
+
+function tokenizePythonExpr(lineStr: string, lineNum: number, fileName: string, errors: CompileDiagnostic[]): Token[] {
+  const res = tokenizeCpp(
+    lineStr
+      .replace(/\band\b/g, '&&')
+      .replace(/\bor\b/g, '||')
+      .replace(/\bnot\b/g, '!')
+      .replace(/\bTrue\b/g, 'true')
+      .replace(/\bFalse\b/g, 'false')
+      .replace(/\bNone\b/g, '0'),
+    fileName,
+    errors
+  );
+  res.tokens.forEach((t) => {
+    t.line = lineNum;
+  });
+  return res.tokens;
+}
+
+function stripPyComment(raw: string): string {
+  let q: string | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (q) {
+      if (ch === '\\') i++;
+      else if (ch === q) q = null;
+    } else {
+      if (ch === '"' || ch === "'") q = ch;
+      else if (ch === '#') return raw.slice(0, i);
+    }
+  }
+  return raw;
+}
+
+function parsePythonExprStr(exprStr: string, lineNum: number, fileName: string, errors: CompileDiagnostic[]): ASTNode {
+  const toks = tokenizePythonExpr(exprStr, lineNum, fileName, errors);
+  const p = new CppParser(toks, fileName, errors, new Set());
+  // Parse single expression via private helper access through parseProgram fallback
+  const dummyWrapped = tokenizePythonExpr(`${exprStr};`, lineNum, fileName, errors);
+  const p2 = new CppParser(dummyWrapped, fileName, errors, new Set());
+  const prog = p2.parseProgram();
+  void p;
+  const first = prog.body[0];
+  if (first && first.kind === 'ExprStmt') return first.expression;
+  return { kind: 'Literal', value: 0, line: lineNum };
+}
+
+function parseMicroPythonFile(
+  source: string,
+  fileName: string,
+  errors: CompileDiagnostic[]
+): Extract<ASTNode, { kind: 'Program' }> {
+  const rawLines = source.split(/\r?\n/);
+  interface PyLine {
+    indent: number;
+    text: string;
+    lineNum: number;
+  }
+  const pyLines: PyLine[] = [];
+  rawLines.forEach((r, idx) => {
+    const clean = stripPyComment(r).replace(/\s+$/, '');
+    if (!clean.trim()) return;
+    const indentMatch = clean.match(/^(\s*)/);
+    const indent = indentMatch ? indentMatch[1].replace(/\t/g, '    ').length : 0;
+    pyLines.push({ indent, text: clean.trim(), lineNum: idx + 1 });
+  });
+
+  let idx = 0;
+
+  const parseSuite = (minIndent: number): ASTNode[] => {
+    const stmts: ASTNode[] = [];
+    while (idx < pyLines.length && pyLines[idx].indent >= minIndent) {
+      const cur = pyLines[idx];
+      idx++;
+      const txt = cur.text;
+      const ln = cur.lineNum;
+
+      if (txt.startsWith('import ') || txt.startsWith('from ')) {
+        continue;
+      }
+      if (txt.startsWith('def ')) {
+        const m = txt.match(/^def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*:$/);
+        if (!m) {
+          errors.push({
+            severity: 'error',
+            file: fileName,
+            line: ln,
+            column: 1,
+            message: `Sintaks definisi fungsi Python tidak sah: '${txt}'.`,
+          });
+          continue;
+        }
+        const fnName = m[1];
+        const params: FuncParam[] = m[2]
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((name) => ({ name, dataType: 'var' }));
+        const nextIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
+        const body = nextIndent > cur.indent ? parseSuite(nextIndent) : [];
+        stmts.push({ kind: 'FuncDecl', name: fnName, returnType: 'var', params, body, line: ln });
+        continue;
+      }
+      if (txt.startsWith('while ') && txt.endsWith(':')) {
+        const test = parsePythonExprStr(txt.slice(6, -1), ln, fileName, errors);
+        const nextIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
+        const bodyStmts = nextIndent > cur.indent ? parseSuite(nextIndent) : [];
+        stmts.push({ kind: 'While', test, body: { kind: 'Block', statements: bodyStmts, line: ln }, line: ln });
+        continue;
+      }
+      if (txt.startsWith('if ') && txt.endsWith(':')) {
+        const test = parsePythonExprStr(txt.slice(3, -1), ln, fileName, errors);
+        const nextIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
+        const conStmts = nextIndent > cur.indent ? parseSuite(nextIndent) : [];
+        let alternate: ASTNode | null = null;
+        if (idx < pyLines.length && pyLines[idx].indent === cur.indent) {
+          if (pyLines[idx].text.startsWith('elif ') && pyLines[idx].text.endsWith(':')) {
+            const elifLn = pyLines[idx].lineNum;
+            const elifTest = parsePythonExprStr(pyLines[idx].text.slice(5, -1), elifLn, fileName, errors);
+            idx++;
+            const elifIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
+            const elifBody = elifIndent > cur.indent ? parseSuite(elifIndent) : [];
+            alternate = {
+              kind: 'If',
+              test: elifTest,
+              consequent: { kind: 'Block', statements: elifBody, line: elifLn },
+              alternate: null,
+              line: elifLn,
+            };
+          } else if (pyLines[idx].text === 'else:') {
+            const elseLn = pyLines[idx].lineNum;
+            idx++;
+            const elseIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
+            const elseBody = elseIndent > cur.indent ? parseSuite(elseIndent) : [];
+            alternate = { kind: 'Block', statements: elseBody, line: elseLn };
+          }
+        }
+        stmts.push({
+          kind: 'If',
+          test,
+          consequent: { kind: 'Block', statements: conStmts, line: ln },
+          alternate,
+          line: ln,
+        });
+        continue;
+      }
+      if (txt.startsWith('for ') && txt.endsWith(':')) {
+        const fm = txt.match(/^for\s+([A-Za-z_]\w*)\s+in\s+(.+):$/);
+        if (!fm) {
+          errors.push({
+            severity: 'error',
+            file: fileName,
+            line: ln,
+            column: 1,
+            message: `Gelung 'for' Python tidak sah: '${txt}'.`,
+          });
+          continue;
+        }
+        const loopVar = fm[1];
+        const iterExpr = parsePythonExprStr(fm[2], ln, fileName, errors);
+        const nextIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
+        const bodyStmts = nextIndent > cur.indent ? parseSuite(nextIndent) : [];
+        stmts.push({
+          kind: 'For',
+          rangeVar: loopVar,
+          rangeIter: iterExpr,
+          body: { kind: 'Block', statements: bodyStmts, line: ln },
+          line: ln,
+        });
+        continue;
+      }
+      if (txt === 'break') {
+        stmts.push({ kind: 'Break', line: ln });
+        continue;
+      }
+      if (txt === 'continue') {
+        stmts.push({ kind: 'Continue', line: ln });
+        continue;
+      }
+      if (txt === 'pass') {
+        continue;
+      }
+      if (txt.startsWith('return')) {
+        const rest = txt.slice(6).trim();
+        stmts.push({
+          kind: 'Return',
+          argument: rest ? parsePythonExprStr(rest, ln, fileName, errors) : null,
+          line: ln,
+        });
+        continue;
+      }
+      // Assignment or expression
+      const assignM = txt.match(/^([A-Za-z_]\w*)\s*(\+=|-=|\*=|\/=|=)\s*(.+)$/);
+      if (assignM && !txt.includes('==')) {
+        const [, varName, op, rhs] = assignM;
+        const rhsNode = parsePythonExprStr(rhs, ln, fileName, errors);
+        stmts.push({
+          kind: 'Assign',
+          operator: op,
+          left: { kind: 'Identifier', name: varName, line: ln },
+          right: rhsNode,
+          line: ln,
+        });
+        continue;
+      }
+      const exprNode = parsePythonExprStr(txt, ln, fileName, errors);
+      stmts.push({ kind: 'ExprStmt', expression: exprNode, line: ln });
+    }
+    return stmts;
+  };
+
+  const body = parseSuite(0);
+  return { kind: 'Program', body, line: 1 };
+}
+
+function walkAst(node: ASTNode, visitor: (n: ASTNode) => void): void {
+  visitor(node);
+  switch (node.kind) {
+    case 'Program':
+      node.body.forEach((c) => walkAst(c, visitor));
+      break;
+    case 'FuncDecl':
+      node.body.forEach((c) => walkAst(c, visitor));
+      break;
+    case 'Block':
+      node.statements.forEach((c) => walkAst(c, visitor));
+      break;
+    case 'ExprStmt':
+      walkAst(node.expression, visitor);
+      break;
+    case 'If':
+      walkAst(node.test, visitor);
+      walkAst(node.consequent, visitor);
+      if (node.alternate) walkAst(node.alternate, visitor);
+      break;
+    case 'For':
+      if (node.init) walkAst(node.init, visitor);
+      if (node.test) walkAst(node.test, visitor);
+      if (node.update) walkAst(node.update, visitor);
+      if (node.rangeIter) walkAst(node.rangeIter, visitor);
+      walkAst(node.body, visitor);
+      break;
+    case 'While':
+      walkAst(node.test, visitor);
+      walkAst(node.body, visitor);
+      break;
+    case 'Return':
+      if (node.argument) walkAst(node.argument, visitor);
+      break;
+    case 'VarDecl':
+      if (node.init) walkAst(node.init, visitor);
+      node.arrayElements?.forEach((c) => walkAst(c, visitor));
+      node.ctorArgs?.forEach((c) => walkAst(c, visitor));
+      break;
+    case 'Assign':
+    case 'Binary':
+      walkAst(node.left, visitor);
+      walkAst(node.right, visitor);
+      break;
+    case 'Ternary':
+      walkAst(node.test, visitor);
+      walkAst(node.consequent, visitor);
+      walkAst(node.alternate, visitor);
+      break;
+    case 'Unary':
+      walkAst(node.argument, visitor);
+      break;
+    case 'Call':
+      walkAst(node.callee, visitor);
+      node.args.forEach((c) => walkAst(c, visitor));
+      break;
+    case 'Index':
+      walkAst(node.obj, visitor);
+      walkAst(node.index, visitor);
+      break;
+    case 'Member':
+      walkAst(node.obj, visitor);
+      break;
+    case 'ArrayLiteral':
+      node.elements.forEach((c) => walkAst(c, visitor));
+      break;
+  }
+}
+
+export function compileArduinoSketch(
+  files: SketchFileTab[],
+  board: BoardDefinition,
+  libraries: ArduinoLibrary[]
+): CompileResult {
+  const errors: CompileDiagnostic[] = [];
+  const warnings: CompileDiagnostic[] = [];
+  const allIncludes: string[] = [];
+  const missingLibraries: string[] = [];
+  const defines: Record<string, string> = {};
+
+  const hasPyMain =
+    files.some((f) => f.name.toLowerCase().endsWith('.py')) &&
+    !files.some((f) => f.name.toLowerCase().endsWith('.ino'));
+
+  const language: 'cpp' | 'micropython' = hasPyMain ? 'micropython' : 'cpp';
+  const programBodies: ASTNode[] = [];
+
+  if (language === 'micropython') {
+    for (const file of files) {
+      if (!file.name.toLowerCase().endsWith('.py')) continue;
+      const parsed = parseMicroPythonFile(file.content, file.name, errors);
+      programBodies.push(...parsed.body);
+    }
+    if (programBodies.length === 0 && errors.length === 0) {
+      warnings.push({
+        severity: 'warning',
+        file: files[0]?.name ?? 'main.py',
+        line: 1,
+        column: 1,
+        message: 'Fail MicroPython kosong.',
+      });
+    }
+  } else {
+    const localHeaderNames = new Set(files.map((f) => f.name.toLowerCase()));
+    const extraTypes = new Set(libraries.map((l) => l.name.replace(/\s+/g, '_')));
+
+    for (const file of files) {
+      const tokRes = tokenizeCpp(file.content, file.name, errors);
+      Object.assign(defines, tokRes.defines);
+
+      for (const inc of tokRes.includes) {
+        if (!allIncludes.includes(inc.header)) {
+          allIncludes.push(inc.header);
+        }
+        const lower = inc.header.toLowerCase();
+        if (CORE_BUILTIN_HEADERS.has(lower) || localHeaderNames.has(lower)) continue;
+
+        const matchedLib = libraries.find((lib) =>
+          lib.headers.some((h) => h.toLowerCase() === lower)
+        );
+        if (matchedLib) {
+          if (!matchedLib.installed && !missingLibraries.includes(inc.header)) {
+            missingLibraries.push(inc.header);
+            warnings.push({
+              severity: 'warning',
+              file: file.name,
+              line: inc.line,
+              column: 1,
+              missingHeader: inc.header,
+              message: `Library '${matchedLib.name}' (${inc.header}) belum dipasang.`,
+            });
+          } else if (matchedLib.simStatus === 'UNSUPPORTED') {
+            warnings.push({
+              severity: 'warning',
+              file: file.name,
+              line: inc.line,
+              column: 1,
+              message: `Library '${matchedLib.name}' disokong untuk papan asal sahaja (stub dalam simulator).`,
+            });
+          }
+        } else if (!missingLibraries.includes(inc.header)) {
+          missingLibraries.push(inc.header);
+          warnings.push({
+            severity: 'warning',
+            file: file.name,
+            line: inc.line,
+            column: 1,
+            missingHeader: inc.header,
+            message: `Header '${inc.header}' tiada dalam senarai library terpasang.`,
+          });
+        }
+      }
+
+      const parser = new CppParser(tokRes.tokens, file.name, errors, extraTypes);
+      const parsed = parser.parseProgram();
+      programBodies.push(...parsed.body);
+    }
+
+    const funcNames = new Set(
+      programBodies
+        .filter((n): n is Extract<ASTNode, { kind: 'FuncDecl' }> => n.kind === 'FuncDecl')
+        .map((n) => n.name)
+    );
+    const mainFile = files[0]?.name ?? 'sketch.ino';
+    if (!funcNames.has('setup')) {
+      errors.push({
+        severity: 'error',
+        file: mainFile,
+        line: 1,
+        column: 1,
+        message: "Fungsi wajib 'void setup()' tidak ditemui.",
+      });
+    }
+    if (!funcNames.has('loop')) {
+      errors.push({
+        severity: 'error',
+        file: mainFile,
+        line: 1,
+        column: 1,
+        message: "Fungsi wajib 'void loop()' tidak ditemui.",
+      });
+    }
+
+    if (board.family === 'esp32') {
+      const inputOnly = new Set(['34', '35', '36', '39']);
+      const combinedProgram: ASTNode = { kind: 'Program', body: programBodies, line: 1 };
+      walkAst(combinedProgram, (node) => {
+        if (node.kind === 'Call' && node.callee.kind === 'Identifier') {
+          const fn = node.callee.name;
+          const arg0 = node.args[0];
+          if ((fn === 'digitalWrite' || fn === 'analogWrite') && arg0?.kind === 'Literal') {
+            const pinNum = String(arg0.value);
+            if (inputOnly.has(pinNum)) {
+              warnings.push({
+                severity: 'warning',
+                file: mainFile,
+                line: node.line,
+                column: 1,
+                message: `ESP32 GPIO${pinNum} ialah pin Input Sahaja (ADC) — tidak menyokong output.`,
+              });
+            }
+          }
+        }
+      });
+    }
+  }
+
+  const combinedAst: Extract<ASTNode, { kind: 'Program' }> = {
+    kind: 'Program',
+    body: programBodies,
+    line: 1,
+  };
+
+  const totalChars = files.reduce((sum, f) => sum + f.content.length, 0);
+  const baseOverhead =
+    language === 'micropython'
+      ? 3200
+      : board.family === 'esp32'
+      ? 245760
+      : board.family === 'other'
+      ? 14200
+      : 1080;
+  const codeSize = Math.round(totalChars * 2.4 + programBodies.length * 44);
+  const flashMaxBytes = board.flashKB * 1024;
+  const flashBytes = Math.min(flashMaxBytes, baseOverhead + codeSize);
+
+  const baseSram = board.family === 'esp32' ? 28400 : 188;
+  const varCount = programBodies.filter((n) => n.kind === 'VarDecl').length;
+  const sramMaxBytes = board.sramKB * 1024;
+  const sramBytes = Math.min(sramMaxBytes, baseSram + varCount * 18 + allIncludes.length * 24);
+
+  const programPayload: CompiledProgramPayload = {
+    ast: combinedAst,
+    defines,
+    language,
+  };
+
+  return {
+    success: errors.length === 0,
+    language,
+    errors,
+    warnings,
+    flashBytes,
+    flashMaxBytes,
+    sramBytes,
+    sramMaxBytes,
+    missingLibraries,
+    includes: allIncludes,
+    program: errors.length === 0 ? programPayload : null,
+  };
+}

@@ -319,7 +319,7 @@ export const Simulator2DCanvas: React.FC = () => {
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, canvasSize.w, canvasSize.h);
 
-    const isDark = state.theme === 'DARK';
+    const isDark = state.theme !== 'LIGHT';
     ctx.fillStyle = isDark ? '#060b18' : '#eff4f9';
     ctx.fillRect(0, 0, canvasSize.w, canvasSize.h);
 

@@ -1,0 +1,484 @@
+import type {
+  BoardDefinition,
+  ComponentDefinition,
+  PlacedComponent,
+  WireConnection,
+} from '../types/models';
+import {
+  BREADBOARD_HOLES,
+  findNearestBreadboardHole,
+  getBoardPins,
+  getRotatedComponentPinPos,
+} from './breadboardLayout';
+
+export type PinModeType = 'INPUT' | 'OUTPUT' | 'INPUT_PULLUP';
+
+export interface BoardPinElectricalState {
+  mode: PinModeType;
+  digitalOut: number;
+  pwmDuty: number;
+  toneFreq: number;
+  analogOutVoltage?: number | null;
+}
+
+export interface NetNodeInfo {
+  netId: string;
+  voltage: number | null;
+  pwmDuty: number;
+  isGnd: boolean;
+  isVcc: boolean;
+  shortCircuit: boolean;
+  members: string[];
+  boardPins: string[];
+}
+
+export interface RefInfo {
+  netId: string | null;
+  connected: boolean;
+  voltage: number | null;
+  shortCircuit: boolean;
+}
+
+export interface CircuitDiagnostic {
+  severity: 'error' | 'warning';
+  code: string;
+  messageMs: string;
+  messageEn: string;
+  ref?: string;
+}
+
+export interface NetlistResult {
+  refToNetId: Record<string, string>;
+  nets: Record<string, NetNodeInfo>;
+  shortCircuitDetected: boolean;
+  diagnostics: CircuitDiagnostic[];
+  getRefInfo(ref: string): RefInfo;
+  getPinVoltage(compId: string, pinName: string): number | null;
+  getPinPwm(compId: string, pinName: string): number;
+  getBoardPinInputVoltage(pinName: string): number | null;
+  getBoardPinForCompPin(compId: string, pinName: string): string | null;
+  isCompPinConnectedToGnd(compId: string, pinName: string): boolean;
+  isCompPinConnectedToVcc(compId: string, pinName: string): boolean;
+}
+
+function normalizeBoardRef(ref: string): string {
+  return ref === 'board:GND2' ? 'board:GND' : ref;
+}
+
+class UnionFind {
+  private parent = new Map<string, string>();
+
+  add(x: string): void {
+    if (!this.parent.has(x)) this.parent.set(x, x);
+  }
+
+  find(x: string): string {
+    this.add(x);
+    let p = this.parent.get(x)!;
+    if (p !== x) {
+      p = this.find(p);
+      this.parent.set(x, p);
+    }
+    return p;
+  }
+
+  union(a: string, b: string): void {
+    const ra = this.find(a);
+    const rb = this.find(b);
+    if (ra !== rb) this.parent.set(rb, ra);
+  }
+
+  groups(): Map<string, string[]> {
+    const map = new Map<string, string[]>();
+    for (const k of this.parent.keys()) {
+      const r = this.find(k);
+      const list = map.get(r);
+      if (list) list.push(k);
+      else map.set(r, [k]);
+    }
+    return map;
+  }
+}
+
+interface NetDrive {
+  strongVoltages: number[];
+  weakPullups: number[];
+  pwms: number[];
+  hasGnd: boolean;
+  hasVcc: boolean;
+  boardPins: string[];
+  outputPinCount: number;
+}
+
+export function solveCircuitNetlist(
+  board: BoardDefinition,
+  components: PlacedComponent[],
+  definitions: ComponentDefinition[],
+  wires: WireConnection[],
+  boardPinStates: Record<string, BoardPinElectricalState>
+): NetlistResult {
+  const uf = new UnionFind();
+  const defById = new Map(definitions.map((d) => [d.id, d]));
+
+  for (const bp of getBoardPins(board)) {
+    uf.add(normalizeBoardRef(bp.ref));
+  }
+
+  for (const h of BREADBOARD_HOLES) {
+    uf.union(h.ref, h.stripId);
+  }
+
+  for (const comp of components) {
+    const def = defById.get(comp.defId);
+    if (!def) continue;
+    for (const p of def.pins) {
+      const ref = `${comp.instanceId}:${p.name}`;
+      uf.add(ref);
+      const [px, py] = getRotatedComponentPinPos(comp, def, p.name);
+      const hole = findNearestBreadboardHole(px, py);
+      if (hole) {
+        uf.union(ref, hole.ref);
+      }
+    }
+    if (def.model === 'pushbutton') {
+      uf.union(`${comp.instanceId}:1A`, `${comp.instanceId}:2A`);
+      uf.union(`${comp.instanceId}:1B`, `${comp.instanceId}:2B`);
+      if (comp.runtimeState.pressed) {
+        uf.union(`${comp.instanceId}:1A`, `${comp.instanceId}:1B`);
+      }
+    } else if (def.model === 'toggleswitch') {
+      if (comp.runtimeState.toggled) {
+        uf.union(`${comp.instanceId}:COM`, `${comp.instanceId}:R`);
+      } else {
+        uf.union(`${comp.instanceId}:COM`, `${comp.instanceId}:L`);
+      }
+    }
+  }
+
+  for (const w of wires) {
+    uf.union(normalizeBoardRef(w.fromRef), normalizeBoardRef(w.toRef));
+  }
+
+  const rawGroups = uf.groups();
+  const refToRawNet = new Map<string, string>();
+  for (const [root, members] of rawGroups.entries()) {
+    for (const m of members) refToRawNet.set(m, root);
+  }
+
+  const getNetDrive = (members: string[]): NetDrive => {
+    const drive: NetDrive = {
+      strongVoltages: [],
+      weakPullups: [],
+      pwms: [],
+      hasGnd: false,
+      hasVcc: false,
+      boardPins: [],
+      outputPinCount: 0,
+    };
+    for (const m of members) {
+      if (!m.startsWith('board:')) continue;
+      const pinName = m.slice(6);
+      drive.boardPins.push(pinName);
+      if (pinName === 'GND') {
+        drive.strongVoltages.push(0);
+        drive.hasGnd = true;
+      } else if (pinName === '5V' || pinName === 'VIN') {
+        drive.strongVoltages.push(board.voltage);
+        drive.hasVcc = true;
+      } else if (pinName === '3.3V') {
+        drive.strongVoltages.push(3.3);
+        drive.hasVcc = true;
+      } else {
+        const st = boardPinStates[pinName];
+        if (!st) continue;
+        if (st.mode === 'OUTPUT') {
+          drive.outputPinCount++;
+          if (st.analogOutVoltage !== undefined && st.analogOutVoltage !== null) {
+            drive.strongVoltages.push(st.analogOutVoltage);
+            drive.pwms.push(st.analogOutVoltage / Math.max(0.1, board.voltage));
+          } else if (st.pwmDuty > 0 && st.pwmDuty < 1) {
+            drive.strongVoltages.push(board.voltage * st.pwmDuty);
+            drive.pwms.push(st.pwmDuty);
+          } else {
+            drive.strongVoltages.push(st.digitalOut !== 0 ? board.voltage : 0);
+            drive.pwms.push(st.digitalOut !== 0 ? 1 : 0);
+          }
+        } else if (st.mode === 'INPUT_PULLUP') {
+          drive.weakPullups.push(board.voltage);
+        }
+      }
+    }
+    return drive;
+  };
+
+  const rawVoltage = new Map<string, number | null>();
+  const rawPwm = new Map<string, number>();
+  const rawGnd = new Map<string, boolean>();
+  const rawVcc = new Map<string, boolean>();
+
+  for (const [root, members] of rawGroups.entries()) {
+    const d = getNetDrive(members);
+    rawGnd.set(root, d.hasGnd);
+    rawVcc.set(root, d.hasVcc);
+    rawPwm.set(root, d.pwms[0] ?? 1);
+    if (d.strongVoltages.length > 0) {
+      const avg = d.strongVoltages.reduce((a, b) => a + b, 0) / d.strongVoltages.length;
+      rawVoltage.set(root, avg);
+    } else if (d.weakPullups.length > 0) {
+      rawVoltage.set(root, d.weakPullups[0]);
+    } else {
+      rawVoltage.set(root, null);
+    }
+  }
+
+  // Active sources & analog sensors
+  for (const comp of components) {
+    const def = defById.get(comp.defId);
+    if (!def) continue;
+    if (def.model === 'battery') {
+      const vPlusNet = refToRawNet.get(`${comp.instanceId}:+`);
+      const vMinusNet = refToRawNet.get(`${comp.instanceId}:-`);
+      const vNom = Number(comp.params.voltage ?? def.params.voltage ?? 9);
+      if (vPlusNet) {
+        rawVoltage.set(vPlusNet, vNom);
+        rawVcc.set(vPlusNet, true);
+      }
+      if (vMinusNet) {
+        rawVoltage.set(vMinusNet, 0);
+        rawGnd.set(vMinusNet, true);
+      }
+    } else if (def.model === 'power_supply') {
+      const n5 = refToRawNet.get(`${comp.instanceId}:5V`);
+      const n33 = refToRawNet.get(`${comp.instanceId}:3.3V`);
+      const nG = refToRawNet.get(`${comp.instanceId}:GND`);
+      if (n5) {
+        rawVoltage.set(n5, 5);
+        rawVcc.set(n5, true);
+      }
+      if (n33) {
+        rawVoltage.set(n33, 3.3);
+        rawVcc.set(n33, true);
+      }
+      if (nG) {
+        rawVoltage.set(nG, 0);
+        rawGnd.set(nG, true);
+      }
+    } else if (def.model === 'potentiometer') {
+      const vccNet = refToRawNet.get(`${comp.instanceId}:VCC`);
+      const gndNet = refToRawNet.get(`${comp.instanceId}:GND`);
+      const sigNet = refToRawNet.get(`${comp.instanceId}:SIG`);
+      const vcc = vccNet ? rawVoltage.get(vccNet) ?? null : null;
+      const gnd = gndNet ? rawVoltage.get(gndNet) ?? null : null;
+      if (sigNet && vcc !== null && gnd !== null) {
+        const pct = comp.runtimeState.knobPct / 100;
+        rawVoltage.set(sigNet, gnd + pct * (vcc - gnd));
+      }
+    } else if (def.model === 'ldr') {
+      const vccNet = refToRawNet.get(`${comp.instanceId}:VCC`);
+      const sigNet = refToRawNet.get(`${comp.instanceId}:SIG`);
+      const vcc = vccNet ? rawVoltage.get(vccNet) ?? null : null;
+      if (sigNet && vcc !== null) {
+        const pct = comp.runtimeState.lightPct / 100;
+        rawVoltage.set(sigNet, pct * vcc);
+      }
+    } else if (def.model === 'pir') {
+      const vccNet = refToRawNet.get(`${comp.instanceId}:VCC`);
+      const gndNet = refToRawNet.get(`${comp.instanceId}:GND`);
+      const outNet = refToRawNet.get(`${comp.instanceId}:OUT`);
+      const vcc = vccNet ? rawVoltage.get(vccNet) ?? null : null;
+      const gnd = gndNet ? rawVoltage.get(gndNet) ?? null : null;
+      if (outNet && vcc !== null && vcc >= 3 && gnd !== null && gnd < 1) {
+        rawVoltage.set(outNet, comp.runtimeState.motionDetected ? 3.3 : 0);
+      }
+    }
+  }
+
+  // Passive propagation through resistors, diodes, NPN transistors, MOSFETs
+  for (let pass = 0; pass < 2; pass++) {
+    for (const comp of components) {
+      const def = defById.get(comp.defId);
+      if (!def) continue;
+      if (def.model === 'resistor') {
+        const n1 = refToRawNet.get(`${comp.instanceId}:P1`);
+        const n2 = refToRawNet.get(`${comp.instanceId}:P2`);
+        if (!n1 || !n2 || n1 === n2) continue;
+        const v1 = rawVoltage.get(n1) ?? null;
+        const v2 = rawVoltage.get(n2) ?? null;
+        if (v1 !== null && v2 === null) {
+          rawVoltage.set(n2, v1);
+          rawPwm.set(n2, rawPwm.get(n1) ?? 1);
+          if (rawGnd.get(n1)) rawGnd.set(n2, true);
+          if (rawVcc.get(n1)) rawVcc.set(n2, true);
+        } else if (v2 !== null && v1 === null) {
+          rawVoltage.set(n1, v2);
+          rawPwm.set(n1, rawPwm.get(n2) ?? 1);
+          if (rawGnd.get(n2)) rawGnd.set(n1, true);
+          if (rawVcc.get(n2)) rawVcc.set(n1, true);
+        }
+      } else if (def.model === 'diode') {
+        const nA = refToRawNet.get(`${comp.instanceId}:A`);
+        const nK = refToRawNet.get(`${comp.instanceId}:K`);
+        if (!nA || !nK || nA === nK) continue;
+        const vA = rawVoltage.get(nA) ?? null;
+        const vK = rawVoltage.get(nK) ?? null;
+        if (vA !== null && vA > 0.7 && vK === null) {
+          rawVoltage.set(nK, Math.max(0, vA - 0.7));
+          if (rawVcc.get(nA)) rawVcc.set(nK, true);
+        }
+      } else if (def.model === 'transistor') {
+        const nB = refToRawNet.get(`${comp.instanceId}:B`);
+        const nC = refToRawNet.get(`${comp.instanceId}:C`);
+        const nE = refToRawNet.get(`${comp.instanceId}:E`);
+        if (!nB || !nC || !nE || nC === nE) continue;
+        const vB = rawVoltage.get(nB) ?? null;
+        const vE = rawVoltage.get(nE) ?? null;
+        const vC = rawVoltage.get(nC) ?? null;
+        if (vB !== null && (vE === null || vB - vE >= 0.7)) {
+          if (vE !== null && vC === null) {
+            rawVoltage.set(nC, vE);
+            if (rawGnd.get(nE)) rawGnd.set(nC, true);
+          } else if (vC !== null && vE === null) {
+            rawVoltage.set(nE, Math.max(0, vC - 0.2));
+            if (rawVcc.get(nC)) rawVcc.set(nE, true);
+          }
+        }
+      } else if (def.model === 'mosfet') {
+        const nG = refToRawNet.get(`${comp.instanceId}:G`);
+        const nD = refToRawNet.get(`${comp.instanceId}:D`);
+        const nS = refToRawNet.get(`${comp.instanceId}:S`);
+        if (!nG || !nD || !nS || nD === nS) continue;
+        const vG = rawVoltage.get(nG) ?? null;
+        const vS = rawVoltage.get(nS) ?? null;
+        const vD = rawVoltage.get(nD) ?? null;
+        if (vG !== null && (vS === null || vG - vS >= 1.8)) {
+          if (vS !== null && vD === null) {
+            rawVoltage.set(nD, vS);
+            if (rawGnd.get(nS)) rawGnd.set(nD, true);
+          } else if (vD !== null && vS === null) {
+            rawVoltage.set(nS, vD);
+            if (rawVcc.get(nD)) rawVcc.set(nS, true);
+          }
+        }
+      }
+    }
+  }
+
+  const nets: Record<string, NetNodeInfo> = {};
+  const refToNetId: Record<string, string> = {};
+  const diagnostics: CircuitDiagnostic[] = [];
+  let shortCircuitDetected = false;
+  let netCounter = 1;
+
+  for (const [root, members] of rawGroups.entries()) {
+    const hasBoardOrComp = members.some(
+      (m) => m.startsWith('board:') || m.startsWith('comp_') || m.includes(':')
+    );
+    if (!hasBoardOrComp && members.length < 2) continue;
+
+    const netId = `N${netCounter++}`;
+    const d = getNetDrive(members);
+    const shortCircuit =
+      d.strongVoltages.some((v) => v >= 2.5) && d.strongVoltages.some((v) => v <= 0.4);
+    if (shortCircuit) {
+      shortCircuitDetected = true;
+      diagnostics.push({
+        severity: 'error',
+        code: 'SHORT_CIRCUIT',
+        messageMs: `Litar pintas dikesan pada ${netId} (${d.boardPins.join(', ') || 'nod kuasa/GND'})`,
+        messageEn: `Short circuit detected on ${netId} (${d.boardPins.join(', ') || 'power/GND rail'})`,
+        ref: members[0],
+      });
+    } else if (d.outputPinCount > 1) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'PIN_CONFLICT',
+        messageMs: `Konflik pin: ${d.outputPinCount} pin OUTPUT memacu nod yang sama (${d.boardPins.join(', ')})`,
+        messageEn: `Pin conflict: ${d.outputPinCount} OUTPUT pins driving the same net (${d.boardPins.join(', ')})`,
+        ref: members[0],
+      });
+    }
+
+    nets[netId] = {
+      netId,
+      voltage: rawVoltage.get(root) ?? null,
+      pwmDuty: rawPwm.get(root) ?? 1,
+      isGnd: rawGnd.get(root) ?? false,
+      isVcc: rawVcc.get(root) ?? false,
+      shortCircuit,
+      members,
+      boardPins: d.boardPins,
+    };
+    for (const m of members) {
+      refToNetId[m] = netId;
+    }
+  }
+
+  // Open-circuit / disconnected component diagnostics
+  for (const comp of components) {
+    const def = defById.get(comp.defId);
+    if (!def) continue;
+    const unlinkedPins = def.pins.filter((p) => {
+      const nid = refToNetId[`${comp.instanceId}:${p.name}`];
+      if (!nid) return true;
+      const n = nets[nid];
+      return !n || n.members.length <= 1;
+    });
+    if (def.pins.length > 0 && unlinkedPins.length === def.pins.length) {
+      diagnostics.push({
+        severity: 'warning',
+        code: 'OPEN_COMPONENT',
+        messageMs: `${def.nameMs} tiada sambungan litar (terapung / open circuit).`,
+        messageEn: `${def.name} has no circuit connections (floating / open circuit).`,
+        ref: `${comp.instanceId}:${def.pins[0].name}`,
+      });
+    }
+  }
+
+  return {
+    refToNetId,
+    nets,
+    shortCircuitDetected,
+    diagnostics,
+    getRefInfo(ref: string): RefInfo {
+      const norm = normalizeBoardRef(ref);
+      const nid = refToNetId[norm] ?? null;
+      if (!nid) {
+        return { netId: null, connected: false, voltage: null, shortCircuit: false };
+      }
+      const node = nets[nid];
+      const hasExternal = node.members.some((m) => m !== norm && !m.startsWith('bb_rail_'));
+      return {
+        netId: nid,
+        connected: hasExternal || node.boardPins.length > 0,
+        voltage: node.voltage,
+        shortCircuit: node.shortCircuit,
+      };
+    },
+    getPinVoltage(compId: string, pinName: string): number | null {
+      const nid = refToNetId[`${compId}:${pinName}`];
+      return nid ? nets[nid]?.voltage ?? null : null;
+    },
+    getPinPwm(compId: string, pinName: string): number {
+      const nid = refToNetId[`${compId}:${pinName}`];
+      return nid ? nets[nid]?.pwmDuty ?? 1 : 1;
+    },
+    getBoardPinInputVoltage(pinName: string): number | null {
+      const nid = refToNetId[normalizeBoardRef(`board:${pinName}`)];
+      return nid ? nets[nid]?.voltage ?? null : null;
+    },
+    getBoardPinForCompPin(compId: string, pinName: string): string | null {
+      const nid = refToNetId[`${compId}:${pinName}`];
+      if (!nid) return null;
+      const powerNames = new Set(['GND', '5V', '3.3V', 'VIN']);
+      return nets[nid]?.boardPins.find((p) => !powerNames.has(p)) ?? null;
+    },
+    isCompPinConnectedToGnd(compId: string, pinName: string): boolean {
+      const nid = refToNetId[`${compId}:${pinName}`];
+      return nid ? nets[nid]?.isGnd ?? false : false;
+    },
+    isCompPinConnectedToVcc(compId: string, pinName: string): boolean {
+      const nid = refToNetId[`${compId}:${pinName}`];
+      return nid ? nets[nid]?.isVcc ?? false : false;
+    },
+  };
+}

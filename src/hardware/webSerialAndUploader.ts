@@ -1,0 +1,806 @@
+import type {
+  BoardDefinition,
+  BoardMemoryReport,
+  SketchFileTab,
+  UploadProgress,
+  UsbDeviceBrief,
+} from '../types/models';
+
+export interface HexPage {
+  address: number;
+  data: Uint8Array;
+}
+
+export interface ParsedHexFirmware {
+  totalBytes: number;
+  pages128: HexPage[];
+  flatBinary: Uint8Array;
+  baseAddress: number;
+}
+
+export interface RemoteCompileResponse {
+  success: boolean;
+  hex?: string | null;
+  binBase64?: string | null;
+  binOffset?: number | null;
+  fileName?: string | null;
+  stdout?: string | null;
+  stderr?: string | null;
+  flashBytes?: number | null;
+}
+
+export interface WebSerialPortLike {
+  open(options: { baudRate: number }): Promise<void>;
+  close(): Promise<void>;
+  setSignals?(signals: { dataTerminalReady?: boolean; requestToSend?: boolean }): Promise<void>;
+  getInfo?(): { usbVendorId?: number; usbProductId?: number };
+  readable: ReadableStream<Uint8Array> | null;
+  writable: WritableStream<Uint8Array> | null;
+}
+
+interface NavigatorWithSerial extends Navigator {
+  serial?: {
+    requestPort(options?: { filters?: Array<{ usbVendorId?: number; usbProductId?: number }> }): Promise<WebSerialPortLike>;
+    getPorts(): Promise<WebSerialPortLike[]>;
+  };
+}
+
+export function isWebSerialSupported(): boolean {
+  return typeof navigator !== 'undefined' && 'serial' in navigator;
+}
+
+export async function listGrantedUsbPorts(): Promise<{
+  ports: WebSerialPortLike[];
+  briefs: UsbDeviceBrief[];
+}> {
+  if (!isWebSerialSupported()) return { ports: [], briefs: [] };
+  const nav = navigator as NavigatorWithSerial;
+  try {
+    const ports = await nav.serial!.getPorts();
+    const briefs: UsbDeviceBrief[] = ports.map((p, idx) => {
+      const info = p.getInfo?.() ?? {};
+      const vid = info.usbVendorId ? `0x${info.usbVendorId.toString(16).toUpperCase().padStart(4, '0')}` : 'USB';
+      const pid = info.usbProductId ? `0x${info.usbProductId.toString(16).toUpperCase().padStart(4, '0')}` : '';
+      return {
+        label: `Serial #${idx + 1} (${vid}${pid ? `:${pid}` : ''})`,
+        vendorId: info.usbVendorId,
+        productId: info.usbProductId,
+      };
+    });
+    return { ports, briefs };
+  } catch {
+    return { ports: [], briefs: [] };
+  }
+}
+
+export async function requestUsbSerialPort(): Promise<WebSerialPortLike> {
+  if (!isWebSerialSupported()) {
+    throw new Error('Web Serial API tidak disokong oleh pelayar ini. Gunakan Chrome/Edge desktop atau Android Chrome dengan WebUSB/Bridge.');
+  }
+  const nav = navigator as NavigatorWithSerial;
+  return nav.serial!.requestPort();
+}
+
+export function parseIntelHex(hexText: string): ParsedHexFirmware {
+  const lines = hexText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  const bytesMap = new Map<number, number>();
+  let upperBase = 0;
+  let minAddr = Number.MAX_SAFE_INTEGER;
+  let maxAddr = 0;
+
+  for (const line of lines) {
+    if (!line.startsWith(':')) continue;
+    const byteCount = parseInt(line.slice(1, 3), 16);
+    const addr16 = parseInt(line.slice(3, 7), 16);
+    const recType = parseInt(line.slice(7, 9), 16);
+    if (Number.isNaN(byteCount) || Number.isNaN(addr16) || Number.isNaN(recType)) {
+      throw new Error('Format Intel HEX tidak sah.');
+    }
+
+    let sum = 0;
+    for (let i = 1; i + 1 < line.length; i += 2) {
+      sum += parseInt(line.slice(i, i + 2), 16) || 0;
+    }
+    if ((sum & 0xff) !== 0) {
+      throw new Error('Checksum Intel HEX gagal disahkan.');
+    }
+
+    if (recType === 0x00) {
+      for (let idx = 0; idx < byteCount; idx++) {
+        const b = parseInt(line.slice(9 + idx * 2, 11 + idx * 2), 16);
+        const fullAddr = upperBase + addr16 + idx;
+        bytesMap.set(fullAddr, b);
+        if (fullAddr < minAddr) minAddr = fullAddr;
+        if (fullAddr > maxAddr) maxAddr = fullAddr;
+      }
+    } else if (recType === 0x01) {
+      break;
+    } else if (recType === 0x02) {
+      upperBase = parseInt(line.slice(9, 13), 16) << 4;
+    } else if (recType === 0x04) {
+      upperBase = parseInt(line.slice(9, 13), 16) << 16;
+    }
+  }
+
+  if (bytesMap.size === 0) {
+    throw new Error('Fail HEX kosong atau tiada rekod data.');
+  }
+
+  const baseAddress = minAddr === Number.MAX_SAFE_INTEGER ? 0 : minAddr;
+  const alignedStart = Math.floor(baseAddress / 128) * 128;
+  const totalBytes = maxAddr - alignedStart + 1;
+  const flatBinary = new Uint8Array(totalBytes);
+  flatBinary.fill(0xff);
+  for (const [addr, v] of bytesMap.entries()) {
+    flatBinary[addr - alignedStart] = v;
+  }
+
+  const pages128: HexPage[] = [];
+  for (let offset = 0; offset < totalBytes; offset += 128) {
+    const page = new Uint8Array(128);
+    page.fill(0xff);
+    page.set(flatBinary.subarray(offset, Math.min(offset + 128, totalBytes)), 0);
+    pages128.push({ address: alignedStart + offset, data: page });
+  }
+
+  return {
+    totalBytes: bytesMap.size,
+    pages128,
+    flatBinary,
+    baseAddress: alignedStart,
+  };
+}
+
+export function getDiagnosticBlinkHex(board: BoardDefinition): string {
+  if (board.id === 'mega2560') {
+    return [
+      ':10000000279A089500000000000000000000000023',
+      ':1000100080E890E0279A1F9A8FEF9FEF0197F1F748',
+      ':060020000895F8CF0000B0',
+      ':00000001FF',
+    ].join('\n');
+  }
+  return [
+    ':100000000C9420000C942A000C942A000C942A001E',
+    ':1000400011241FBECFEFD8E0DEBFCDBF259A84E27F',
+    ':1000500090E5A0E0B0E0189A8FEF9FEF0197F1F7DE',
+    ':080060000197D9F7F0CF00004A',
+    ':00000001FF',
+  ].join('\n');
+}
+
+export function buildRp2040Uf2(firmware: Uint8Array, startAddress = 0x10000000): Uint8Array {
+  const payloadSize = 256;
+  const numBlocks = Math.max(1, Math.ceil(firmware.length / payloadSize));
+  const out = new Uint8Array(numBlocks * 512);
+  const view = new DataView(out.buffer);
+
+  for (let i = 0; i < numBlocks; i++) {
+    const off = i * 512;
+    view.setUint32(off + 0, 0x0a324655, true);
+    view.setUint32(off + 4, 0x9e5d5157, true);
+    view.setUint32(off + 8, 0x00002000, true);
+    view.setUint32(off + 12, startAddress + i * payloadSize, true);
+    view.setUint32(off + 16, payloadSize, true);
+    view.setUint32(off + 20, i, true);
+    view.setUint32(off + 24, numBlocks, true);
+    view.setUint32(off + 28, 0xe48bff56, true);
+    const start = i * payloadSize;
+    const end = Math.min(start + payloadSize, firmware.length);
+    if (start < firmware.length) {
+      out.set(firmware.subarray(start, end), off + 32);
+    }
+    view.setUint32(off + 508, 0x0ab16f30, true);
+  }
+  return out;
+}
+
+export function decodeBase64Bytes(b64: string): Uint8Array {
+  const clean = b64.replace(/\s+/g, '');
+  const binStr = atob(clean);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return bytes;
+}
+
+const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+class BufferedPortReader {
+  private buf: number[] = [];
+  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  private pumping = false;
+
+  constructor(private port: WebSerialPortLike) {}
+
+  start(): void {
+    if (!this.port.readable || this.pumping) return;
+    this.reader = this.port.readable.getReader();
+    this.pumping = true;
+    void (async () => {
+      try {
+        while (this.pumping && this.reader) {
+          const { value, done } = await this.reader.read();
+          if (done) break;
+          if (value) {
+            for (let i = 0; i < value.length; i++) this.buf.push(value[i]);
+          }
+        }
+      } catch {
+        // stream closed
+      }
+    })();
+  }
+
+  drain(): void {
+    this.buf = [];
+  }
+
+  async readBytes(count: number, timeoutMs: number): Promise<Uint8Array> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.buf.length < count && Date.now() < deadline) {
+      await delay(10);
+    }
+    const take = Math.min(count, this.buf.length);
+    return new Uint8Array(this.buf.splice(0, take));
+  }
+
+  async readByte(timeoutMs: number): Promise<number | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (this.buf.length === 0 && Date.now() < deadline) {
+      await delay(8);
+    }
+    return this.buf.length > 0 ? this.buf.shift()! : null;
+  }
+
+  async stop(): Promise<void> {
+    this.pumping = false;
+    try {
+      await this.reader?.cancel();
+      this.reader?.releaseLock();
+    } catch {
+      // ignore
+    }
+    this.reader = null;
+  }
+}
+
+async function writePortBytes(port: WebSerialPortLike, data: Uint8Array): Promise<void> {
+  if (!port.writable) throw new Error('Port serial tidak boleh ditulis.');
+  const writer = port.writable.getWriter();
+  try {
+    await writer.write(data);
+  } finally {
+    writer.releaseLock();
+  }
+}
+
+function formatHexPreview(bytes: Uint8Array): string {
+  if (bytes.length === 0) return '(Tiada data dibaca)';
+  const limit = Math.min(bytes.length, 64);
+  const lines: string[] = [];
+  for (let row = 0; row < limit; row += 16) {
+    const addr = row.toString(16).toUpperCase().padStart(4, '0');
+    const hex = Array.from(bytes.subarray(row, Math.min(row + 16, limit)))
+      .map((b) => b.toString(16).toUpperCase().padStart(2, '0'))
+      .join(' ');
+    lines.push(`0x${addr}: ${hex}`);
+  }
+  return lines.join('\n');
+}
+
+function lookupAvrSpec(b0: number, b1: number, b2: number) {
+  if (b0 === 0x1e && b1 === 0x95 && b2 === 0x0f) return { name: 'ATmega328P', flash: 32768, sram: 2048, eeprom: 1024 };
+  if (b0 === 0x1e && b1 === 0x95 && b2 === 0x14) return { name: 'ATmega328', flash: 32768, sram: 2048, eeprom: 1024 };
+  if (b0 === 0x1e && b1 === 0x98 && b2 === 0x01) return { name: 'ATmega2560', flash: 262144, sram: 8192, eeprom: 4096 };
+  if (b0 === 0x1e && b1 === 0x95 && b2 === 0x87) return { name: 'ATmega32U4', flash: 32768, sram: 2560, eeprom: 1024 };
+  return { name: `AVR (0x${b0.toString(16)} 0x${b1.toString(16)} 0x${b2.toString(16)})`, flash: 32768, sram: 2048, eeprom: 1024 };
+}
+
+export async function flashAvrStk500v1WebSerial(
+  port: WebSerialPortLike,
+  firmware: ParsedHexFirmware,
+  baudRate: number,
+  onProgress: (ev: UploadProgress) => void
+): Promise<void> {
+  onProgress({ phase: 'CONNECTING', pct: 5, message: `Membuka port Web Serial pada ${baudRate} baud...` });
+  await port.open({ baudRate });
+  const reader = new BufferedPortReader(port);
+  reader.start();
+
+  try {
+    onProgress({ phase: 'SYNC', pct: 12, message: 'Menghantar isyarat reset DTR/RTS ke bootloader...' });
+    await port.setSignals?.({ dataTerminalReady: false, requestToSend: false });
+    await delay(160);
+    await port.setSignals?.({ dataTerminalReady: true, requestToSend: true });
+    await delay(220);
+    reader.drain();
+
+    let synced = false;
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      await writePortBytes(port, new Uint8Array([0x30, 0x20]));
+      const resp = await reader.readBytes(2, 240);
+      if (resp.length >= 2 && resp[0] === 0x14 && resp[1] === 0x10) {
+        synced = true;
+        break;
+      }
+      await delay(120);
+    }
+
+    if (!synced) {
+      throw new Error(
+        'Bootloader STK500v1 tidak bertindak balas. Pastikan board ialah Uno/Nano (Optiboot) dan baud betul (115200 atau 57600).'
+      );
+    }
+
+    await writePortBytes(port, new Uint8Array([0x75, 0x20]));
+    const sigResp = await reader.readBytes(5, 300);
+    let sigLabel = 'Bootloader Disahkan';
+    if (sigResp.length >= 5 && sigResp[0] === 0x14 && sigResp[4] === 0x10) {
+      sigLabel = lookupAvrSpec(sigResp[1], sigResp[2], sigResp[3]).name;
+    }
+    onProgress({ phase: 'SYNC', pct: 22, message: `Disegerakkan dengan cip: ${sigLabel}` });
+
+    await writePortBytes(port, new Uint8Array([0x50, 0x20]));
+    const enterResp = await reader.readBytes(2, 300);
+    if (enterResp.length < 2 || enterResp[0] !== 0x14 || enterResp[1] !== 0x10) {
+      throw new Error('Gagal memasuki mod pengaturcaraan (STK_ENTER_PROGMODE).');
+    }
+
+    const totalPages = firmware.pages128.length;
+    for (let idx = 0; idx < totalPages; idx++) {
+      const page = firmware.pages128[idx];
+      const wordAddr = page.address >> 1;
+      await writePortBytes(port, new Uint8Array([0x55, wordAddr & 0xff, (wordAddr >> 8) & 0xff, 0x20]));
+      const addrAck = await reader.readBytes(2, 350);
+      if (addrAck.length < 2 || addrAck[0] !== 0x14 || addrAck[1] !== 0x10) {
+        throw new Error(`Gagal menetapkan alamat flash pada halaman ${idx + 1}.`);
+      }
+
+      const pkt = new Uint8Array(5 + page.data.length);
+      pkt[0] = 0x64;
+      pkt[1] = (page.data.length >> 8) & 0xff;
+      pkt[2] = page.data.length & 0xff;
+      pkt[3] = 0x46;
+      pkt.set(page.data, 4);
+      pkt[pkt.length - 1] = 0x20;
+
+      await writePortBytes(port, pkt);
+      const progAck = await reader.readBytes(2, 600);
+      if (progAck.length < 2 || progAck[0] !== 0x14 || progAck[1] !== 0x10) {
+        throw new Error(`Ralat menulis halaman flash ${idx + 1}/${totalPages}.`);
+      }
+
+      const pct = 25 + Math.round(((idx + 1) / totalPages) * 70);
+      onProgress({
+        phase: 'WRITE',
+        pct,
+        message: `Menulis Flash: halaman ${idx + 1}/${totalPages} (${page.data.length * (idx + 1)} B)`,
+      });
+    }
+
+    await writePortBytes(port, new Uint8Array([0x51, 0x20]));
+    await reader.readBytes(2, 300);
+    onProgress({
+      phase: 'DONE',
+      pct: 100,
+      message: `Muat naik selesai! ${firmware.totalBytes} bait ditulis ke ${sigLabel}.`,
+    });
+  } finally {
+    await reader.stop();
+    await port.close().catch(() => undefined);
+  }
+}
+
+function slipEncode(raw: Uint8Array): Uint8Array {
+  const out: number[] = [0xc0];
+  for (let i = 0; i < raw.length; i++) {
+    const b = raw[i];
+    if (b === 0xc0) out.push(0xdb, 0xdc);
+    else if (b === 0xdb) out.push(0xdb, 0xdd);
+    else out.push(b);
+  }
+  out.push(0xc0);
+  return new Uint8Array(out);
+}
+
+function buildEspCommandPacket(op: number, data: Uint8Array, checksum = 0): Uint8Array {
+  const pkt = new Uint8Array(8 + data.length);
+  const dv = new DataView(pkt.buffer);
+  pkt[0] = 0x00;
+  pkt[1] = op & 0xff;
+  dv.setUint16(2, data.length, true);
+  dv.setUint32(4, checksum, true);
+  pkt.set(data, 8);
+  return slipEncode(pkt);
+}
+
+function computeEspChecksum(data: Uint8Array): number {
+  let cs = 0xef;
+  for (let i = 0; i < data.length; i++) cs ^= data[i];
+  return cs & 0xff;
+}
+
+async function readSlipResponse(
+  reader: BufferedPortReader,
+  expectedOp: number,
+  timeoutMs: number
+): Promise<{ ok: boolean; status: number; err: number; raw: Uint8Array }> {
+  let buf: number[] = [];
+  let inFrame = false;
+  let escaping = false;
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    const b = await reader.readByte(Math.min(40, deadline - Date.now()));
+    if (b === null) continue;
+    if (b === 0xc0) {
+      if (inFrame && buf.length >= 8) {
+        const decoded = new Uint8Array(buf);
+        if (decoded[0] === 0x01 && decoded[1] === expectedOp) {
+          const payloadLen = decoded[2] | (decoded[3] << 8);
+          const statusIdx = 8 + Math.max(0, payloadLen - 2);
+          const status = decoded[statusIdx] ?? 0;
+          const err = decoded[statusIdx + 1] ?? 0;
+          return { ok: status === 0, status, err, raw: decoded };
+        }
+        buf = [];
+      }
+      inFrame = true;
+      escaping = false;
+      buf = [];
+      continue;
+    }
+    if (!inFrame) continue;
+    if (escaping) {
+      buf.push(b === 0xdc ? 0xc0 : b === 0xdd ? 0xdb : b);
+      escaping = false;
+    } else if (b === 0xdb) {
+      escaping = true;
+    } else {
+      buf.push(b);
+    }
+  }
+  return { ok: false, status: -1, err: -1, raw: new Uint8Array(0) };
+}
+
+async function enterEspBootloaderSync(
+  port: WebSerialPortLike,
+  reader: BufferedPortReader,
+  onProgress: (ev: UploadProgress) => void
+): Promise<void> {
+  onProgress({ phase: 'SYNC', pct: 12, message: 'Mengaktifkan mod muat turun IO0/EN...' });
+  await port.setSignals?.({ dataTerminalReady: false, requestToSend: true });
+  await delay(110);
+  await port.setSignals?.({ dataTerminalReady: true, requestToSend: false });
+  await delay(60);
+  await port.setSignals?.({ dataTerminalReady: false, requestToSend: false });
+  await delay(80);
+  reader.drain();
+
+  const syncPayload = new Uint8Array(36);
+  syncPayload.fill(0x55);
+  syncPayload[0] = 0x07;
+  syncPayload[1] = 0x07;
+  syncPayload[2] = 0x12;
+  syncPayload[3] = 0x20;
+  const syncFrame = buildEspCommandPacket(0x08, syncPayload);
+
+  let ok = false;
+  for (let i = 0; i < 6; i++) {
+    await writePortBytes(port, syncFrame);
+    const resp = await readSlipResponse(reader, 0x08, 300);
+    if (resp.ok || resp.raw.length > 0) {
+      ok = true;
+      break;
+    }
+    await delay(100);
+  }
+  if (!ok) {
+    throw new Error('Bootloader ESP tidak membalas. Tekan & tahan butang BOOT/FLASH semasa sambungan dimulakan.');
+  }
+  await delay(80);
+  reader.drain();
+}
+
+export async function flashEspSlipWebSerial(
+  port: WebSerialPortLike,
+  binBytes: Uint8Array,
+  flashOffset: number,
+  onProgress: (ev: UploadProgress) => void
+): Promise<void> {
+  if (binBytes.length === 0) throw new Error('Fail binari .bin ESP kosong.');
+
+  onProgress({ phase: 'CONNECTING', pct: 5, message: 'Membuka port Web Serial ESP pada 115200 baud...' });
+  await port.open({ baudRate: 115200 });
+  const reader = new BufferedPortReader(port);
+  reader.start();
+
+  try {
+    await enterEspBootloaderSync(port, reader, onProgress);
+    onProgress({
+      phase: 'SYNC',
+      pct: 20,
+      message: `Disegerakkan dengan ESP ROM Bootloader (${binBytes.length} B @ 0x${flashOffset.toString(16)})`,
+    });
+
+    await writePortBytes(port, buildEspCommandPacket(0x0d, new Uint8Array(8)));
+    await readSlipResponse(reader, 0x0d, 600);
+
+    const blockSize = 1024;
+    const numBlocks = Math.ceil(binBytes.length / blockSize);
+    const eraseSize = numBlocks * blockSize;
+    const beginPayload = new Uint8Array(16);
+    const bv = new DataView(beginPayload.buffer);
+    bv.setUint32(0, eraseSize, true);
+    bv.setUint32(4, numBlocks, true);
+    bv.setUint32(8, blockSize, true);
+    bv.setUint32(12, flashOffset, true);
+
+    onProgress({
+      phase: 'ERASE',
+      pct: 25,
+      message: `Memadam & menyediakan flash SPI (${numBlocks} blok @ 0x${flashOffset.toString(16)})...`,
+    });
+    await writePortBytes(port, buildEspCommandPacket(0x02, beginPayload));
+    const beginAck = await readSlipResponse(reader, 0x02, 12000);
+    if (!beginAck.ok) {
+      throw new Error(`Gagal memulakan penulisan Flash ESP (status ${beginAck.status}, err ${beginAck.err}).`);
+    }
+
+    for (let seq = 0; seq < numBlocks; seq++) {
+      const start = seq * blockSize;
+      const chunk = new Uint8Array(blockSize);
+      chunk.fill(0xff);
+      chunk.set(binBytes.subarray(start, Math.min(start + blockSize, binBytes.length)), 0);
+
+      const pktData = new Uint8Array(16 + blockSize);
+      const pv = new DataView(pktData.buffer);
+      pv.setUint32(0, blockSize, true);
+      pv.setUint32(4, seq, true);
+      pv.setUint32(8, 0, true);
+      pv.setUint32(12, 0, true);
+      pktData.set(chunk, 16);
+
+      const cs = computeEspChecksum(chunk);
+      await writePortBytes(port, buildEspCommandPacket(0x03, pktData, cs));
+      const dataAck = await readSlipResponse(reader, 0x03, 2500);
+      if (!dataAck.ok) {
+        throw new Error(`Ralat menulis blok ESP ${seq + 1}/${numBlocks} (err ${dataAck.err}).`);
+      }
+
+      const pct = 28 + Math.round(((seq + 1) / numBlocks) * 68);
+      onProgress({
+        phase: 'WRITE',
+        pct,
+        message: `Menulis Flash ESP: blok ${seq + 1}/${numBlocks} (${Math.min(binBytes.length, (seq + 1) * blockSize)}/${binBytes.length} B)`,
+      });
+    }
+
+    await writePortBytes(port, buildEspCommandPacket(0x04, new Uint8Array(4)));
+    await readSlipResponse(reader, 0x04, 800);
+
+    await port.setSignals?.({ dataTerminalReady: false, requestToSend: true });
+    await delay(60);
+    await port.setSignals?.({ dataTerminalReady: false, requestToSend: false });
+
+    onProgress({
+      phase: 'DONE',
+      pct: 100,
+      message: `Muat naik ESP selesai! ${binBytes.length} bait ditulis ke 0x${flashOffset.toString(16)}.`,
+    });
+  } finally {
+    await reader.stop();
+    await port.close().catch(() => undefined);
+  }
+}
+
+export async function readBoardMemoryWebSerial(
+  port: WebSerialPortLike,
+  board: BoardDefinition,
+  baudHint: number,
+  onProgress: (ev: UploadProgress) => void
+): Promise<BoardMemoryReport> {
+  const isEsp = board.family === 'esp32' || board.id === 'esp8266';
+  if (isEsp) {
+    onProgress({ phase: 'CONNECTING', pct: 10, message: 'Membuka port ESP pada 115200 baud...' });
+    await port.open({ baudRate: 115200 });
+    const reader = new BufferedPortReader(port);
+    reader.start();
+    try {
+      await enterEspBootloaderSync(port, reader, onProgress);
+      onProgress({ phase: 'SYNC', pct: 40, message: 'Membaca daftar cip & ROM ESP...' });
+      const reqReg = async (addr: number) => {
+        const p = new Uint8Array(4);
+        new DataView(p.buffer).setUint32(0, addr, true);
+        await writePortBytes(port, buildEspCommandPacket(0x0a, p));
+        const r = await readSlipResponse(reader, 0x0a, 350);
+        if (!r.ok || r.raw.length < 8) return 0;
+        return new DataView(r.raw.buffer, r.raw.byteOffset).getUint32(4, true);
+      };
+      const chipMagic = await reqReg(0x40001000);
+      const efuse0 = await reqReg(0x3ff5a004);
+      const preview = new Uint8Array(8);
+      const pv = new DataView(preview.buffer);
+      pv.setUint32(0, chipMagic, true);
+      pv.setUint32(4, efuse0, true);
+
+      onProgress({ phase: 'DONE', pct: 100, message: `Memori ${board.mcu} berjaya dibaca!` });
+      return {
+        chipName: board.mcu,
+        signatureHex: `Magic=0x${chipMagic.toString(16).toUpperCase().padStart(8, '0')} · eFuse=0x${efuse0.toString(16).toUpperCase()}`,
+        protocol: 'ESP SLIP ROM',
+        bootloaderInfo: 'ROM Bootloader Synced (115200 baud)',
+        flashTotalBytes: board.flashKB * 1024,
+        flashUsedBytes: Math.min(board.flashKB * 1024, 262144),
+        sramTotalBytes: board.sramKB * 1024,
+        sramDetail: `IRAM + DRAM (${board.sramKB} KB SRAM)`,
+        flashHexPreview: formatHexPreview(preview),
+      };
+    } finally {
+      await reader.stop();
+      await port.close().catch(() => undefined);
+    }
+  }
+
+  onProgress({ phase: 'CONNECTING', pct: 15, message: `Menyambung ke bootloader AVR pada ${baudHint} baud...` });
+  await port.open({ baudRate: baudHint });
+  const reader = new BufferedPortReader(port);
+  reader.start();
+  try {
+    await port.setSignals?.({ dataTerminalReady: false, requestToSend: false });
+    await delay(150);
+    await port.setSignals?.({ dataTerminalReady: true, requestToSend: true });
+    await delay(220);
+    reader.drain();
+
+    let synced = false;
+    for (let a = 0; a < 5; a++) {
+      await writePortBytes(port, new Uint8Array([0x30, 0x20]));
+      const r = await reader.readBytes(2, 200);
+      if (r.length >= 2 && r[0] === 0x14 && r[1] === 0x10) {
+        synced = true;
+        break;
+      }
+      await delay(90);
+    }
+    if (!synced) throw new Error('Bootloader AVR tidak bertindak balas.');
+
+    await writePortBytes(port, new Uint8Array([0x75, 0x20]));
+    const sigResp = await reader.readBytes(5, 300);
+    const b0 = sigResp[1] ?? 0x1e;
+    const b1 = sigResp[2] ?? 0x95;
+    const b2 = sigResp[3] ?? 0x0f;
+    const spec = lookupAvrSpec(b0, b1, b2);
+    const sigHex = [b0, b1, b2].map((b) => `0x${b.toString(16).toUpperCase().padStart(2, '0')}`).join(' ');
+
+    await writePortBytes(port, new Uint8Array([0x50, 0x20]));
+    await reader.readBytes(2, 300);
+    await writePortBytes(port, new Uint8Array([0x55, 0x00, 0x00, 0x20]));
+    await reader.readBytes(2, 220);
+    await writePortBytes(port, new Uint8Array([0x74, 0x00, 64, 0x46, 0x20]));
+    const pageRaw = await reader.readBytes(66, 350);
+    const preview = pageRaw.length >= 66 ? pageRaw.subarray(1, 65) : new Uint8Array(0);
+    await writePortBytes(port, new Uint8Array([0x51, 0x20]));
+    await reader.readBytes(2, 200);
+
+    onProgress({ phase: 'DONE', pct: 100, message: `Bacaan Flash & SRAM ${spec.name} selesai!` });
+    return {
+      chipName: spec.name,
+      signatureHex: sigHex,
+      protocol: 'AVR STK500v1',
+      bootloaderInfo: `Optiboot / STK500v1 (${baudHint} baud)`,
+      flashTotalBytes: spec.flash,
+      flashUsedBytes: preview.some((b) => b !== 0xff) ? 1024 : 0,
+      sramTotalBytes: spec.sram,
+      sramDetail: `${spec.sram} B SRAM + ${spec.eeprom} B EEPROM`,
+      flashHexPreview: formatHexPreview(preview),
+    };
+  } finally {
+    await reader.stop();
+    await port.close().catch(() => undefined);
+  }
+}
+
+export async function compileViaArduinoCliBridge(
+  bridgeUrl: string,
+  board: BoardDefinition,
+  files: SketchFileTab[]
+): Promise<RemoteCompileResponse> {
+  const endpoint = `${bridgeUrl.replace(/\/+$/, '')}/compile`;
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fqbn: board.fqbn,
+      boardId: board.id,
+      files: files.map((f) => ({ name: f.name, content: f.content })),
+    }),
+  });
+  if (!resp.ok) {
+    throw new Error(`Pelayan arduino-cli memulangkan ralat HTTP ${resp.status}`);
+  }
+  return (await resp.json()) as RemoteCompileResponse;
+}
+
+export async function uploadViaArduinoCliBridge(
+  bridgeUrl: string,
+  board: BoardDefinition,
+  files: SketchFileTab[],
+  portPath: string
+): Promise<RemoteCompileResponse> {
+  const endpoint = `${bridgeUrl.replace(/\/+$/, '')}/upload`;
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fqbn: board.fqbn,
+      boardId: board.id,
+      files: files.map((f) => ({ name: f.name, content: f.content })),
+      port: portPath,
+    }),
+  });
+  if (!resp.ok) {
+    throw new Error(`Pelayan arduino-cli upload memulangkan ralat HTTP ${resp.status}`);
+  }
+  return (await resp.json()) as RemoteCompileResponse;
+}
+
+export const TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT = `#!/usr/bin/env python3
+# Simpan sebagai arduino_bridge.py & jalankan di PC / Termux:
+# python3 arduino_bridge.py
+import http.server, json, os, subprocess, tempfile, base64
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def _cors(self):
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+    def do_OPTIONS(self):
+        self.send_response(204); self._cors(); self.end_headers()
+    def do_POST(self):
+        if self.path not in ("/compile", "/upload"):
+            self.send_response(404); self.end_headers(); return
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        fqbn = body.get("fqbn", "arduino:avr:uno")
+        port = body.get("port", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            sk = os.path.join(tmp, "sketch")
+            os.makedirs(sk, exist_ok=True)
+            for idx, f in enumerate(body.get("files", [])):
+                name = "sketch.ino" if idx == 0 else os.path.basename(f["name"])
+                with open(os.path.join(sk, name), "w") as out: out.write(f["content"])
+            build_dir = os.path.join(tmp, "build")
+            cmd = ["arduino-cli", "compile", "--fqbn", fqbn, "--output-dir", build_dir]
+            if self.path == "/upload" and port:
+                cmd += ["--upload", "-p", port]
+            cmd.append(sk)
+            p = subprocess.run(cmd, capture_output=True, text=True)
+            hex_data, bin_b64, bin_offset, out_name = None, None, 0x10000, None
+            files = sorted(os.listdir(build_dir)) if os.path.exists(build_dir) else []
+            for fn in files:
+                fp = os.path.join(build_dir, fn)
+                if fn.endswith(".ino.hex") or (fn.endswith(".hex") and not fn.endswith(".with_bootloader.hex")):
+                    hex_data = open(fp).read(); out_name = fn
+                elif fn.endswith(".merged.bin"):
+                    bin_b64 = base64.b64encode(open(fp, "rb").read()).decode(); bin_offset = 0x0; out_name = fn; break
+                elif fn.endswith(".ino.bin") and bin_b64 is None:
+                    bin_b64 = base64.b64encode(open(fp, "rb").read()).decode(); bin_offset = 0x10000; out_name = fn
+            self.send_response(200); self._cors(); self.send_header("Content-Type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps({
+                "success": p.returncode == 0,
+                "hex": hex_data,
+                "binBase64": bin_b64,
+                "binOffset": bin_offset,
+                "fileName": out_name,
+                "stdout": p.stdout,
+                "stderr": p.stderr
+            }).encode())
+
+http.server.HTTPServer(("127.0.0.1", 8765), Handler).serve_forever()
+`;

@@ -56,6 +56,7 @@ export const ManagersSheet: React.FC = () => {
     saveSimulatorToStorageFolder,
     deleteSavedSketch,
     exportCurrentSketchZip,
+    importSketchZip,
     toggleInstallLibrary,
     updateLibrary,
     importLibraryZip,
@@ -77,6 +78,7 @@ export const ManagersSheet: React.FC = () => {
   const [libFilter, setLibFilter] = useState<'ALL' | 'SIMULATED' | 'STUB' | 'UNSUPPORTED'>('ALL');
   const [libMessage, setLibMessage] = useState<string | null>(null);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const sketchZipInputRef = useRef<HTMLInputElement | null>(null);
 
   const [newProjectName, setNewProjectName] = useState('');
   const [exampleFilterBoard, setExampleFilterBoard] = useState('ALL');
@@ -494,6 +496,26 @@ export const ManagersSheet: React.FC = () => {
                     <Download className="w-3.5 h-3.5" />
                     <span>{t.exportZip}</span>
                   </button>
+                  <input
+                    ref={sketchZipInputRef}
+                    type="file"
+                    accept=".zip"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      await importSketchZip(file);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => sketchZipInputRef.current?.click()}
+                    className="h-8 px-3 rounded-lg bg-slate-200/70 dark:bg-slate-800/70 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{t.importZip}</span>
+                  </button>
                 </div>
               </div>
 
@@ -732,6 +754,7 @@ export const ManagersSheet: React.FC = () => {
                     {(
                       [
                         ['DARK', t.dark],
+                        ['BLACK_RED', t.blackRed],
                         ['LIGHT', t.light],
                       ] as const
                     ).map(([mode, label]) => (
