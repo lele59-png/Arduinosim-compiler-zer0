@@ -34,7 +34,8 @@ data class PersistedSettings(
     val theme: ThemeMode = ThemeMode.DARK,
     val fontSize: Int = 13,
     val layoutMode: LayoutMode = LayoutMode.TABLET,
-    val buzzerAudio: Boolean = false
+    val buzzerAudio: Boolean = false,
+    val githubRepo: String = AppUpdateChecker.DEFAULT_GITHUB_REPO
 )
 
 class SketchStorage(private val context: Context) {
@@ -53,6 +54,7 @@ class SketchStorage(private val context: Context) {
         val FONT_SIZE = intPreferencesKey("arduinosim_font_size")
         val LAYOUT_MODE = stringPreferencesKey("arduinosim_layout_mode")
         val BUZZER_AUDIO = booleanPreferencesKey("arduinosim_buzzer_audio")
+        val GITHUB_REPO = stringPreferencesKey("arduinosim_github_repo")
     }
 
     suspend fun loadSettings(): PersistedSettings {
@@ -62,7 +64,8 @@ class SketchStorage(private val context: Context) {
             theme = if (prefs[Keys.THEME] == "light") ThemeMode.LIGHT else ThemeMode.DARK,
             fontSize = prefs[Keys.FONT_SIZE] ?: 13,
             layoutMode = if (prefs[Keys.LAYOUT_MODE] == "phone") LayoutMode.PHONE else LayoutMode.TABLET,
-            buzzerAudio = prefs[Keys.BUZZER_AUDIO] ?: false
+            buzzerAudio = prefs[Keys.BUZZER_AUDIO] ?: false,
+            githubRepo = prefs[Keys.GITHUB_REPO]?.takeIf { it.isNotBlank() } ?: AppUpdateChecker.DEFAULT_GITHUB_REPO
         )
     }
 
@@ -73,6 +76,7 @@ class SketchStorage(private val context: Context) {
             prefs[Keys.FONT_SIZE] = settings.fontSize
             prefs[Keys.LAYOUT_MODE] = if (settings.layoutMode == LayoutMode.PHONE) "phone" else "tablet"
             prefs[Keys.BUZZER_AUDIO] = settings.buzzerAudio
+            prefs[Keys.GITHUB_REPO] = settings.githubRepo
         }
     }
 

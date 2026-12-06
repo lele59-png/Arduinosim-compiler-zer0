@@ -12,8 +12,12 @@ android {
         applicationId = "com.aistudio.arduinosim.zrtqmk"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        val ciVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull()
+            ?: System.getenv("APP_VERSION_CODE")?.toIntOrNull()
+        val ciVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() }
+            ?: System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() }
+        versionCode = ciVersionCode ?: 1
+        versionName = ciVersionName ?: "1.0.0"
 
         vectorDrawables {
             useSupportLibrary = true

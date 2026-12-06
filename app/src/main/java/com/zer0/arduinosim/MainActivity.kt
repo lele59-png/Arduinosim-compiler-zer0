@@ -288,7 +288,9 @@ private fun ArduinoIdeWorkspace(
             onSetTheme = vm::setTheme,
             onSetFontSize = vm::setFontSize,
             onSetLayoutMode = vm::setLayoutMode,
-            onSetBuzzerAudio = vm::setBuzzerAudio
+            onSetBuzzerAudio = vm::setBuzzerAudio,
+            onSetGithubRepo = vm::setGithubRepo,
+            onCheckForUpdates = vm::checkForAppUpdates
         )
     }
 

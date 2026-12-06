@@ -7,11 +7,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zer0.arduinosim.compiler.CompileResult
 import com.zer0.arduinosim.compiler.compileArduinoSketch
+import com.zer0.arduinosim.data.AppUpdateChecker
 import com.zer0.arduinosim.data.BoardRepository
 import com.zer0.arduinosim.data.BuiltinComponents
 import com.zer0.arduinosim.data.BuiltinExamples
 import com.zer0.arduinosim.data.DefaultLibraries
 import com.zer0.arduinosim.data.PersistedSettings
+import com.zer0.arduinosim.data.ReleaseUpdateInfo
 import com.zer0.arduinosim.data.SketchStorage
 import com.zer0.arduinosim.hardware.BoardMemoryReport
 import com.zer0.arduinosim.hardware.FirmwareUploader
@@ -166,6 +168,12 @@ data class IdeUiState(
     val showHardwareUpload: Boolean = false,
     val isFullscreenLandscape: Boolean = false,
     val statusMessage: String? = null,
+    val installedVersionName: String = "1.0.0",
+    val installedVersionCode: Long = 1L,
+    val githubRepo: String = AppUpdateChecker.DEFAULT_GITHUB_REPO,
+    val updateChecking: Boolean = false,
+    val updateInfo: ReleaseUpdateInfo? = null,
+    val updateError: String? = null,
     val hardware: HardwareUploadUiState = HardwareUploadUiState()
 ) {
     val selectedBoard: BoardDefinition
@@ -234,6 +242,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             wires = initialEx.circuit.wires,
             boardPinStates = emptyMap()
         )
+        val (installedVerName, installedVerCode) = AppUpdateChecker.getInstalledVersion(application)
         _uiState = MutableStateFlow(
             IdeUiState(
                 boards = loadedBoards,
@@ -244,6 +253,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 components = initialEx.circuit.components,
                 wires = initialEx.circuit.wires,
                 netlist = initialNet,
+                installedVersionName = installedVerName,
+                installedVersionCode = installedVerCode,
                 hardware = HardwareUploadUiState(
                     usbSupported = usbDriver.isSupported(application),
                     usbDevices = usbDriver.listSupportedDevices(application)
@@ -274,6 +285,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     fontSize = settings.fontSize,
                     layoutMode = settings.layoutMode,
                     buzzerAudio = settings.buzzerAudio,
+                    githubRepo = settings.githubRepo,
                     recentSketches = recent,
                     storageSketches = storageSaved,
                     libraries = savedLibs ?: st.libraries,
@@ -292,7 +304,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     theme = st.theme,
                     fontSize = st.fontSize,
                     layoutMode = st.layoutMode,
-                    buzzerAudio = st.buzzerAudio
+                    buzzerAudio = st.buzzerAudio,
+                    githubRepo = st.githubRepo
                 )
             )
         }
@@ -409,6 +422,46 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(buzzerAudio = enabled) }
         if (!enabled) buzzerEngine.stop()
         persistSettings()
+    }
+
+    fun setGithubRepo(repo: String) {
+        _uiState.update { it.copy(githubRepo = repo) }
+        persistSettings()
+    }
+
+    fun checkForAppUpdates(repoOverride: String? = null) {
+        val rawRepo = repoOverride ?: _uiState.value.githubRepo
+        val normalized = AppUpdateChecker.normalizeRepoSlug(rawRepo)
+        _uiState.update {
+            it.copy(
+                githubRepo = normalized,
+                updateChecking = true,
+                updateError = null
+            )
+        }
+        persistSettings()
+        viewModelScope.launch {
+            val res = AppUpdateChecker.checkLatestRelease(getApplication(), normalized)
+            res.fold(
+                onSuccess = { info ->
+                    _uiState.update {
+                        it.copy(
+                            updateChecking = false,
+                            updateInfo = info,
+                            updateError = null
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            updateChecking = false,
+                            updateError = err.message ?: "Gagal menyemak kemaskini GitHub."
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun setPaneView(pane: ActivePane) = _uiState.update { it.copy(paneView = pane) }

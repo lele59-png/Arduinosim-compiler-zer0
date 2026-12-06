@@ -1,5 +1,6 @@
 package com.zer0.arduinosim.ui.components
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -42,12 +43,15 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -73,6 +77,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -142,7 +147,9 @@ fun ManagersSheet(
     onSetTheme: (ThemeMode) -> Unit,
     onSetFontSize: (Int) -> Unit,
     onSetLayoutMode: (LayoutMode) -> Unit,
-    onSetBuzzerAudio: (Boolean) -> Unit
+    onSetBuzzerAudio: (Boolean) -> Unit,
+    onSetGithubRepo: (String) -> Unit,
+    onCheckForUpdates: (String?) -> Unit
 ) {
     val ideColors = LocalIdeColors.current
     val t = uiState.t
@@ -252,7 +259,9 @@ fun ManagersSheet(
                             onSetTheme = onSetTheme,
                             onSetFontSize = onSetFontSize,
                             onSetLayoutMode = onSetLayoutMode,
-                            onSetBuzzerAudio = onSetBuzzerAudio
+                            onSetBuzzerAudio = onSetBuzzerAudio,
+                            onSetGithubRepo = onSetGithubRepo,
+                            onCheckForUpdates = onCheckForUpdates
                         )
                     }
                 }
@@ -957,10 +966,16 @@ private fun SettingsContent(
     onSetTheme: (ThemeMode) -> Unit,
     onSetFontSize: (Int) -> Unit,
     onSetLayoutMode: (LayoutMode) -> Unit,
-    onSetBuzzerAudio: (Boolean) -> Unit
+    onSetBuzzerAudio: (Boolean) -> Unit,
+    onSetGithubRepo: (String) -> Unit,
+    onCheckForUpdates: (String?) -> Unit
 ) {
     val t = uiState.t
+    val isMs = uiState.lang == LanguageCode.MS
+    val ideColors = LocalIdeColors.current
+    val context = LocalContext.current
     var tab by remember { mutableIntStateOf(0) }
+    var repoDraft by remember(uiState.githubRepo) { mutableStateOf(uiState.githubRepo) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = tab) {
@@ -1040,6 +1055,165 @@ private fun SettingsContent(
                     checked = uiState.buzzerAudio,
                     onCheckedChange = onSetBuzzerAudio
                 )
+            }
+
+            HorizontalDivider()
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = if (isMs) "Kemaskini APK (GitHub Releases)" else "APK Updates (GitHub Releases)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = "Versi dipasang: v${uiState.installedVersionName} (code ${uiState.installedVersionCode})",
+                                fontFamily = MonoFamily,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = repoDraft,
+                        onValueChange = {
+                            repoDraft = it
+                            onSetGithubRepo(it)
+                        },
+                        label = { Text(if (isMs) "Repositori GitHub (owner/repo)" else "GitHub Repository (owner/repo)", fontSize = 11.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_github_repo_input")
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = { onCheckForUpdates(repoDraft) },
+                            enabled = !uiState.updateChecking,
+                            modifier = Modifier.testTag("settings_check_update_button")
+                        ) {
+                            if (uiState.updateChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (uiState.updateChecking) {
+                                    if (isMs) "Menyemak..." else "Checking..."
+                                } else {
+                                    if (isMs) "Semak Kemaskini" else "Check Updates"
+                                },
+                                fontSize = 12.sp
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val slug = com.zer0.arduinosim.data.AppUpdateChecker.normalizeRepoSlug(
+                                    repoDraft.ifBlank { uiState.githubRepo }
+                                )
+                                val url = "https://github.com/$slug/releases"
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                }
+                            },
+                            modifier = Modifier.testTag("settings_open_releases_button")
+                        ) {
+                            Text("Releases", fontSize = 12.sp)
+                        }
+                    }
+
+                    uiState.updateError?.let { err ->
+                        Text(
+                            text = err,
+                            fontSize = 11.5.sp,
+                            color = ideColors.danger
+                        )
+                    }
+
+                    uiState.updateInfo?.let { info ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (info.hasUpdate) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                    else ideColors.positive.copy(alpha = 0.12f)
+                                )
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (info.hasUpdate) Icons.Filled.SystemUpdate else Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = if (info.hasUpdate) MaterialTheme.colorScheme.primary else ideColors.positive,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (info.hasUpdate) {
+                                        if (isMs) "Kemaskini baharu tersedia: ${info.latestTag}"
+                                        else "New update available: ${info.latestTag}"
+                                    } else {
+                                        if (isMs) "Anda sudah guna versi terkini (${info.latestTag})"
+                                        else "You are on the latest version (${info.latestTag})"
+                                    },
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            if (info.releaseNotes.isNotBlank()) {
+                                Text(
+                                    text = info.releaseNotes.take(240),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (info.hasUpdate || info.apkDownloadUrl != null) {
+                                Button(
+                                    onClick = {
+                                        val target = info.apkDownloadUrl ?: info.releaseUrl
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("settings_download_update_button")
+                                ) {
+                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isMs) "Muat Turun & Kemaskini APK (${info.latestTag})"
+                                        else "Download & Update APK (${info.latestTag})",
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             HorizontalDivider()
