@@ -68,19 +68,6 @@ jobs:
             sed -i -E 's|<string name="title_activity_main">[^<]*</string>|<string name="title_activity_main">ArduinoSim Droid</string>|' "$STRINGS"
           fi
 
-      - name: Pasang ikon & splash APK
-        run: |
-          RES_DIR=android/app/src/main/res
-          if [ -d assets/android-res ]; then
-            cp -rf assets/android-res/* "$RES_DIR"/
-          fi
-          if [ -f assets/splash.png ]; then
-            mkdir -p "$RES_DIR/drawable"
-            cp -f assets/splash.png "$RES_DIR/drawable/splash.png"
-            find "$RES_DIR" -type f -name 'splash.png' -exec cp -f assets/splash.png {} \;
-          fi
-          ls -la "$RES_DIR"/mipmap-xxxhdpi "$RES_DIR"/mipmap-anydpi-v26
-
       - name: Set versionCode & versionName
         run: |
           sed -i -E "s/versionCode [0-9]+/versionCode $VERSION_CODE/" android/app/build.gradle
@@ -161,6 +148,14 @@ jobs:
 
       - name: Build web app (base relatif untuk file://)
         run: npx vite build --base=./
+
+      - name: Pastikan ikon Windows wujud
+        run: |
+          mkdir -p build
+          if [ ! -f build/icon.ico ]; then
+            echo "AAABAAEAAAAAAAEAIADpBAAAFgAAAIlQTkcNChoKAAAADUlIRFIAAAEAAAABAAgGAAAAXHKoZgAABLBJREFUeNrt1rFtAzEQRcHNDRiGoID9B6rB3Z2qkHjgm+A1sMQfcP6e65LUbBxBAoAkAEgCgCQASAKAJABIAoAkAEgCgCQASAKAJABIAoAkAEgCwE17/r8UDgDGLWWRGIOXuiCM0UtdDMbopS4GY/hSF4IxfKkLwRi/1EVgDF/qQjDGL3URGMOXuhCM8UtdBMb4pS4CY/xSF4ExfqmLwBi/1EVgjF/qIjDGL3URGOOXugiM8UtdBAAgAcD4pSICY/xSFwEASAAwfqmIwBi/1EUAABIAjF8qIgAACQDGLxURAIAEAABIADB+KYUAACQAAEACgPFLKQQAIAEAABIAACABwPilBgIAkAAAAAkAAJAAAAAJAACQAAAACQAAkAAAAAkAxn9IP78PdwgjAIBDR/2p3BcAAAgNHggAAIDBAwEAADB6GAAAAIYPAgAAwOhhAACPYPggAICMHwIAkOGDAAAyfBAAQMYPAQDI8EEAAOMXBABg/IIAAAxfIACA8QsCADB+QQAAxi8IAMD4BQEAGL8gAADjFwQAYPyCAACMXxAAAAAEAAAYv+IIAMD4FUYAAMavMAIAAIAAAADjVxEBABi/wggAAAACAACMX0UEAAAAAQAAxq8iAgAwfoURAAAABAAAGL+KCAAAAAIAAAAgAADA+JVCAAAAEAAAYPwqIgAAAAgAAACAAAAA41cKAQAAQAAAAAAEAAAAQAAAgPGrgQAAACAAAAAAAgAAACAAAMD41UAAAAAQAAAAAAEAAAAQAAAAAAEAAAAQAAAAAAEAAAAQAAAAAAEAAAAQAAAAAAAAIAyAEQgAfgAyfgAAQAAAAAAEAAAAQAAAAAAEAAAAQAAAAAAEAAAAQAAAAAAEAABAQMYPAAAIAAAAgAAAAAAIAACAgIwfAAAQAAAAAAEAAAAQAAAAARk/AAAgAAAAAAIAACAg4wcAAAQAAEBAxg8AAAgAAACAAAAACKg5fgAAQAAAAARUHD8AIKDw+AEAAAEAABBQcfwAAIAAAAAIqDh+AEBA4fEDAAACAAAgoOL4AQABhccPAAgoPH4AAEAAAAAEjB8AAICA8QMAABAwfgAAAALGDwAAQMD4AQAACBg/AAAAAeMHAAAgYPwAAAAIDB8AAICA8QMAABAwfgAAAASGDwAAQMD4AQAAEBg+AAAAAsMHAAAgYPwAAAAIDB8AAICB0QPAI4DA8AEgGBg9AFQDwf0BoBAI7gsACByGhTs0xw8ACQAAkAAAAAkAAJAAAAAJAACQAAAACQAAkAAAAemA8QNAAgAAJAAAQAIABKTG+AEgAQAAEgAgIKXGDwAJAACQAAABKTV+AEgAWBcEpN74ASABYF0QkHrj/zgAEJDuO34ASABYFwSk3vi/BgAEpPuNHwASANYFAak3/q8DAAHpPuPfAgAEpHuMfxsAEJD2j38rABCQ9o5/OwAQkPGvNgAQkPHHAYCAjD8OAARk/HEAQCDDBwAEZPx1AEAgwwcABGT8dQBAIMMHAAhk+ACAgYweADCQ0QMACDJ4AEBCxg0ASQCQBABJAJAEAEkAkAQASQCQACAJAJIAIAkAkgAgCQCSACAJAJKO6A3oOO8J7zc01QAAAABJRU5ErkJggg==" | base64 -d > build/icon.ico
+          fi
+          ls -l build/icon.ico
 
       - name: Build Windows installer (.exe)
         run: npx electron-builder --win nsis --publish never
