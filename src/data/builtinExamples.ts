@@ -1151,4 +1151,488 @@ void loop() {
       ],
     },
   },
+  {
+    id: 'esp32_c3_pot_servo',
+    titleMs: 'ESP32-C3 SuperMini — Kawalan Servo + Potentiometer',
+    titleEn: 'ESP32-C3 SuperMini — Potentiometer Servo Control',
+    descriptionMs: 'Baca input analog A0 pada ESP32-C3 RISC-V untuk memutarkan Servo SG90 (GPIO 4) dan LED terbina (GPIO 8).',
+    descriptionEn: 'Reads A0 analog potentiometer on ESP32-C3 RISC-V to steer SG90 Servo (GPIO 4) and GPIO 8 LED.',
+    boardId: 'esp32_c3_supermini',
+    boardIds: ['esp32_c3_supermini', 'esp32_c6', 'esp32_h2', 'esp32_s2', 'esp32_s3_devkit'],
+    family: 'esp32',
+    files: [
+      {
+        name: 'ESP32C3_ServoPot.ino',
+        content: `// ESP32-C3 SuperMini / RISC-V — Kawalan Sudut Servo melalui Potentiometer
+#include <Servo.h>
+
+const int POT_PIN = A0;
+const int SERVO_PIN = 4;
+const int LED_PIN = 8;
+
+Servo myServo;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_PIN, OUTPUT);
+  myServo.attach(SERVO_PIN);
+  Serial.println("ESP32-C3 Servo & Pot Sedia!");
+}
+
+void loop() {
+  int val = analogRead(POT_PIN);
+  int angle = map(val, 0, 4095, 0, 180);
+  myServo.write(angle);
+  digitalWrite(LED_PIN, angle > 90 ? HIGH : LOW);
+  Serial.print("Sudut Servo: ");
+  Serial.println(angle);
+  delay(80);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_c3_pot', defId: 'potentiometer', x: 356, y: 386, rotation: 0, params: { maxOhm: 10000, knobPct: 50 }, runtimeState: defaultRuntimeState({ knobPct: 50 }) },
+        { instanceId: 'comp_c3_srv', defId: 'servo_sg90', x: 472, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+      ],
+      wires: [
+        { id: 'wc3_1', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wc3_2', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wc3_3', fromRef: 'bb:B_5', toRef: 'bb:TP_5', color: '#ef4444' },
+        { id: 'wc3_4', fromRef: 'bb:B_6', toRef: 'board:A0', color: '#eab308' },
+        { id: 'wc3_5', fromRef: 'bb:B_7', toRef: 'bb:TN_7', color: '#1e293b' },
+        { id: 'wc3_6', fromRef: 'bb:B_13', toRef: 'bb:TN_13', color: '#1e293b' },
+        { id: 'wc3_7', fromRef: 'bb:B_14', toRef: 'bb:TP_14', color: '#ef4444' },
+        { id: 'wc3_8', fromRef: 'board:4', toRef: 'bb:B_15', color: '#f97316' },
+      ],
+    },
+  },
+  {
+    id: 'esp32_c6_h2_switch_dht',
+    titleMs: 'ESP32-C6 / H2 — Suis Pintar + Sensor DHT11 + LED',
+    titleEn: 'ESP32-C6 / H2 — Smart Switch + DHT11 Sensor + LED',
+    descriptionMs: 'Membaca suis togel pada GPIO 3 dan sensor suhu DHT11 (GPIO 5) dengan penunjuk LED pada GPIO 8.',
+    descriptionEn: 'Reads toggle switch on GPIO 3 and DHT11 sensor (GPIO 5) with status LED on GPIO 8.',
+    boardId: 'esp32_c6',
+    boardIds: ['esp32_c6', 'esp32_h2', 'esp32_c3_supermini'],
+    family: 'esp32',
+    files: [
+      {
+        name: 'ESP32_C6_SensorNode.ino',
+        content: `// ESP32-C6 / ESP32-H2 — Nod Sensor Suhu & Suis Pintar
+#include <DHT.h>
+
+const int SW_PIN = 3;
+const int DHT_PIN = 5;
+const int LED_PIN = 8;
+
+DHT dht(DHT_PIN, DHT11);
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(SW_PIN, INPUT_PULLUP);
+  pinMode(LED_PIN, OUTPUT);
+  dht.begin();
+}
+
+void loop() {
+  bool active = digitalRead(SW_PIN) == LOW;
+  digitalWrite(LED_PIN, active ? HIGH : LOW);
+  if (active) {
+    float t = dht.readTemperature();
+    float h = dht.readHumidity();
+    Serial.print("Nod Aktif | Suhu: ");
+    Serial.print(t);
+    Serial.print("C | Lembap: ");
+    Serial.print(h);
+    Serial.println("%");
+  }
+  delay(500);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_c6_sw', defId: 'toggleswitch', x: 356, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_c6_dht', defId: 'dht11', x: 448, y: 386, rotation: 0, params: { temperatureC: 27, humidityPct: 60 }, runtimeState: defaultRuntimeState({ temperatureC: 27, humidityPct: 60 }) },
+        { instanceId: 'comp_c6_led', defId: 'led_green', x: 548, y: 382, rotation: 0, params: { color: '#22c55e', forwardVoltage: 2.1 }, runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }) },
+      ],
+      wires: [
+        { id: 'wc6_1', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wc6_2', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wc6_3', fromRef: 'board:3', toRef: 'bb:B_6', color: '#3b82f6' },
+        { id: 'wc6_4', fromRef: 'bb:B_7', toRef: 'bb:TN_7', color: '#1e293b' },
+        { id: 'wc6_5', fromRef: 'bb:B_11', toRef: 'bb:TP_11', color: '#ef4444' },
+        { id: 'wc6_6', fromRef: 'board:5', toRef: 'bb:B_12', color: '#0ea5e9' },
+        { id: 'wc6_7', fromRef: 'bb:B_13', toRef: 'bb:TN_13', color: '#1e293b' },
+        { id: 'wc6_8', fromRef: 'board:8', toRef: 'bb:B_18', color: '#22c55e' },
+        { id: 'wc6_9', fromRef: 'bb:B_19', toRef: 'bb:TN_19', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'esp32_cam_pir_flash',
+    titleMs: 'ESP32-CAM — Pengesan Gerakan PIR + Lampu Flash GPIO 4',
+    titleEn: 'ESP32-CAM — PIR Motion Trigger + GPIO 4 Flash LED',
+    descriptionMs: 'Mengaktifkan Flash LED (GPIO 4) dan buzzer amaran apabila sensor PIR (GPIO 13) mengesan gerakan.',
+    descriptionEn: 'Triggers the Flash LED (GPIO 4) and buzzer alert when PIR motion sensor (GPIO 13) fires.',
+    boardId: 'esp32_cam',
+    boardIds: ['esp32_cam', 'esp32', 'esp32_wroom_32'],
+    family: 'esp32',
+    files: [
+      {
+        name: 'ESP32CAM_MotionFlash.ino',
+        content: `// ESP32-CAM AI-Thinker — Kamera Keselamatan dengan PIR & Flash
+const int PIR_PIN = 13;
+const int FLASH_PIN = 4;
+const int BUZ_PIN = 12;
+
+void setup() {
+  pinMode(PIR_PIN, INPUT);
+  pinMode(FLASH_PIN, OUTPUT);
+  pinMode(BUZ_PIN, OUTPUT);
+  Serial.begin(115200);
+  Serial.println("ESP32-CAM PIR Sedia!");
+}
+
+void loop() {
+  if (digitalRead(PIR_PIN) == HIGH) {
+    digitalWrite(FLASH_PIN, HIGH);
+    tone(BUZ_PIN, 1800, 120);
+    Serial.println("GERAKAN DIKESAN -> SNAP FOTO + FLASH!");
+  } else {
+    digitalWrite(FLASH_PIN, LOW);
+  }
+  delay(200);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_cam_pir', defId: 'pir', x: 360, y: 384, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_cam_led', defId: 'led_red', x: 472, y: 382, rotation: 0, params: { color: '#f8fafc', forwardVoltage: 2.8 }, runtimeState: defaultRuntimeState({ color: '#f8fafc', forwardVoltage: 2.8 }) },
+        { instanceId: 'comp_cam_buz', defId: 'buzzer_passive', x: 542, y: 382, rotation: 0, params: { defaultFreqHz: 1800 }, runtimeState: defaultRuntimeState({ defaultFreqHz: 1800 }) },
+      ],
+      wires: [
+        { id: 'wcam1', fromRef: 'board:5V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wcam2', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wcam3', fromRef: 'bb:B_5', toRef: 'bb:TP_5', color: '#ef4444' },
+        { id: 'wcam4', fromRef: 'board:13', toRef: 'bb:B_6', color: '#eab308' },
+        { id: 'wcam5', fromRef: 'bb:B_7', toRef: 'bb:TN_7', color: '#1e293b' },
+        { id: 'wcam6', fromRef: 'board:4', toRef: 'bb:B_13', color: '#f8fafc' },
+        { id: 'wcam7', fromRef: 'bb:B_14', toRef: 'bb:TN_14', color: '#1e293b' },
+        { id: 'wcam8', fromRef: 'board:12', toRef: 'bb:B_17', color: '#f97316' },
+        { id: 'wcam9', fromRef: 'bb:B_19', toRef: 'bb:TN_19', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'esp8266_nodemcu_oled',
+    titleMs: 'NodeMCU ESP8266 — OLED I2C (4/5) + Sensor Cahaya LDR',
+    titleEn: 'NodeMCU ESP8266 — I2C OLED (4/5) + LDR Light Meter',
+    descriptionMs: 'Membaca keamatan cahaya pada pin A0 ESP8266 dan memaparkan bacaan di skrin OLED SSD1306.',
+    descriptionEn: 'Reads LDR light level on ESP8266 A0 and displays live lux telemetry on OLED SSD1306.',
+    boardId: 'esp8266',
+    boardIds: ['esp8266'],
+    family: 'other',
+    files: [
+      {
+        name: 'ESP8266_OLED_LDR.ino',
+        content: `// NodeMCU ESP8266 — Meter Cahaya LDR + Skrin OLED (SDA=4, SCL=5)
+#include <Wire.h>
+#include <Adafruit_SSD1306.h>
+
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(2, OUTPUT);
+  display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  display.clearDisplay();
+  display.println("NodeMCU ESP8266");
+}
+
+void loop() {
+  int lux = analogRead(A0);
+  digitalWrite(2, lux < 450 ? HIGH : LOW);
+
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println("ESP8266 METER");
+  display.setCursor(0, 16);
+  display.print("Cahaya A0: ");
+  display.println(lux);
+  display.setCursor(0, 32);
+  display.println(lux < 450 ? "Status: GELAP" : "Status: CERAH");
+
+  Serial.print("ESP8266 A0 = ");
+  Serial.println(lux);
+  delay(400);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_8266_oled', defId: 'oled_ssd1306', x: 357, y: 368, rotation: 0, params: { address: '0x3C' }, runtimeState: defaultRuntimeState({ address: '0x3C' }) },
+        { instanceId: 'comp_8266_ldr', defId: 'ldr', x: 486, y: 384, rotation: 0, params: { lightPct: 60 }, runtimeState: defaultRuntimeState({ lightPct: 60 }) },
+        { instanceId: 'comp_8266_led', defId: 'led_blue', x: 554, y: 382, rotation: 0, params: { color: '#3b82f6', forwardVoltage: 3.0 }, runtimeState: defaultRuntimeState({ color: '#3b82f6', forwardVoltage: 3.0 }) },
+      ],
+      wires: [
+        { id: 'w82_1', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'w82_2', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'w82_3', fromRef: 'bb:B_7', toRef: 'bb:TN_7', color: '#1e293b' },
+        { id: 'w82_4', fromRef: 'bb:B_8', toRef: 'bb:TP_8', color: '#ef4444' },
+        { id: 'w82_5', fromRef: 'board:5', toRef: 'bb:B_9', color: '#eab308' },
+        { id: 'w82_6', fromRef: 'board:4', toRef: 'bb:B_10', color: '#22c55e' },
+        { id: 'w82_7', fromRef: 'bb:B_14', toRef: 'bb:TP_14', color: '#ef4444' },
+        { id: 'w82_8', fromRef: 'board:A0', toRef: 'bb:B_15', color: '#a855f7' },
+        { id: 'w82_9', fromRef: 'board:2', toRef: 'bb:B_18', color: '#3b82f6' },
+        { id: 'w82_10', fromRef: 'bb:B_19', toRef: 'bb:TN_19', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'bluepill_stm32_ultrasonic',
+    titleMs: 'STM32 Blue Pill — Ultrasonik HC-SR04 + LED Amaran',
+    titleEn: 'STM32 Blue Pill — Ultrasonic HC-SR04 + Alert LED',
+    descriptionMs: 'Mengukur jarak objek pada STM32F103 (Trig=8, Echo=9) dan menyalakan LED amaran pada Pin 13.',
+    descriptionEn: 'Measures distance on STM32F103 (Trig=8, Echo=9) and drives status LED on Pin 13.',
+    boardId: 'bluepill',
+    boardIds: ['bluepill'],
+    family: 'other',
+    files: [
+      {
+        name: 'STM32_BluePill_Sonar.ino',
+        content: `// STM32 Blue Pill (STM32F103C8T6) — Pengukur Jarak HC-SR04
+const int TRIG = 8;
+const int ECHO = 9;
+const int LED_PIN = 13;
+
+void setup() {
+  pinMode(TRIG, OUTPUT);
+  pinMode(ECHO, INPUT);
+  pinMode(LED_PIN, OUTPUT);
+  Serial.begin(115200);
+  Serial.println("STM32 Blue Pill Sonar Sedia!");
+}
+
+void loop() {
+  digitalWrite(TRIG, LOW);
+  delayMicroseconds(2);
+  digitalWrite(TRIG, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(TRIG, LOW);
+
+  long dur = pulseIn(ECHO, HIGH);
+  float cm = dur * 0.034 / 2;
+  Serial.print("STM32 Jarak: ");
+  Serial.print(cm);
+  Serial.println(" cm");
+
+  digitalWrite(LED_PIN, cm < 30 ? HIGH : LOW);
+  delay(250);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_bp_us', defId: 'hcsr04', x: 381, y: 388, rotation: 0, params: { distanceCm: 25 }, runtimeState: defaultRuntimeState({ distanceCm: 25 }) },
+        { instanceId: 'comp_bp_led', defId: 'led_red', x: 554, y: 382, rotation: 0, params: { color: '#ef4444', forwardVoltage: 2.0 }, runtimeState: defaultRuntimeState({ color: '#ef4444', forwardVoltage: 2.0 }) },
+      ],
+      wires: [
+        { id: 'wbp1', fromRef: 'board:5V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wbp2', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wbp3', fromRef: 'bb:B_8', toRef: 'bb:TP_8', color: '#ef4444' },
+        { id: 'wbp4', fromRef: 'board:8', toRef: 'bb:B_9', color: '#22c55e' },
+        { id: 'wbp5', fromRef: 'board:9', toRef: 'bb:B_10', color: '#eab308' },
+        { id: 'wbp6', fromRef: 'bb:B_11', toRef: 'bb:TN_11', color: '#1e293b' },
+        { id: 'wbp7', fromRef: 'board:13', toRef: 'bb:B_18', color: '#ef4444' },
+        { id: 'wbp8', fromRef: 'bb:B_19', toRef: 'bb:TN_19', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'teensy_rgb_pot',
+    titleMs: 'Teensy 4.0 / 4.1 — Kawalan PWM LED RGB + Potentiometer',
+    titleEn: 'Teensy 4.0 / 4.1 — High-Speed PWM RGB LED + Potentiometer',
+    descriptionMs: 'Menukar warna LED RGB (pin 3, 4, 5) dan sudut servo menggunakan pemutar potentiometer pada pin A0.',
+    descriptionEn: 'Blends RGB LED channels (pins 3, 4, 5) and prints ADC telemetry from A0 on Teensy.',
+    boardId: 'teensy_40',
+    boardIds: ['teensy_40', 'teensy_41'],
+    family: 'other',
+    files: [
+      {
+        name: 'Teensy_PWM_RGB.ino',
+        content: `// Teensy 4.0 / 4.1 — Pengawal Warna PWM Pantas
+const int POT = A0;
+const int R_PIN = 3;
+const int G_PIN = 4;
+const int B_PIN = 5;
+
+void setup() {
+  pinMode(R_PIN, OUTPUT);
+  pinMode(G_PIN, OUTPUT);
+  pinMode(B_PIN, OUTPUT);
+  Serial.begin(115200);
+}
+
+void loop() {
+  int raw = analogRead(POT);
+  int rVal = map(raw, 0, 1023, 0, 255);
+  int bVal = 255 - rVal;
+  analogWrite(R_PIN, rVal);
+  analogWrite(G_PIN, 64);
+  analogWrite(B_PIN, bVal);
+
+  Serial.print("Teensy A0=");
+  Serial.println(raw);
+  delay(100);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_tn_pot', defId: 'potentiometer', x: 356, y: 386, rotation: 0, params: { maxOhm: 10000, knobPct: 50 }, runtimeState: defaultRuntimeState({ knobPct: 50 }) },
+        { instanceId: 'comp_tn_rgb', defId: 'led_rgb', x: 472, y: 380, rotation: 0, params: { commonCathode: true }, runtimeState: defaultRuntimeState() },
+      ],
+      wires: [
+        { id: 'wtn1', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wtn2', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wtn3', fromRef: 'bb:B_5', toRef: 'bb:TP_5', color: '#ef4444' },
+        { id: 'wtn4', fromRef: 'bb:B_6', toRef: 'board:A0', color: '#eab308' },
+        { id: 'wtn5', fromRef: 'bb:B_7', toRef: 'bb:TN_7', color: '#1e293b' },
+        { id: 'wtn6', fromRef: 'board:3', toRef: 'bb:B_13', color: '#ef4444' },
+        { id: 'wtn7', fromRef: 'bb:B_14', toRef: 'bb:TN_14', color: '#1e293b' },
+        { id: 'wtn8', fromRef: 'board:4', toRef: 'bb:B_15', color: '#22c55e' },
+        { id: 'wtn9', fromRef: 'board:5', toRef: 'bb:B_16', color: '#3b82f6' },
+      ],
+    },
+  },
+  {
+    id: 'mega_due_oled_lcd',
+    titleMs: 'Mega 2560 / Due / GIGA — Skrin OLED I2C (20/21) + Buzzer',
+    titleEn: 'Mega 2560 / Due / GIGA — I2C OLED (20/21) + Buzzer Monitor',
+    descriptionMs: 'Menggunakan pin I2C Mega/Due (SDA=20, SCL=21) bersama OLED SSD1306, Butang, dan Buzzer amaran.',
+    descriptionEn: 'Uses Mega/Due native I2C pins (SDA=20, SCL=21) with SSD1306 OLED, Pushbutton, and Buzzer.',
+    boardId: 'mega2560',
+    boardIds: ['mega2560', 'due', 'giga_r1_wifi'],
+    family: 'arduino',
+    files: [
+      {
+        name: 'Mega_Due_OLED_Status.ino',
+        content: `// Arduino Mega 2560 / Due / GIGA R1 — OLED I2C (Pin 20/21) + Butang
+#include <Wire.h>
+#include <Adafruit_SSD1306.h>
+
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+const int BTN_PIN = 4;
+const int BUZ_PIN = 8;
+
+void setup() {
+  pinMode(BTN_PIN, INPUT_PULLUP);
+  pinMode(BUZ_PIN, OUTPUT);
+  Serial.begin(115200);
+  display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+}
+
+void loop() {
+  bool pressed = digitalRead(BTN_PIN) == LOW;
+  display.clearDisplay();
+  display.setCursor(0, 0);
+  display.println("MEGA / DUE I2C");
+  display.setCursor(0, 18);
+  display.println(pressed ? "STATUS: AMARAN!" : "STATUS: NORMAL");
+  if (pressed) {
+    tone(BUZ_PIN, 1200, 100);
+    Serial.println("Butang Amaran Ditekan!");
+  }
+  delay(180);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_md_oled', defId: 'oled_ssd1306', x: 357, y: 368, rotation: 0, params: { address: '0x3C' }, runtimeState: defaultRuntimeState({ address: '0x3C' }) },
+        { instanceId: 'comp_md_btn', defId: 'pushbutton', x: 472, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_md_buz', defId: 'buzzer_passive', x: 540, y: 382, rotation: 0, params: { defaultFreqHz: 1200 }, runtimeState: defaultRuntimeState({ defaultFreqHz: 1200 }) },
+      ],
+      wires: [
+        { id: 'wmd1', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wmd2', fromRef: 'board:5V', toRef: 'bb:TP_2', color: '#ef4444' },
+        { id: 'wmd3', fromRef: 'bb:TN_3', toRef: 'bb:BN_3', color: '#1e293b' },
+        { id: 'wmd4', fromRef: 'bb:B_7', toRef: 'bb:TN_7', color: '#1e293b' },
+        { id: 'wmd5', fromRef: 'bb:B_8', toRef: 'bb:TP_8', color: '#ef4444' },
+        { id: 'wmd6', fromRef: 'board:21', toRef: 'bb:B_9', color: '#eab308' },
+        { id: 'wmd7', fromRef: 'board:20', toRef: 'bb:B_10', color: '#22c55e' },
+        { id: 'wmd8', fromRef: 'board:4', toRef: 'bb:B_13', color: '#3b82f6' },
+        { id: 'wmd9', fromRef: 'bb:I_13', toRef: 'bb:BN_13', color: '#1e293b' },
+        { id: 'wmd10', fromRef: 'board:8', toRef: 'bb:B_17', color: '#f97316' },
+        { id: 'wmd11', fromRef: 'bb:B_19', toRef: 'bb:TN_19', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'pico_w_button_buzzer',
+    titleMs: 'Raspberry Pi Pico / Pico W — Butang + Buzzer + LED',
+    titleEn: 'Raspberry Pi Pico / Pico W — Pushbutton + Buzzer + LED',
+    descriptionMs: 'Skrip MicroPython untuk mengawal LED (GP15) & Buzzer (GP14) dengan butang tekan (GP16).',
+    descriptionEn: 'MicroPython script controlling an LED (GP15) and Buzzer (GP14) using a pushbutton (GP16).',
+    boardId: 'pico_w',
+    boardIds: ['pico', 'pico_w'],
+    family: 'other',
+    files: [
+      {
+        name: 'main.py',
+        content: `# MicroPython untuk Raspberry Pi Pico / Pico W
+from machine import Pin
+import time
+
+btn = Pin(16, Pin.IN, Pin.PULL_UP)
+led = Pin(15, Pin.OUT)
+buz = Pin(14, Pin.OUT)
+
+print("Pico / Pico W Butang & Buzzer Sedia!")
+
+while True:
+    if btn.value() == 0:
+        led.value(1)
+        buz.value(1)
+        print("BUTANG DITEKAN!")
+    else:
+        led.value(0)
+        buz.value(0)
+    time.sleep_ms(80)
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_pw_btn', defId: 'pushbutton', x: 366, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_pw_led', defId: 'led_red', x: 472, y: 382, rotation: 0, params: { color: '#ef4444', forwardVoltage: 2.0 }, runtimeState: defaultRuntimeState({ color: '#ef4444', forwardVoltage: 2.0 }) },
+        { instanceId: 'comp_pw_buz', defId: 'buzzer_active', x: 540, y: 382, rotation: 0, params: { active: true }, runtimeState: defaultRuntimeState({ active: true }) },
+      ],
+      wires: [
+        { id: 'wpw1', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
+        { id: 'wpw2', fromRef: 'bb:TN_3', toRef: 'bb:BN_3', color: '#1e293b' },
+        { id: 'wpw3', fromRef: 'board:16', toRef: 'bb:B_6', color: '#3b82f6' },
+        { id: 'wpw4', fromRef: 'bb:I_6', toRef: 'bb:BN_6', color: '#1e293b' },
+        { id: 'wpw5', fromRef: 'board:15', toRef: 'bb:B_13', color: '#ef4444' },
+        { id: 'wpw6', fromRef: 'bb:B_14', toRef: 'bb:TN_14', color: '#1e293b' },
+        { id: 'wpw7', fromRef: 'board:14', toRef: 'bb:B_17', color: '#f97316' },
+        { id: 'wpw8', fromRef: 'bb:B_19', toRef: 'bb:TN_19', color: '#1e293b' },
+      ],
+    },
+  },
 ];
+
+export function getExamplesForBoard(board: BoardDefinition): BuiltInExample[] {
+  return BUILTIN_EXAMPLES.filter((ex) => isExampleForBoard(ex, board));
+}
+

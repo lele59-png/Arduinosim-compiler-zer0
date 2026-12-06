@@ -175,14 +175,20 @@ export const Simulator2DCanvas: React.FC = () => {
     return () => cancelAnimationFrame(raf);
   }, [state.simRunning, state.simPaused]);
 
-  // Responsive ResizeObserver + initial fit
+  const userAdjustedViewRef = useRef(false);
+  const lastContainerSizeRef = useRef({ w: 0, h: 0 });
+  const pushBtnPressRef = useRef<{ compId: string; downAt: number } | null>(null);
+  const pushBtnReleaseTimerRef = useRef<number | null>(null);
+
+  // Responsive ResizeObserver + initial/orientation fit
   const fitView = useCallback(
-    (w = canvasSize.w, h = canvasSize.h, targetZoomMultiplier = 1) => {
+    (w = canvasSize.w, h = canvasSize.h, targetZoomMultiplier = 1, resetAdjusted = true) => {
       if (w <= 10 || h <= 10) return;
       const fitScale = Math.min((w - 28) / WORLD_W, (h - 28) / WORLD_H);
       const nextZoom = Math.max(0.35, Math.min(2.6, fitScale * targetZoomMultiplier));
       const worldCenterX = WORLD_MIN_X + WORLD_W / 2;
       const worldCenterY = WORLD_MIN_Y + WORLD_H / 2;
+      if (resetAdjusted) userAdjustedViewRef.current = false;
       setZoom(nextZoom);
       setPan({
         x: w / 2 - worldCenterX * nextZoom,
@@ -194,6 +200,7 @@ export const Simulator2DCanvas: React.FC = () => {
 
   const centerView = useCallback(
     (w = canvasSize.w, h = canvasSize.h) => {
+      userAdjustedViewRef.current = false;
       const worldCenterX = WORLD_MIN_X + WORLD_W / 2;
       const worldCenterY = WORLD_MIN_Y + WORLD_H / 2;
       setPan({
@@ -213,14 +220,25 @@ export const Simulator2DCanvas: React.FC = () => {
         const w = Math.max(120, Math.round(entry.contentRect.width));
         const h = Math.max(120, Math.round(entry.contentRect.height));
         setCanvasSize({ w, h });
+        const prev = lastContainerSizeRef.current;
+        const significantChange = Math.abs(w - prev.w) > 32 || Math.abs(h - prev.h) > 32;
         if (!initialFitDoneRef.current) {
           initialFitDoneRef.current = true;
-          fitView(w, h, 1);
+          lastContainerSizeRef.current = { w, h };
+          fitView(w, h, 1, true);
+        } else if (significantChange && !userAdjustedViewRef.current) {
+          lastContainerSizeRef.current = { w, h };
+          fitView(w, h, 1, false);
         }
       }
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (pushBtnReleaseTimerRef.current) {
+        window.clearTimeout(pushBtnReleaseTimerRef.current);
+      }
+    };
   }, [fitView]);
 
   const screenToWorld = useCallback(
@@ -250,7 +268,7 @@ export const Simulator2DCanvas: React.FC = () => {
     }
   }, [selectedCompId, state.components]);
 
-  // Hit-testing helpers
+  // Hit-testing helpers (respects rotation!)
   const findPinAtWorld = useCallback(
     (wx: number, wy: number): string | null => {
       for (const bp of getBoardPins(selectedBoard)) {
@@ -276,7 +294,19 @@ export const Simulator2DCanvas: React.FC = () => {
         const comp = state.components[i];
         const def = state.definitions.find((d) => d.id === comp.defId);
         if (!def) continue;
-        if (wx >= comp.x - 4 && wx <= comp.x + def.width + 4 && wy >= comp.y - 4 && wy <= comp.y + def.height + 4) {
+        const cx = comp.x + def.width / 2;
+        const cy = comp.y + def.height / 2;
+        const rad = -((comp.rotation ?? 0) * Math.PI) / 180;
+        const dx = wx - cx;
+        const dy = wy - cy;
+        const lx = cx + dx * Math.cos(rad) - dy * Math.sin(rad);
+        const ly = cy + dx * Math.sin(rad) + dy * Math.cos(rad);
+        if (
+          lx >= comp.x - 4 &&
+          lx <= comp.x + def.width + 4 &&
+          ly >= comp.y - 4 &&
+          ly <= comp.y + def.height + 4
+        ) {
           return comp.instanceId;
         }
       }
@@ -442,6 +472,25 @@ export const Simulator2DCanvas: React.FC = () => {
   }, [probedPinRef, selectedBoard.name, state.components, state.definitions, state.netlist]);
 
   // Pointer & Wheel Handlers
+  const releaseActivePushbutton = useCallback(() => {
+    const active = pushBtnPressRef.current;
+    if (!active) return;
+    pushBtnPressRef.current = null;
+    const elapsed = performance.now() - active.downAt;
+    const delayMs = Math.max(0, 180 - elapsed);
+    if (pushBtnReleaseTimerRef.current) {
+      window.clearTimeout(pushBtnReleaseTimerRef.current);
+    }
+    if (delayMs === 0) {
+      updateComponentRuntime(active.compId, (rt) => ({ ...rt, pressed: false }));
+    } else {
+      pushBtnReleaseTimerRef.current = window.setTimeout(() => {
+        updateComponentRuntime(active.compId, (rt) => ({ ...rt, pressed: false }));
+        pushBtnReleaseTimerRef.current = null;
+      }, delayMs);
+    }
+  }, [updateComponentRuntime]);
+
   const handlePointerDown: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
     setContextMenu(null);
     if (e.button === 2) return;
@@ -455,6 +504,15 @@ export const Simulator2DCanvas: React.FC = () => {
 
     if (compId && !pinRef) {
       const comp = state.components.find((c) => c.instanceId === compId);
+      const def = comp ? state.definitions.find((d) => d.id === comp.defId) : undefined;
+      if (def?.model === 'pushbutton') {
+        if (pushBtnReleaseTimerRef.current) {
+          window.clearTimeout(pushBtnReleaseTimerRef.current);
+          pushBtnReleaseTimerRef.current = null;
+        }
+        pushBtnPressRef.current = { compId, downAt: performance.now() };
+        updateComponentRuntime(compId, (rt) => ({ ...rt, pressed: true }));
+      }
       e.currentTarget.setPointerCapture(e.pointerId);
       pointerDragRef.current = {
         mode: 'COMP',
@@ -491,7 +549,13 @@ export const Simulator2DCanvas: React.FC = () => {
     if (drag.mode === 'COMP' && drag.compId) {
       const dx = sx - drag.startScreenX;
       const dy = sy - drag.startScreenY;
-      if (Math.hypot(dx, dy) > 4) drag.moved = true;
+      if (Math.hypot(dx, dy) > 5) {
+        drag.moved = true;
+        if (pushBtnPressRef.current?.compId === drag.compId) {
+          pushBtnPressRef.current = null;
+          updateComponentRuntime(drag.compId, (rt) => ({ ...rt, pressed: false }));
+        }
+      }
       if (drag.moved) {
         moveComponent(
           drag.compId,
@@ -504,7 +568,10 @@ export const Simulator2DCanvas: React.FC = () => {
     if (drag.mode === 'PAN') {
       const dx = sx - drag.startScreenX;
       const dy = sy - drag.startScreenY;
-      if (Math.hypot(dx, dy) > 4) drag.moved = true;
+      if (Math.hypot(dx, dy) > 4) {
+        drag.moved = true;
+        userAdjustedViewRef.current = true;
+      }
       if (drag.moved) {
         setPan({ x: drag.startPanX + dx, y: drag.startPanY + dy });
       }
@@ -516,6 +583,7 @@ export const Simulator2DCanvas: React.FC = () => {
   };
 
   const handlePointerUp: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
+    releaseActivePushbutton();
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -552,9 +620,7 @@ export const Simulator2DCanvas: React.FC = () => {
     if (compId) {
       const comp = state.components.find((c) => c.instanceId === compId);
       const def = comp ? state.definitions.find((d) => d.id === comp.defId) : undefined;
-      if (def?.model === 'pushbutton') {
-        updateComponentRuntime(compId, (rt) => ({ ...rt, pressed: !rt.pressed }));
-      } else if (def?.model === 'toggleswitch') {
+      if (def?.model === 'toggleswitch') {
         updateComponentRuntime(compId, (rt) => ({ ...rt, toggled: !rt.toggled }));
       }
       setSelectedCompId(compId);
@@ -577,6 +643,7 @@ export const Simulator2DCanvas: React.FC = () => {
 
   const handleWheel: React.WheelEventHandler<HTMLCanvasElement> = (e) => {
     e.preventDefault();
+    userAdjustedViewRef.current = true;
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -597,6 +664,7 @@ export const Simulator2DCanvas: React.FC = () => {
 
   const handleTouchMove: React.TouchEventHandler<HTMLCanvasElement> = (e) => {
     if (e.touches.length === 2 && pinchRef.current) {
+      userAdjustedViewRef.current = true;
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const d = Math.hypot(dx, dy);
@@ -903,6 +971,7 @@ export const Simulator2DCanvas: React.FC = () => {
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={releaseActivePushbutton}
           onWheel={handleWheel}
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}

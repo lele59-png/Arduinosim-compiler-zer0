@@ -7,6 +7,7 @@
   --ide-panel-surface: #ffffff;
   --ide-header-surface: #f8fafc;
   --ide-editor-bg: #ffffff;
+  --ide-gutter-bg: #f1f5f9;
   --ide-canvas-bench: #e2e8f0;
   --ide-border-subtle: #cbd5e1;
   --ide-accent: #0d9488;
@@ -18,6 +19,7 @@
   --ide-panel-surface: #111927;
   --ide-header-surface: #162032;
   --ide-editor-bg: #0d1522;
+  --ide-gutter-bg: #0a101b;
   --ide-canvas-bench: #0a101b;
   --ide-border-subtle: #243249;
   --ide-accent: #14b8a6;
@@ -28,6 +30,7 @@
   --ide-panel-surface: #121216;
   --ide-header-surface: #1a1215;
   --ide-editor-bg: #0c0c0f;
+  --ide-gutter-bg: #100b0e;
   --ide-canvas-bench: #08080a;
   --ide-border-subtle: #3f1d24;
   --ide-accent: #dc2626;

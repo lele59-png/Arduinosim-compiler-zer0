@@ -7,6 +7,7 @@ import {
   Cpu,
   FolderOpen,
   GraduationCap,
+  Home,
   Maximize2,
   Pause,
   Play,
@@ -24,6 +25,7 @@ export const IdeTopBar: React.FC = () => {
     state,
     selectedBoard,
     t,
+    openMainMenuSection,
     setActiveModal,
     setShowTeaching,
     setShowHardwareUpload,
@@ -42,6 +44,17 @@ export const IdeTopBar: React.FC = () => {
 
   return (
     <header className="shrink-0 w-full bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] px-2.5 py-1.5 flex items-center gap-2 overflow-x-auto no-scrollbar select-none">
+      {/* Main Menu Button */}
+      <button
+        type="button"
+        onClick={() => openMainMenuSection('FILES')}
+        title={isMs ? 'Menu Utama (Fail, Example, GitHub, Settings)' : 'Main Menu'}
+        className="h-8 px-2.5 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-slate-300/70 dark:hover:bg-slate-700/80 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+      >
+        <Home className="w-3.5 h-3.5 text-[var(--ide-accent)]" />
+        <span className="hidden lg:inline">{isMs ? 'Menu' : 'Menu'}</span>
+      </button>
+
       {/* Brand */}
       <div className="flex items-center gap-2 shrink-0 pr-1">
         <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-teal-500 to-sky-500 flex items-center justify-center text-white shadow-sm">

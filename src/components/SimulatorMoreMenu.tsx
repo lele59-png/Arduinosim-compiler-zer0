@@ -2,8 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CopyPlus,
+  Download,
   Folder,
-  FolderOpen,
+  Home,
   MoreVertical,
   Smartphone,
   Trash2,
@@ -15,9 +16,10 @@ export const SimulatorMoreMenu: React.FC = () => {
     state,
     saveSimulatorToApk,
     saveSimulatorToStorageFolder,
+    exportSketchToDeviceStorage,
     duplicateSimulator,
     deleteSimulator,
-    setActiveModal,
+    openMainMenuSection,
   } = useIde();
 
   const [open, setOpen] = useState(false);
@@ -47,7 +49,7 @@ export const SimulatorMoreMenu: React.FC = () => {
       </button>
 
       {open && (
-        <div className="absolute right-0 top-9 z-40 w-60 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-xl py-1 text-xs">
+        <div className="absolute right-0 top-9 z-40 w-64 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-xl py-1 text-xs">
           <button
             type="button"
             onClick={() => {
@@ -57,7 +59,7 @@ export const SimulatorMoreMenu: React.FC = () => {
             className="w-full px-3 py-2 flex items-center gap-2 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
           >
             <Smartphone className="w-4 h-4 text-teal-500 shrink-0" />
-            <span className="flex-1">{isMs ? 'Simpan di APK' : 'Save in APK'}</span>
+            <span className="flex-1">{isMs ? 'Simpan di App' : 'Save in App'}</span>
             {state.currentSaveLocation === 'APK' && <Check className="w-3.5 h-3.5 text-teal-500" />}
           </button>
 
@@ -71,11 +73,23 @@ export const SimulatorMoreMenu: React.FC = () => {
           >
             <Folder className="w-4 h-4 text-sky-500 shrink-0" />
             <span className="flex-1">
-              {isMs ? 'Simpan di Storan (arduinosim/)' : 'Save in Storage (arduinosim/)'}
+              {isMs ? 'Simpan di Storan (Android/ArduinoSim Droid)' : 'Save in Storage (Android/ArduinoSim Droid)'}
             </span>
             {state.currentSaveLocation === 'STORAGE_ARDUINOSIM' && (
               <Check className="w-3.5 h-3.5 text-teal-500" />
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              void exportSketchToDeviceStorage();
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
+          >
+            <Download className="w-4 h-4 text-emerald-500 shrink-0" />
+            <span>{isMs ? 'Muat Turun Fail Storan' : 'Save File to Disk'}</span>
           </button>
 
           <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
@@ -96,12 +110,12 @@ export const SimulatorMoreMenu: React.FC = () => {
             type="button"
             onClick={() => {
               setOpen(false);
-              setActiveModal('SKETCHES');
+              openMainMenuSection('FILES');
             }}
             className="w-full px-3 py-2 flex items-center gap-2 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
           >
-            <FolderOpen className="w-4 h-4 shrink-0" />
-            <span>{isMs ? 'Main Menu (Senarai Simulator)' : 'Main Menu (Simulators)'}</span>
+            <Home className="w-4 h-4 shrink-0 text-[var(--ide-accent)]" />
+            <span>{isMs ? 'Menu Utama (Fail Simulator)' : 'Main Menu (Simulator Files)'}</span>
           </button>
 
           <div className="my-1 border-t border-[var(--ide-border-subtle)]" />

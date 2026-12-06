@@ -23,6 +23,7 @@ export interface NetEvaluationContext {
   lcdParallelState: LcdDisplayState;
   oledLines: string[];
   buzzerStateByPin: Record<string, BuzzerState>;
+  dtMs?: number;
 }
 
 const round1 = (v: number): number => Math.round(v * 10) / 10;
@@ -147,22 +148,27 @@ export function evaluateComponentBehavior(
       const speedScale =
         enaV !== null ? (enaV > 1.5 ? (enaPwm > 0 && enaPwm < 1 ? enaPwm : 1) : 0) : 1;
       const maxRpm = Number(comp.params.maxRpm ?? 240);
+      const dtSec = Math.max(0, ctx.dtMs ?? 0) / 1000;
       if (vcc !== null && vcc >= 3 && gnd !== null && gnd < 1) {
+        let rpm = 0;
+        let currentMa = 5;
         if (in1 > 2 && in2 < 1) {
-          return {
-            ...prev,
-            rpm: Math.round(maxRpm * speedScale),
-            currentMa: Math.round(110 * speedScale),
-          };
+          rpm = Math.round(maxRpm * speedScale);
+          currentMa = Math.round(110 * speedScale);
+        } else if (in2 > 2 && in1 < 1) {
+          rpm = -Math.round(maxRpm * speedScale);
+          currentMa = Math.round(110 * speedScale);
         }
-        if (in2 > 2 && in1 < 1) {
-          return {
-            ...prev,
-            rpm: -Math.round(maxRpm * speedScale),
-            currentMa: Math.round(110 * speedScale),
-          };
-        }
-        return { ...prev, rpm: 0, currentMa: 5 };
+        const nextAngle =
+          dtSec > 0 && rpm !== 0
+            ? (((prev.angleDeg + rpm * 6 * dtSec) % 360) + 360) % 360
+            : prev.angleDeg;
+        return {
+          ...prev,
+          rpm,
+          angleDeg: nextAngle,
+          currentMa,
+        };
       }
       return { ...prev, rpm: 0, currentMa: 0 };
     }
@@ -298,7 +304,7 @@ export function evaluateComponentBehavior(
       const activeCoils = in1 + in2 + in3 + in4;
       if (vcc !== null && vcc >= 3 && gnd !== null && gnd < 1 && activeCoils > 0) {
         const phase = in1 + in2 * 2 + in3 * 4 + in4 * 8;
-        const stepDelta = phase % 2 === 0 ? 4 : 6;
+        const stepDelta = (ctx.dtMs ?? 0) > 0 ? (phase % 2 === 0 ? 4 : 6) : 0;
         return {
           ...prev,
           angleDeg: (prev.angleDeg + stepDelta) % 360,

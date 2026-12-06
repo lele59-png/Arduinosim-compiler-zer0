@@ -1,47 +1,66 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Crosshair,
   Grid,
+  Hand,
   Maximize2,
+  MousePointer,
   RotateCcw,
+  RotateCw,
 } from 'lucide-react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
-  BB_COLS,
-  BB_HEIGHT,
-  BB_ORIGIN_X,
-  BB_ORIGIN_Y,
-  BB_PITCH,
-  BB_WIDTH,
   BOARD_H,
   BOARD_W,
   BOARD_X,
   BOARD_Y,
-  getBoardPins,
 } from '../sim/breadboardLayout';
 import { useIde } from '../state/useIdeStore';
-import { parseHexColor, resolvePinWorldPos, withAlpha } from './componentArtworkCanvas';
+import {
+  buildBreadboard3D,
+  buildComponent3D,
+  buildMcuBoard3D,
+  buildWires3DGroup,
+  disposeObject3D,
+  SCALE_3D,
+  toSceneX,
+  toSceneZ,
+  updateMcuBoard3D,
+  WORLD_CENTER_X,
+  WORLD_CENTER_Y,
+  type Board3DHandle,
+  type Component3DHandle,
+  type Wire3DHandle,
+} from './sim3d/componentMeshes';
+import {
+  createWorkbenchBumpTexture,
+  createWorkbenchMatTexture,
+  detectSoftwareWebGl,
+} from './sim3d/texturesAndMaterials';
 import { SimulationTransportBar } from './SimulationTransportBar';
 import { SimulatorMoreMenu } from './SimulatorMoreMenu';
 
-interface Vec3 {
-  x: number;
-  y: number;
-  z: number;
-}
-
 type ViewPreset = 'ISO' | 'TOP' | 'SIDE' | 'BOARD';
+type PointerMode3D = 'ORBIT' | 'MOVE';
 
-const PRESET_ANGLES: Record<ViewPreset, { yaw: number; pitch: number; centerX?: number; centerY?: number }> = {
-  ISO: { yaw: 0.42, pitch: 0.72 },
-  TOP: { yaw: 0.0, pitch: 1.48 },
-  SIDE: { yaw: 1.32, pitch: 0.36 },
-  BOARD: { yaw: -0.35, pitch: 0.85, centerX: BOARD_X + BOARD_W / 2, centerY: BOARD_Y + BOARD_H / 2 },
+const PRESET_OFFSETS: Record<ViewPreset, THREE.Vector3> = {
+  ISO: new THREE.Vector3(11, 24, 27),
+  TOP: new THREE.Vector3(0, 39, 0.08),
+  SIDE: new THREE.Vector3(31, 12, 15),
+  BOARD: new THREE.Vector3(-2, 12.5, 11.5),
 };
 
-const WORLD_CENTER_X = 410;
-const WORLD_CENTER_Y = 415;
-const SCENE_SPAN_W = 790;
-const SCENE_SPAN_H = 420;
+// Pre-allocated scratch helpers (never allocate inside animation loop)
+const _scratchBox = new THREE.Box3();
+const _scratchCenter = new THREE.Vector3();
+const _scratchSize = new THREE.Vector3();
+const _scratchDir = new THREE.Vector3();
+const _scratchPulsePos = new THREE.Vector3();
+const _dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.7);
+const _dragIntersect = new THREE.Vector3();
 
 export const Simulator3DCanvas: React.FC = () => {
   const {
@@ -50,99 +69,880 @@ export const Simulator3DCanvas: React.FC = () => {
     t,
     setSimViewMode,
     updateComponentRuntime,
+    moveComponent,
+    snapComponentToHole,
+    rotateComponent,
   } = useIde();
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const [size, setSize] = useState({ w: 800, h: 480 });
-
-  const [yaw, setYaw] = useState(PRESET_ANGLES.ISO.yaw);
-  const [pitch, setPitch] = useState(PRESET_ANGLES.ISO.pitch);
-  const [zoom, setZoom] = useState(1.0);
-  const [focusCenter, setFocusCenter] = useState({ x: WORLD_CENTER_X, y: WORLD_CENTER_Y });
-  const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+  const mountRef = useRef<HTMLDivElement | null>(null);
   const [activePreset, setActivePreset] = useState<ViewPreset>('ISO');
-  const [pulsePhase, setPulsePhase] = useState(0);
+  const [pointerMode, setPointerMode] = useState<PointerMode3D>('ORBIT');
+  const [zoomPreset, setZoomPreset] = useState<number>(1);
+  const [selectedCompId, setSelectedCompId] = useState<string | null>(null);
+  const [webglError, setWebglError] = useState<string | null>(null);
+  const [contextLost, setContextLost] = useState(false);
 
-  const dragRef = useRef<{
-    active: boolean;
-    mode: 'ORBIT' | 'PAN';
-    sx: number;
-    sy: number;
-    startYaw: number;
-    startPitch: number;
-    startPanX: number;
-    startPanY: number;
-  }>({ active: false, mode: 'ORBIT', sx: 0, sy: 0, startYaw: 0, startPitch: 0, startPanX: 0, startPanY: 0 });
+  // Refs bridging React state -> imperative Three.js scene & rAF loop
+  const latestRef = useRef({
+    state,
+    selectedBoard,
+    selectedCompId,
+    pointerMode,
+    updateComponentRuntime,
+    moveComponent,
+    snapComponentToHole,
+  });
+  latestRef.current = {
+    state,
+    selectedBoard,
+    selectedCompId,
+    pointerMode,
+    updateComponentRuntime,
+    moveComponent,
+    snapComponentToHole,
+  };
 
-  const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const threeRef = useRef<{
+    renderer: THREE.WebGLRenderer;
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    controls: OrbitControls;
+    workbenchMat: THREE.MeshStandardMaterial;
+    workbenchTex: THREE.CanvasTexture;
+    hemiLight: THREE.HemisphereLight;
+    keyLight: THREE.DirectionalLight;
+    boardHandle: Board3DHandle | null;
+    breadboardGroup: THREE.Group;
+    componentsGroup: THREE.Group;
+    compMap: Map<string, { handle: Component3DHandle; defId: string; polarized?: boolean }>;
+    wiresGroup: THREE.Group | null;
+    wireHandles: Wire3DHandle[];
+    maxAniso: number;
+    isSoftwareGl: boolean;
+    dirty: boolean;
+    camTransition: {
+      active: boolean;
+      goalPos: THREE.Vector3;
+      goalTarget: THREE.Vector3;
+    };
+  } | null>(null);
+
+  const pushButtonTimerRef = useRef<number | null>(null);
+  const activePushIdRef = useRef<string | null>(null);
+
+  const schedulePushRelease = useCallback((compId: string, minHoldMs: number) => {
+    if (pushButtonTimerRef.current !== null) {
+      window.clearTimeout(pushButtonTimerRef.current);
+      pushButtonTimerRef.current = null;
+    }
+    const releaseNow = () => {
+      pushButtonTimerRef.current = null;
+      if (activePushIdRef.current === compId) {
+        activePushIdRef.current = null;
+      }
+      latestRef.current.updateComponentRuntime(compId, (rt) =>
+        rt.pressed ? { ...rt, pressed: false } : rt
+      );
+    };
+    if (minHoldMs <= 0) {
+      releaseNow();
+    } else {
+      pushButtonTimerRef.current = window.setTimeout(releaseNow, minHoldMs);
+    }
+  }, []);
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setSize({
-          w: Math.max(120, Math.round(entry.contentRect.width)),
-          h: Math.max(120, Math.round(entry.contentRect.height)),
+    return () => {
+      if (pushButtonTimerRef.current !== null) {
+        window.clearTimeout(pushButtonTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Initialize Three.js WebGL Scene
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const isSoftwareGl = detectSoftwareWebGl();
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: 'high-performance',
+        alpha: false,
+      });
+    } catch (err) {
+      setWebglError(err instanceof Error ? err.message : 'WebGL unavailable');
+      return;
+    }
+
+    setWebglError(null);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const initW = Math.max(120, container.clientWidth);
+    const initH = Math.max(120, container.clientHeight);
+    renderer.setSize(initW, initH, false);
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.display = 'block';
+    renderer.domElement.style.touchAction = 'none';
+    container.appendChild(renderer.domElement);
+
+    const maxAniso = isSoftwareGl ? 2 : Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    const isDark = latestRef.current.state.theme !== 'LIGHT';
+    const bgHex = isDark ? 0x0b1220 : 0xdbe4ee;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(bgHex);
+    scene.fog = new THREE.FogExp2(bgHex, 0.0075);
+
+    // Procedural Studio IBL Environment for crisp metallic & glossy clearcoat reflections
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmrem.fromScene(roomEnv, 0.04);
+    scene.environment = envTarget.texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    // 38 deg CAD lens prevents wide-angle corner warping when orbiting
+    const camera = new THREE.PerspectiveCamera(38, initW / initH, 0.1, 260);
+    const defaultTarget = new THREE.Vector3(-1.2, 0.45, 1.5);
+    camera.position.copy(defaultTarget).add(PRESET_OFFSETS.ISO);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.copy(defaultTarget);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.minDistance = 5.5;
+    controls.maxDistance = 75;
+    controls.maxPolarAngle = Math.PI * 0.465;
+    controls.screenSpacePanning = false;
+    controls.update();
+
+    // Studio 3-Point Lighting Setup (Warm Desk Key + Sky Hemisphere + Cool Rim + Front Bounce)
+    const hemiLight = new THREE.HemisphereLight(
+      isDark ? 0xe0f2fe : 0xf8fafc,
+      isDark ? 0x1e293b : 0x64748b,
+      isDark ? 0.78 : 0.9
+    );
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight(0xfff5e4, 2.25);
+    keyLight.position.set(16, 30, 18);
+    keyLight.target.position.set(-1.2, 0, 1.5);
+    scene.add(keyLight.target);
+    keyLight.castShadow = true;
+    const shadowRes = isSoftwareGl ? 1024 : 2048;
+    keyLight.shadow.mapSize.set(shadowRes, shadowRes);
+    keyLight.shadow.camera.left = -28;
+    keyLight.shadow.camera.right = 28;
+    keyLight.shadow.camera.top = 28;
+    keyLight.shadow.camera.bottom = -28;
+    keyLight.shadow.camera.near = 4;
+    keyLight.shadow.camera.far = 85;
+    keyLight.shadow.bias = -0.0004;
+    keyLight.shadow.normalBias = 0.024;
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.8);
+    rimLight.position.set(-20, 15, -18);
+    scene.add(rimLight);
+
+    const fillLight = new THREE.DirectionalLight(0xfef2f2, 0.35);
+    fillLight.position.set(0, 14, 26);
+    scene.add(fillLight);
+
+    // ESD Cutting-Mat Workbench Floor with micro-pebble bump relief
+    const workbenchTex = createWorkbenchMatTexture(isDark, maxAniso);
+    const workbenchBump = createWorkbenchBumpTexture(maxAniso);
+    const workbenchMat = new THREE.MeshStandardMaterial({
+      map: workbenchTex,
+      bumpMap: workbenchBump,
+      bumpScale: 0.015,
+      roughness: 0.84,
+      metalness: 0.05,
+    });
+    const workbenchPlane = new THREE.Mesh(new THREE.PlaneGeometry(150, 120), workbenchMat);
+    workbenchPlane.rotation.x = -Math.PI / 2;
+    workbenchPlane.position.y = -0.005;
+    workbenchPlane.receiveShadow = true;
+    scene.add(workbenchPlane);
+
+    // Breadboard + Dynamic Groups
+    const breadboardGroup = buildBreadboard3D(maxAniso);
+    scene.add(breadboardGroup);
+
+    const componentsGroup = new THREE.Group();
+    scene.add(componentsGroup);
+
+    const initialBoard = latestRef.current.selectedBoard;
+    const boardHandle = buildMcuBoard3D(initialBoard, maxAniso, isSoftwareGl);
+    scene.add(boardHandle.group);
+    updateMcuBoard3D(
+      boardHandle,
+      initialBoard,
+      latestRef.current.state.pinStates,
+      latestRef.current.state.netlist
+    );
+
+    const ctxObj = {
+      renderer,
+      scene,
+      camera,
+      controls,
+      workbenchMat,
+      workbenchTex,
+      hemiLight,
+      keyLight,
+      boardHandle,
+      breadboardGroup,
+      componentsGroup,
+      compMap: new Map<string, { handle: Component3DHandle; defId: string; polarized?: boolean }>(),
+      wiresGroup: null as THREE.Group | null,
+      wireHandles: [] as Wire3DHandle[],
+      maxAniso,
+      isSoftwareGl,
+      dirty: true,
+      camTransition: {
+        active: false,
+        goalPos: camera.position.clone(),
+        goalTarget: controls.target.clone(),
+      },
+    };
+    threeRef.current = ctxObj;
+
+    // Populate initial components & wires immediately
+    const syncInitial = () => {
+      const { state: st, selectedBoard: brd, selectedCompId: selId } = latestRef.current;
+      for (const comp of st.components) {
+        const def = st.definitions.find((d) => d.id === comp.defId);
+        if (!def) continue;
+        const handle = buildComponent3D(comp, def, maxAniso, isSoftwareGl);
+        handle.selectionRing.visible = comp.instanceId === selId;
+        handle.update(comp, def, st.simRunning);
+        componentsGroup.add(handle.group);
+        ctxObj.compMap.set(comp.instanceId, {
+          handle,
+          defId: comp.defId,
+          polarized: Boolean(comp.params.polarized ?? def.params.polarized),
         });
       }
+      const wg = buildWires3DGroup(st.wires, brd, st.components, st.definitions);
+      scene.add(wg.group);
+      ctxObj.wiresGroup = wg.group;
+      ctxObj.wireHandles = wg.handles;
+    };
+    syncInitial();
+
+    // User interaction cancels automated camera transition immediately
+    const onControlStart = () => {
+      ctxObj.camTransition.active = false;
+    };
+    const onControlChange = () => {
+      ctxObj.dirty = true;
+    };
+    controls.addEventListener('start', onControlStart);
+    controls.addEventListener('change', onControlChange);
+
+    // Context loss / restoration resilience
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      setContextLost(true);
+    };
+    const onContextRestored = () => {
+      setContextLost(false);
+      ctxObj.dirty = true;
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
+
+    // 3D Raycasting Interaction (Tap components + Smooth Drag-to-Move on Breadboard Plane)
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let pointerDownInfo: {
+      x: number;
+      y: number;
+      timeMs: number;
+      pushCompId: string | null;
+      dragCompId: string | null;
+      dragOffsetX: number;
+      dragOffsetZ: number;
+      pointerId: number;
+    } | null = null;
+
+    const updateNdc = (clientX: number, clientY: number): boolean => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      return true;
+    };
+
+    const getHitData = (clientX: number, clientY: number) => {
+      if (!updateNdc(clientX, clientY)) return null;
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObjects(componentsGroup.children, true);
+      for (const h of hits) {
+        const compId = h.object.userData?.interactCompId as string | undefined;
+        const kind = h.object.userData?.interactKind as string | undefined;
+        if (compId) {
+          return { compId, kind: kind || 'select', point: h.point };
+        }
+      }
+      return null;
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const hit = getHitData(e.clientX, e.clientY);
+      const wantDrag =
+        Boolean(hit) && (latestRef.current.pointerMode === 'MOVE' || e.shiftKey);
+
+      let dragCompId: string | null = null;
+      let dragOffsetX = 0;
+      let dragOffsetZ = 0;
+
+      if (wantDrag && hit) {
+        const entry = ctxObj.compMap.get(hit.compId);
+        if (entry && updateNdc(e.clientX, e.clientY)) {
+          raycaster.setFromCamera(pointerNdc, camera);
+          if (raycaster.ray.intersectPlane(_dragPlane, _dragIntersect)) {
+            dragCompId = hit.compId;
+            dragOffsetX = entry.handle.group.position.x - _dragIntersect.x;
+            dragOffsetZ = entry.handle.group.position.z - _dragIntersect.z;
+            setSelectedCompId(hit.compId);
+            controls.enabled = false;
+            renderer.domElement.setPointerCapture?.(e.pointerId);
+          }
+        }
+      }
+
+      const pushCompId = !dragCompId && hit?.kind === 'pushbutton' ? hit.compId : null;
+      if (pushCompId) {
+        activePushIdRef.current = pushCompId;
+        latestRef.current.updateComponentRuntime(pushCompId, (rt) =>
+          rt.pressed ? rt : { ...rt, pressed: true }
+        );
+      }
+
+      pointerDownInfo = {
+        x: e.clientX,
+        y: e.clientY,
+        timeMs: performance.now(),
+        pushCompId,
+        dragCompId,
+        dragOffsetX,
+        dragOffsetZ,
+        pointerId: e.pointerId,
+      };
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!pointerDownInfo || e.pointerId !== pointerDownInfo.pointerId) return;
+
+      if (pointerDownInfo.dragCompId) {
+        if (updateNdc(e.clientX, e.clientY)) {
+          raycaster.setFromCamera(pointerNdc, camera);
+          if (raycaster.ray.intersectPlane(_dragPlane, _dragIntersect)) {
+            const entry = ctxObj.compMap.get(pointerDownInfo.dragCompId);
+            if (entry) {
+              const nx = THREE.MathUtils.clamp(_dragIntersect.x + pointerDownInfo.dragOffsetX, -14, 18);
+              const nz = THREE.MathUtils.clamp(_dragIntersect.z + pointerDownInfo.dragOffsetZ, -14, 14);
+              entry.handle.group.position.set(nx, 0.7, nz);
+              ctxObj.dirty = true;
+            }
+          }
+        }
+        return;
+      }
+
+      if (pointerDownInfo.pushCompId) {
+        const dist = Math.hypot(e.clientX - pointerDownInfo.x, e.clientY - pointerDownInfo.y);
+        if (dist > 8) {
+          schedulePushRelease(pointerDownInfo.pushCompId, 0);
+          pointerDownInfo.pushCompId = null;
+        }
+      }
+    };
+
+    const finishPointer = (e: PointerEvent, cancelled: boolean) => {
+      if (!pointerDownInfo || e.pointerId !== pointerDownInfo.pointerId) return;
+      const info = pointerDownInfo;
+      pointerDownInfo = null;
+
+      if (info.dragCompId) {
+        controls.enabled = true;
+        try {
+          if (renderer.domElement.hasPointerCapture?.(e.pointerId)) {
+            renderer.domElement.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore if already released
+        }
+        const dist = Math.hypot(e.clientX - info.x, e.clientY - info.y);
+        if (!cancelled && dist > 4) {
+          const entry = ctxObj.compMap.get(info.dragCompId);
+          const comp = latestRef.current.state.components.find((c) => c.instanceId === info.dragCompId);
+          const def = comp
+            ? latestRef.current.state.definitions.find((d) => d.id === comp.defId)
+            : undefined;
+          if (entry && comp && def) {
+            const wx = entry.handle.group.position.x / SCALE_3D + WORLD_CENTER_X;
+            const wy = entry.handle.group.position.z / SCALE_3D + WORLD_CENTER_Y;
+            latestRef.current.moveComponent(comp.instanceId, wx - def.width / 2, wy - def.height / 2);
+            latestRef.current.snapComponentToHole(comp.instanceId);
+          }
+          return;
+        }
+      }
+
+      if (info.pushCompId) {
+        const heldMs = performance.now() - info.timeMs;
+        const remaining = cancelled ? 0 : Math.max(0, 180 - heldMs);
+        schedulePushRelease(info.pushCompId, remaining);
+      }
+
+      if (cancelled) return;
+
+      const dist = Math.hypot(e.clientX - info.x, e.clientY - info.y);
+      if (dist <= 6) {
+        const hit = getHitData(e.clientX, e.clientY);
+        if (!hit) {
+          setSelectedCompId(null);
+          return;
+        }
+        setSelectedCompId(hit.compId);
+        const upd = latestRef.current.updateComponentRuntime;
+        if (hit.kind === 'toggleswitch') {
+          upd(hit.compId, (rt) => ({ ...rt, toggled: !rt.toggled }));
+        } else if (hit.kind === 'pir') {
+          upd(hit.compId, (rt) => ({ ...rt, motionDetected: !rt.motionDetected }));
+        } else if (hit.kind === 'rfid') {
+          upd(hit.compId, (rt) => ({ ...rt, rfidPresent: !rt.rfidPresent }));
+        } else if (hit.kind === 'potentiometer') {
+          upd(hit.compId, (rt) => ({
+            ...rt,
+            knobPct: rt.knobPct + 15 > 100 ? 0 : rt.knobPct + 15,
+          }));
+        }
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => finishPointer(e, false);
+    const onPointerCancel = (e: PointerEvent) => finishPointer(e, true);
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointercancel', onPointerCancel);
+
+    // ResizeObserver keeping canvas crisp in portrait/landscape/resizing divider
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const w = Math.max(120, Math.round(entry.contentRect.width));
+        const h = Math.max(120, Math.round(entry.contentRect.height));
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+        ctxObj.dirty = true;
+      }
     });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    ro.observe(container);
+
+    // Software-GL async pacing helper
+    const waitAfterDraw = (): Promise<void> => {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      if (typeof gl.fenceSync === 'function') {
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (sync) {
+          gl.flush();
+          return new Promise<void>((resolve) => {
+            const deadline = performance.now() + 80;
+            const poll = () => {
+              const status = gl.clientWaitSync(sync, 0, 0);
+              if (
+                status === gl.ALREADY_SIGNALED ||
+                status === gl.CONDITION_SATISFIED ||
+                performance.now() >= deadline
+              ) {
+                gl.deleteSync(sync);
+                resolve();
+              } else {
+                setTimeout(poll, 4);
+              }
+            };
+            setTimeout(poll, 0);
+          });
+        }
+      }
+      return new Promise<void>((resolve) => setTimeout(resolve, 16));
+    };
+
+    // Main Render Loop
+    let disposed = false;
+    let rafId = 0;
+    let lastTime = performance.now();
+    let pulsePhase = 0;
+
+    const tick = (now: number) => {
+      if (disposed) return;
+      const dt = Math.min(0.1, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      const { state: st } = latestRef.current;
+      const simActive = st.simRunning && !st.simPaused;
+      let needsRender = ctxObj.dirty || simActive;
+
+      if (ctxObj.camTransition.active) {
+        const lambda = 9;
+        camera.position.x = THREE.MathUtils.damp(
+          camera.position.x,
+          ctxObj.camTransition.goalPos.x,
+          lambda,
+          dt
+        );
+        camera.position.y = THREE.MathUtils.damp(
+          camera.position.y,
+          ctxObj.camTransition.goalPos.y,
+          lambda,
+          dt
+        );
+        camera.position.z = THREE.MathUtils.damp(
+          camera.position.z,
+          ctxObj.camTransition.goalPos.z,
+          lambda,
+          dt
+        );
+        controls.target.x = THREE.MathUtils.damp(
+          controls.target.x,
+          ctxObj.camTransition.goalTarget.x,
+          lambda,
+          dt
+        );
+        controls.target.y = THREE.MathUtils.damp(
+          controls.target.y,
+          ctxObj.camTransition.goalTarget.y,
+          lambda,
+          dt
+        );
+        controls.target.z = THREE.MathUtils.damp(
+          controls.target.z,
+          ctxObj.camTransition.goalTarget.z,
+          lambda,
+          dt
+        );
+        if (
+          camera.position.distanceToSquared(ctxObj.camTransition.goalPos) < 0.002 &&
+          controls.target.distanceToSquared(ctxObj.camTransition.goalTarget) < 0.002
+        ) {
+          camera.position.copy(ctxObj.camTransition.goalPos);
+          controls.target.copy(ctxObj.camTransition.goalTarget);
+          ctxObj.camTransition.active = false;
+        }
+        needsRender = true;
+      }
+
+      if (controls.enabled && controls.enableDamping) {
+        if (controls.update()) {
+          needsRender = true;
+        }
+      }
+
+      // Animate live current pulse spheres along energized wires & active buzzer ring
+      if (simActive) {
+        pulsePhase = (pulsePhase + dt * 1.25 * st.simSpeed) % 1;
+        for (const wh of ctxObj.wireHandles) {
+          const info = st.netlist.getRefInfo(wh.fromRef);
+          if (info.voltage !== null && info.voltage > 0.4) {
+            wh.pulseMesh.visible = true;
+            wh.curve.getPointAt(pulsePhase, _scratchPulsePos);
+            wh.pulseMesh.position.copy(_scratchPulsePos);
+          } else {
+            wh.pulseMesh.visible = false;
+          }
+        }
+        for (const comp of st.components) {
+          const entry = ctxObj.compMap.get(comp.instanceId);
+          if (entry && entry.handle.model === 'buzzer' && comp.runtimeState.buzzerOn) {
+            const def = st.definitions.find((d) => d.id === comp.defId);
+            if (def) entry.handle.update(comp, def, true);
+          }
+        }
+      } else {
+        for (const wh of ctxObj.wireHandles) {
+          wh.pulseMesh.visible = false;
+        }
+      }
+
+      if (needsRender) {
+        ctxObj.dirty = false;
+        renderer.render(scene, camera);
+      }
+
+      if (isSoftwareGl && needsRender) {
+        waitAfterDraw().then(() => {
+          if (!disposed) {
+            rafId = requestAnimationFrame(tick);
+          }
+        });
+      } else {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+      controls.removeEventListener('start', onControlStart);
+      controls.removeEventListener('change', onControlChange);
+      controls.dispose();
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointercancel', onPointerCancel);
+
+      disposeObject3D(scene);
+      envTarget.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+      threeRef.current = null;
+    };
+  }, [schedulePushRelease]);
+
+  // Sync theme changes (workbench mat, scene background, fog, hemisphere light)
+  useEffect(() => {
+    const ctxObj = threeRef.current;
+    if (!ctxObj) return;
+    const isDark = state.theme !== 'LIGHT';
+    const bgHex = isDark ? 0x0b1220 : 0xdbe4ee;
+
+    ctxObj.scene.background = new THREE.Color(bgHex);
+    ctxObj.scene.fog = new THREE.FogExp2(bgHex, 0.0075);
+    ctxObj.hemiLight.color.setHex(isDark ? 0xe0f2fe : 0xf8fafc);
+    ctxObj.hemiLight.groundColor.setHex(isDark ? 0x1e293b : 0x64748b);
+    ctxObj.hemiLight.intensity = isDark ? 0.78 : 0.9;
+
+    const nextTex = createWorkbenchMatTexture(isDark, ctxObj.maxAniso);
+    ctxObj.workbenchTex.dispose();
+    ctxObj.workbenchTex = nextTex;
+    ctxObj.workbenchMat.map = nextTex;
+    ctxObj.workbenchMat.needsUpdate = true;
+    ctxObj.dirty = true;
+  }, [state.theme]);
+
+  // Rebuild MCU Board when selectedBoard changes
+  useEffect(() => {
+    const ctxObj = threeRef.current;
+    if (!ctxObj) return;
+    if (ctxObj.boardHandle) {
+      ctxObj.scene.remove(ctxObj.boardHandle.group);
+      disposeObject3D(ctxObj.boardHandle.group);
+    }
+    const nextBoard = buildMcuBoard3D(selectedBoard, ctxObj.maxAniso, ctxObj.isSoftwareGl);
+    ctxObj.scene.add(nextBoard.group);
+    ctxObj.boardHandle = nextBoard;
+    updateMcuBoard3D(nextBoard, selectedBoard, state.pinStates, state.netlist);
+    ctxObj.dirty = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedBoard.id]);
+
+  // Sync placed components without recreating unchanged meshes
+  useEffect(() => {
+    const ctxObj = threeRef.current;
+    if (!ctxObj) return;
+
+    const activeIds = new Set(state.components.map((c) => c.instanceId));
+    for (const [id, entry] of ctxObj.compMap.entries()) {
+      if (!activeIds.has(id)) {
+        ctxObj.componentsGroup.remove(entry.handle.group);
+        disposeObject3D(entry.handle.group);
+        ctxObj.compMap.delete(id);
+      }
+    }
+
+    for (const comp of state.components) {
+      const def = state.definitions.find((d) => d.id === comp.defId);
+      if (!def) continue;
+      const isPolarized = Boolean(comp.params.polarized ?? def.params.polarized);
+      let existing = ctxObj.compMap.get(comp.instanceId);
+      if (existing && (existing.defId !== comp.defId || existing.polarized !== isPolarized)) {
+        ctxObj.componentsGroup.remove(existing.handle.group);
+        disposeObject3D(existing.handle.group);
+        ctxObj.compMap.delete(comp.instanceId);
+        existing = undefined;
+      }
+
+      if (!existing) {
+        const handle = buildComponent3D(comp, def, ctxObj.maxAniso, ctxObj.isSoftwareGl);
+        ctxObj.componentsGroup.add(handle.group);
+        existing = { handle, defId: comp.defId, polarized: isPolarized };
+        ctxObj.compMap.set(comp.instanceId, existing);
+      }
+
+      const cx = comp.x + def.width / 2;
+      const cy = comp.y + def.height / 2;
+      existing.handle.group.position.set(toSceneX(cx), 0.7, toSceneZ(cy));
+      existing.handle.group.rotation.y = -((comp.rotation ?? 0) * Math.PI) / 180;
+      existing.handle.selectionRing.visible = comp.instanceId === selectedCompId;
+      existing.handle.update(comp, def, state.simRunning);
+    }
+    ctxObj.dirty = true;
+  }, [selectedCompId, state.components, state.definitions, state.simRunning]);
+
+  // Rebuild 3D jumper wires when wires, board, or component placement signature changes
+  const compLayoutSignature = useMemo(
+    () =>
+      state.components
+        .map((c) => `${c.instanceId}:${Math.round(c.x)}:${Math.round(c.y)}:${c.rotation ?? 0}`)
+        .join('|'),
+    [state.components]
+  );
 
   useEffect(() => {
-    if (!state.simRunning || state.simPaused) return;
-    let raf = 0;
-    let last = performance.now();
-    const step = (now: number) => {
-      const dt = (now - last) / 1000;
-      last = now;
-      setPulsePhase((p) => (p + dt * 1.4) % 1);
-      raf = requestAnimationFrame(step);
-    };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
-  }, [state.simRunning, state.simPaused]);
+    const ctxObj = threeRef.current;
+    if (!ctxObj) return;
+    if (ctxObj.wiresGroup) {
+      ctxObj.scene.remove(ctxObj.wiresGroup);
+      disposeObject3D(ctxObj.wiresGroup);
+    }
+    const wg = buildWires3DGroup(state.wires, selectedBoard, state.components, state.definitions);
+    ctxObj.scene.add(wg.group);
+    ctxObj.wiresGroup = wg.group;
+    ctxObj.wireHandles = wg.handles;
+    ctxObj.dirty = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.wires, selectedBoard.id, compLayoutSignature]);
 
-  const applyPreset = useCallback((preset: ViewPreset) => {
-    const cfg = PRESET_ANGLES[preset];
-    setActivePreset(preset);
-    setYaw(cfg.yaw);
-    setPitch(cfg.pitch);
-    setPanOffset({ x: 0, y: 0 });
-    setFocusCenter({
-      x: cfg.centerX ?? WORLD_CENTER_X,
-      y: cfg.centerY ?? WORLD_CENTER_Y,
-    });
-    setZoom(preset === 'BOARD' ? 1.5 : 1.0);
+  // Update electrical visual state (pin tips, built-in LED, component emissives/angles/screens)
+  useEffect(() => {
+    const ctxObj = threeRef.current;
+    if (!ctxObj) return;
+    if (ctxObj.boardHandle) {
+      updateMcuBoard3D(ctxObj.boardHandle, selectedBoard, state.pinStates, state.netlist);
+    }
+    for (const comp of state.components) {
+      const def = state.definitions.find((d) => d.id === comp.defId);
+      const entry = ctxObj.compMap.get(comp.instanceId);
+      if (def && entry) {
+        entry.handle.selectionRing.visible = comp.instanceId === selectedCompId;
+        entry.handle.update(comp, def, state.simRunning);
+      }
+    }
+    ctxObj.dirty = true;
+  }, [
+    selectedBoard,
+    selectedCompId,
+    state.components,
+    state.definitions,
+    state.netlist,
+    state.pinStates,
+    state.simRunning,
+  ]);
+
+  // Camera transition helpers
+  const startCameraTransition = useCallback((goalPos: THREE.Vector3, goalTarget: THREE.Vector3) => {
+    const ctxObj = threeRef.current;
+    if (!ctxObj) return;
+    ctxObj.camTransition.goalPos.copy(goalPos);
+    ctxObj.camTransition.goalTarget.copy(goalTarget);
+    ctxObj.camTransition.active = true;
+    ctxObj.dirty = true;
   }, []);
+
+  const applyPreset = useCallback(
+    (preset: ViewPreset) => {
+      setActivePreset(preset);
+      setZoomPreset(preset === 'BOARD' ? 1.5 : 1);
+      if (preset === 'BOARD') {
+        const bx = toSceneX(BOARD_X + BOARD_W / 2);
+        const bz = toSceneZ(BOARD_Y + BOARD_H / 2);
+        const target = new THREE.Vector3(bx, 0.35, bz);
+        const pos = target.clone().add(PRESET_OFFSETS.BOARD);
+        startCameraTransition(pos, target);
+      } else {
+        const target = new THREE.Vector3(-1.2, 0.45, 1.5);
+        const pos = target.clone().add(PRESET_OFFSETS[preset]);
+        startCameraTransition(pos, target);
+      }
+    },
+    [startCameraTransition]
+  );
+
+  const applyZoomPreset = useCallback(
+    (zVal: number) => {
+      setZoomPreset(zVal);
+      const ctxObj = threeRef.current;
+      if (!ctxObj) return;
+      _scratchDir.subVectors(ctxObj.camera.position, ctxObj.controls.target);
+      if (_scratchDir.lengthSq() < 0.01) {
+        _scratchDir.copy(PRESET_OFFSETS.ISO);
+      }
+      _scratchDir.normalize().multiplyScalar(36 / zVal);
+      const goalPos = ctxObj.controls.target.clone().add(_scratchDir);
+      startCameraTransition(goalPos, ctxObj.controls.target.clone());
+    },
+    [startCameraTransition]
+  );
 
   const autoFit = useCallback(() => {
-    setFocusCenter({ x: WORLD_CENTER_X, y: WORLD_CENTER_Y });
-    setPanOffset({ x: 0, y: 0 });
-    setZoom(1.0);
-  }, []);
+    const ctxObj = threeRef.current;
+    if (!ctxObj) return;
+    _scratchBox.makeEmpty();
+    _scratchBox.expandByObject(ctxObj.breadboardGroup);
+    if (ctxObj.boardHandle) _scratchBox.expandByObject(ctxObj.boardHandle.group);
+    if (ctxObj.componentsGroup.children.length > 0) {
+      _scratchBox.expandByObject(ctxObj.componentsGroup);
+    }
+    if (_scratchBox.isEmpty()) return;
+
+    _scratchBox.getCenter(_scratchCenter);
+    _scratchBox.getSize(_scratchSize);
+
+    const maxDim = Math.max(
+      _scratchSize.x / Math.max(0.4, ctxObj.camera.aspect),
+      _scratchSize.z * 0.9,
+      _scratchSize.y * 2
+    );
+    const fovRad = THREE.MathUtils.degToRad(ctxObj.camera.fov);
+    const dist = Math.min(68, Math.max(12, (maxDim / (2 * Math.tan(fovRad / 2))) * 1.25));
+
+    _scratchDir.subVectors(ctxObj.camera.position, ctxObj.controls.target);
+    if (_scratchDir.lengthSq() < 0.01) {
+      _scratchDir.copy(PRESET_OFFSETS.ISO);
+    }
+    _scratchDir.normalize().multiplyScalar(dist);
+    setZoomPreset(1);
+    startCameraTransition(_scratchCenter.clone().add(_scratchDir), _scratchCenter.clone());
+  }, [startCameraTransition]);
 
   const autoCenter = useCallback(() => {
-    setPanOffset({ x: 0, y: 0 });
-    setFocusCenter({ x: WORLD_CENTER_X, y: WORLD_CENTER_Y });
-  }, []);
+    const ctxObj = threeRef.current;
+    if (!ctxObj) return;
+    _scratchBox.makeEmpty();
+    _scratchBox.expandByObject(ctxObj.breadboardGroup);
+    if (ctxObj.boardHandle) _scratchBox.expandByObject(ctxObj.boardHandle.group);
+    if (_scratchBox.isEmpty()) return;
+    _scratchBox.getCenter(_scratchCenter);
+
+    const delta = _scratchCenter.clone().sub(ctxObj.controls.target);
+    startCameraTransition(ctxObj.camera.position.clone().add(delta), _scratchCenter.clone());
+  }, [startCameraTransition]);
 
   const resetCamera = useCallback(() => {
     applyPreset('ISO');
   }, [applyPreset]);
-
-  // Dynamic viewport-adaptive base scale so nothing clips on phone, tablet, or desktop
-  const baseScale = useMemo(() => {
-    const cosY = Math.abs(Math.cos(yaw));
-    const sinY = Math.abs(Math.sin(yaw));
-    const sinP = Math.max(0.32, Math.abs(Math.sin(pitch)));
-    const projSpanX = SCENE_SPAN_W * cosY + SCENE_SPAN_H * sinY;
-    const projSpanY = (SCENE_SPAN_W * sinY + SCENE_SPAN_H * cosY) * sinP + 90;
-    return Math.min((size.w * 0.88) / Math.max(100, projSpanX), (size.h * 0.84) / Math.max(100, projSpanY));
-  }, [pitch, size.h, size.w, yaw]);
 
   const interactiveInputs = useMemo(
     () =>
@@ -161,436 +961,25 @@ export const Simulator3DCanvas: React.FC = () => {
     [state.components, state.definitions]
   );
 
-  // Render 3D scene
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(size.w * dpr);
-    canvas.height = Math.round(size.h * dpr);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.save();
-    ctx.scale(dpr, dpr);
-    const isDark = state.theme !== 'LIGHT';
-    const scale = baseScale * zoom;
-
-    // Background gradient workbench
-    const bg = ctx.createLinearGradient(0, 0, 0, size.h);
-    bg.addColorStop(0, isDark ? '#020617' : '#e2e8f0');
-    bg.addColorStop(1, isDark ? '#0b1324' : '#f8fafc');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, size.w, size.h);
-
-    const cosY = Math.cos(yaw);
-    const sinY = Math.sin(yaw);
-    const cosP = Math.cos(pitch);
-    const sinP = Math.sin(pitch);
-
-    const project = (wx: number, wy: number, wz: number): { sx: number; sy: number; depth: number } => {
-      const dx = wx - focusCenter.x;
-      const dy = wy - focusCenter.y;
-      const rx = dx * cosY - dy * sinY;
-      const ry = dx * sinY + dy * cosY;
-      const syProj = ry * sinP - wz * cosP;
-      const depth = ry * cosP + wz * sinP;
-      return {
-        sx: size.w / 2 + panOffset.x + rx * scale,
-        sy: size.h / 2 + panOffset.y + syProj * scale,
-        depth,
-      };
-    };
-
-    const drawQuad = (pts: Vec3[], fill: string, stroke?: string, lineWidth = 1) => {
-      const p = pts.map((v) => project(v.x, v.y, v.z));
-      ctx.beginPath();
-      ctx.moveTo(p[0].sx, p[0].sy);
-      for (let i = 1; i < p.length; i++) ctx.lineTo(p[i].sx, p[i].sy);
-      ctx.closePath();
-      ctx.fillStyle = fill;
-      ctx.fill();
-      if (stroke) {
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = lineWidth;
-        ctx.stroke();
-      }
-    };
-
-    const drawBox = (
-      x: number,
-      y: number,
-      z0: number,
-      w: number,
-      h: number,
-      thickness: number,
-      topCol: string,
-      sideColA: string,
-      sideColB: string,
-      edgeCol = 'rgba(15,23,42,0.45)'
-    ) => {
-      const z1 = z0 + thickness;
-      const b0 = { x, y, z: z0 };
-      const b1 = { x: x + w, y, z: z0 };
-      const b2 = { x: x + w, y: y + h, z: z0 };
-      const b3 = { x, y: y + h, z: z0 };
-      const t0 = { x, y, z: z1 };
-      const t1 = { x: x + w, y, z: z1 };
-      const t2 = { x: x + w, y: y + h, z: z1 };
-      const t3 = { x, y: y + h, z: z1 };
-
-      // Pick visible vertical sides based on yaw
-      const faces: Array<{ pts: Vec3[]; col: string; d: number }> = [
-        { pts: [b0, b1, t1, t0], col: sideColA, d: project(x + w / 2, y, (z0 + z1) / 2).depth },
-        { pts: [b1, b2, t2, t1], col: sideColB, d: project(x + w, y + h / 2, (z0 + z1) / 2).depth },
-        { pts: [b2, b3, t3, t2], col: sideColA, d: project(x + w / 2, y + h, (z0 + z1) / 2).depth },
-        { pts: [b3, b0, t0, t3], col: sideColB, d: project(x, y + h / 2, (z0 + z1) / 2).depth },
-      ].sort((a, b) => a.d - b.d);
-
-      for (const f of faces.slice(0, 2)) {
-        drawQuad(f.pts, f.col, edgeCol, 0.8);
-      }
-      drawQuad([t0, t1, t2, t3], topCol, edgeCol, 1);
-    };
-
-    // Workbench mat floor grid
-    ctx.strokeStyle = isDark ? 'rgba(56, 189, 248, 0.08)' : 'rgba(15, 23, 42, 0.08)';
-    ctx.lineWidth = 1;
-    for (let gx = -20; gx <= 840; gx += 40) {
-      const a = project(gx, 160, 0);
-      const b = project(gx, 660, 0);
-      ctx.beginPath();
-      ctx.moveTo(a.sx, a.sy);
-      ctx.lineTo(b.sx, b.sy);
-      ctx.stroke();
-    }
-    for (let gy = 160; gy <= 660; gy += 40) {
-      const a = project(-20, gy, 0);
-      const b = project(840, gy, 0);
-      ctx.beginPath();
-      ctx.moveTo(a.sx, a.sy);
-      ctx.lineTo(b.sx, b.sy);
-      ctx.stroke();
-    }
-
-    // 1) MCU Board 3D slab
-    const pcbHex = parseHexColor(selectedBoard.pcbColor, selectedBoard.family === 'esp32' ? '#1e293b' : '#006d77');
-    drawBox(BOARD_X, BOARD_Y, 2, BOARD_W, BOARD_H, 8, pcbHex, '#0f172a', '#1e293b');
-    // USB Silver Socket
-    drawBox(BOARD_X - 10, BOARD_Y + BOARD_H / 2 - 18, 10, 22, 36, 14, '#e2e8f0', '#94a3b8', '#64748b');
-    // RF Shield / Main Chip
-    if (selectedBoard.hasRfShield || selectedBoard.family === 'esp32') {
-      drawBox(BOARD_X + 132, BOARD_Y + 38, 10, 56, 54, 10, '#cbd5e1', '#64748b', '#475569');
-    } else {
-      drawBox(BOARD_X + 78, BOARD_Y + 48, 10, 72, 42, 6, '#1e293b', '#090d16', '#0f172a');
-    }
-
-    // Built-in LED glow on MCU
-    const builtinSt = state.pinStates[selectedBoard.ledBuiltin];
-    const builtinLit = builtinSt && (builtinSt.digitalOut > 0 || builtinSt.pwmDuty > 0);
-    const ledProj = project(BOARD_X + 64, BOARD_Y + 36, 13);
-    if (builtinLit) {
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.45)';
-      ctx.beginPath();
-      ctx.arc(ledProj.sx, ledProj.sy, 11 * scale, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.fillStyle = builtinLit ? '#fbbf24' : '#475569';
-    ctx.beginPath();
-    ctx.arc(ledProj.sx, ledProj.sy, Math.max(2, 3.2 * scale), 0, Math.PI * 2);
-    ctx.fill();
-
-    // Board Label on Top
-    const titleP = project(BOARD_X + BOARD_W / 2, BOARD_Y + BOARD_H - 36, 11);
-    ctx.fillStyle = 'rgba(255,255,255,0.92)';
-    ctx.font = `bold ${Math.max(8, Math.round(9.5 * scale))}px "JetBrains Mono", monospace`;
-    ctx.textAlign = 'center';
-    ctx.fillText(selectedBoard.name.slice(0, 20), titleP.sx, titleP.sy);
-
-    // MCU Header Pins
-    for (const bp of getBoardPins(selectedBoard)) {
-      const pTop = project(bp.x, bp.y, 18);
-      const info = state.netlist.getRefInfo(bp.ref);
-      drawBox(bp.x - 3.5, bp.y - 3.5, 10, 7, 7, 7, '#0f172a', '#020617', '#1e293b');
-      ctx.fillStyle = info.voltage && info.voltage > 1.5 ? '#fbbf24' : info.connected ? '#2dd4bf' : '#94a3b8';
-      ctx.beginPath();
-      ctx.arc(pTop.sx, pTop.sy, Math.max(1.4, 2 * scale), 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 2) Breadboard 3D Block
-    drawBox(
-      BB_ORIGIN_X,
-      BB_ORIGIN_Y,
-      0,
-      BB_WIDTH,
-      BB_HEIGHT,
-      14,
-      isDark ? '#e6e8ec' : '#f8fafc',
-      '#94a3b8',
-      '#cbd5e1'
-    );
-    // Rail color strips on Breadboard top z=14.2
-    const railLines: Array<[number, string]> = [
-      [BB_ORIGIN_Y + 7, '#ef4444'],
-      [BB_ORIGIN_Y + 36, '#3b82f6'],
-      [BB_ORIGIN_Y + 227, '#ef4444'],
-      [BB_ORIGIN_Y + 256, '#3b82f6'],
-    ];
-    for (const [ry, col] of railLines) {
-      const a = project(BB_ORIGIN_X + 12, ry, 14.3);
-      const b = project(BB_ORIGIN_X + BB_WIDTH - 12, ry, 14.3);
-      ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(1, 2 * scale);
-      ctx.beginPath();
-      ctx.moveTo(a.sx, a.sy);
-      ctx.lineTo(b.sx, b.sy);
-      ctx.stroke();
-    }
-
-    // Breadboard Holes grid
-    const rowsY = [14, 30, 54, 70, 86, 102, 118, 146, 162, 178, 194, 210, 234, 250].map((dy) => BB_ORIGIN_Y + dy);
-    ctx.fillStyle = '#1e293b';
-    const holeR = Math.max(1, 1.8 * scale);
-    for (let c = 1; c <= BB_COLS; c++) {
-      const hx = BB_ORIGIN_X + 16 + (c - 1) * BB_PITCH;
-      for (const hy of rowsY) {
-        const hp = project(hx, hy, 14.4);
-        ctx.fillRect(hp.sx - holeR, hp.sy - holeR, holeR * 2, holeR * 2);
-      }
-    }
-
-    // 3) Sort components by projected depth back-to-front
-    const sortedComps = state.components
-      .map((comp) => {
-        const def = state.definitions.find((d) => d.id === comp.defId);
-        const depth = def
-          ? project(comp.x + def.width / 2, comp.y + def.height / 2, 20).depth
-          : 0;
-        return { comp, def, depth };
-      })
-      .filter((x): x is { comp: typeof x.comp; def: NonNullable<typeof x.def>; depth: number } => Boolean(x.def))
-      .sort((a, b) => a.depth - b.depth);
-
-    for (const { comp, def } of sortedComps) {
-      const rt = comp.runtimeState;
-      const cx = comp.x + def.width / 2;
-      const cy = comp.y + def.height / 2;
-      const zBase = 15;
-
-      if (def.model === 'led') {
-        const col = parseHexColor(comp.params.color ?? def.params.color, '#ef4444');
-        const br = Math.max(0, Math.min(1, rt.brightness));
-        const domeTop = project(cx, cy, zBase + 22);
-        const domeBase = project(cx, cy, zBase + 8);
-        if (br > 0.05) {
-          const grad = ctx.createRadialGradient(domeTop.sx, domeTop.sy, 2, domeTop.sx, domeTop.sy, 26 * scale);
-          grad.addColorStop(0, withAlpha(col, 0.9 * br));
-          grad.addColorStop(1, withAlpha(col, 0));
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(domeTop.sx, domeTop.sy, 26 * scale, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        // Leads
-        ctx.strokeStyle = '#cbd5e1';
-        ctx.lineWidth = Math.max(1.2, 2 * scale);
-        for (const p of def.pins) {
-          const [px, py] = [comp.x + p.x, comp.y + p.y];
-          const p0 = project(px, py, 14);
-          const p1 = project(px, py, zBase + 10);
-          ctx.beginPath();
-          ctx.moveTo(p0.sx, p0.sy);
-          ctx.lineTo(p1.sx, p1.sy);
-          ctx.stroke();
-        }
-        ctx.fillStyle = br > 0.05 ? col : withAlpha(col, 0.48);
-        ctx.beginPath();
-        ctx.arc(domeBase.sx, domeBase.sy, Math.max(4, 9 * scale), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(domeTop.sx, domeTop.sy, Math.max(3.5, 8 * scale), 0, Math.PI * 2);
-        ctx.fill();
-      } else if (def.model === 'resistor') {
-        drawBox(comp.x + 8, comp.y + 3, zBase + 4, def.width - 16, def.height - 6, 8, '#e7cfa0', '#b45309', '#92400e');
-      } else if (def.model === 'servo') {
-        drawBox(comp.x, comp.y + 4, zBase, def.width, def.height - 8, 22, '#0284c7', '#0369a1', '#075985');
-        const hub = project(cx, cy - 2, zBase + 25);
-        const rad = ((rt.angleDeg - 90) * Math.PI) / 180;
-        const tip = project(cx + Math.cos(rad) * 20, cy - 2 + Math.sin(rad) * 20, zBase + 25);
-        ctx.strokeStyle = '#f8fafc';
-        ctx.lineWidth = Math.max(2, 4.5 * scale);
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(hub.sx, hub.sy);
-        ctx.lineTo(tip.sx, tip.sy);
-        ctx.stroke();
-      } else if (def.model === 'lcd_i2c' || def.model === 'lcd_parallel') {
-        drawBox(comp.x, comp.y, zBase, def.width, def.height - 6, 14, '#065f46', '#064e3b', '#047857');
-        drawBox(
-          comp.x + 8,
-          comp.y + 8,
-          zBase + 14,
-          def.width - 16,
-          def.height - 22,
-          2,
-          rt.lcdBacklight ? '#65a30d' : '#1e293b',
-          '#365314',
-          '#1a2e05'
-        );
-        const tp = project(comp.x + 14, comp.y + 18, zBase + 17);
-        ctx.fillStyle = rt.lcdBacklight ? '#0f172a' : '#94a3b8';
-        ctx.font = `bold ${Math.max(7, Math.round(8.5 * scale))}px "JetBrains Mono", monospace`;
-        ctx.textAlign = 'left';
-        ctx.fillText((rt.lcdLines[0] || 'LCD 16x2').slice(0, 14), tp.sx, tp.sy);
-      } else if (def.model === 'oled_ssd1306') {
-        drawBox(comp.x, comp.y, zBase, def.width, def.height - 6, 10, '#0284c7', '#0369a1', '#075985');
-        drawBox(comp.x + 6, comp.y + 8, zBase + 10, def.width - 12, def.height - 22, 2, '#020617', '#0f172a', '#1e293b');
-        const tp = project(comp.x + 10, comp.y + 18, zBase + 13);
-        ctx.fillStyle = '#38bdf8';
-        ctx.font = `${Math.max(7, Math.round(8 * scale))}px "JetBrains Mono", monospace`;
-        ctx.textAlign = 'left';
-        ctx.fillText((rt.oledLines[0] || 'OLED 128x64').slice(0, 15), tp.sx, tp.sy);
-      } else {
-        const boxHeight = def.model === 'ultrasonic' || def.model === 'potentiometer' ? 20 : 12;
-        const col =
-          def.model === 'pushbutton'
-            ? rt.pressed
-              ? '#14b8a6'
-              : '#334155'
-            : def.model === 'toggleswitch'
-            ? rt.toggled
-              ? '#14b8a6'
-              : '#475569'
-            : def.model === 'buzzer'
-            ? rt.buzzerOn
-              ? '#d97706'
-              : '#1e293b'
-            : def.model === 'relay'
-            ? '#0284c7'
-            : '#334155';
-        drawBox(comp.x + 2, comp.y + 2, zBase, def.width - 4, def.height - 4, boxHeight, col, '#1e293b', '#0f172a');
-      }
-    }
-
-    // 4) 3D Arched Jumper Wires with live signal pulses
-    for (const w of state.wires) {
-      const p1 = resolvePinWorldPos(w.fromRef, selectedBoard, state.components, state.definitions);
-      const p2 = resolvePinWorldPos(w.toRef, selectedBoard, state.components, state.definitions);
-      if (!p1 || !p2) continue;
-
-      const z1 = w.fromRef.startsWith('board:') ? 18 : 15;
-      const z2 = w.toRef.startsWith('board:') ? 18 : 15;
-      const dist = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
-      const archZ = Math.min(82, Math.max(26, dist * 0.24));
-
-      const s1 = project(p1[0], p1[1], z1);
-      const sc = project((p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2, Math.max(z1, z2) + archZ);
-      const s2 = project(p2[0], p2[1], z2);
-      const col = parseHexColor(w.color, '#22c55e');
-
-      ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-      ctx.lineWidth = Math.max(2, 4 * scale);
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(s1.sx, s1.sy);
-      ctx.quadraticCurveTo(sc.sx, sc.sy, s2.sx, s2.sy);
-      ctx.stroke();
-
-      ctx.strokeStyle = col;
-      ctx.lineWidth = Math.max(1.5, 2.5 * scale);
-      ctx.beginPath();
-      ctx.moveTo(s1.sx, s1.sy);
-      ctx.quadraticCurveTo(sc.sx, sc.sy, s2.sx, s2.sy);
-      ctx.stroke();
-
-      const info = state.netlist.getRefInfo(w.fromRef);
-      if (info.voltage !== null && info.voltage > 0.4) {
-        const tVal = (pulsePhase % 1 + 1) % 1;
-        const omt = 1 - tVal;
-        const px = omt * omt * s1.sx + 2 * omt * tVal * sc.sx + tVal * tVal * s2.sx;
-        const py = omt * omt * s1.sy + 2 * omt * tVal * sc.sy + tVal * tVal * s2.sy;
-        ctx.fillStyle = '#fef08a';
-        ctx.beginPath();
-        ctx.arc(px, py, Math.max(2, 2.8 * scale), 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    ctx.restore();
-  }, [
-    baseScale,
-    focusCenter,
-    panOffset,
-    pitch,
-    pulsePhase,
-    selectedBoard,
-    size,
-    state.components,
-    state.definitions,
-    state.netlist,
-    state.pinStates,
-    state.theme,
-    state.wires,
-    yaw,
-    zoom,
-  ]);
-
-  const handlePointerDown: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = {
-      active: true,
-      mode: e.shiftKey || e.button === 2 ? 'PAN' : 'ORBIT',
-      sx: e.clientX,
-      sy: e.clientY,
-      startYaw: yaw,
-      startPitch: pitch,
-      startPanX: panOffset.x,
-      startPanY: panOffset.y,
-    };
-  };
-
-  const handlePointerMove: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
-    const d = dragRef.current;
-    if (!d.active) return;
-    const dx = e.clientX - d.sx;
-    const dy = e.clientY - d.sy;
-    if (d.mode === 'PAN') {
-      setPanOffset({ x: d.startPanX + dx, y: d.startPanY + dy });
-    } else {
-      setYaw(d.startYaw + dx * 0.008);
-      setPitch(Math.max(0.2, Math.min(1.52, d.startPitch + dy * 0.008)));
-    }
-  };
-
-  const handlePointerUp: React.PointerEventHandler<HTMLCanvasElement> = () => {
-    dragRef.current.active = false;
-  };
-
-  const handleWheel: React.WheelEventHandler<HTMLCanvasElement> = (e) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    setZoom((z) => Math.max(0.45, Math.min(2.6, z * factor)));
-  };
-
-  const handleTouchStart: React.TouchEventHandler<HTMLCanvasElement> = (e) => {
-    if (e.touches.length === 2) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchRef.current = { dist: Math.hypot(dx, dy), zoom };
-    }
-  };
-
-  const handleTouchMove: React.TouchEventHandler<HTMLCanvasElement> = (e) => {
-    if (e.touches.length === 2 && pinchRef.current) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const scale = Math.hypot(dx, dy) / Math.max(10, pinchRef.current.dist);
-      setZoom(Math.max(0.45, Math.min(2.6, pinchRef.current.zoom * scale)));
-    }
-  };
+  const selectedEntry = useMemo(() => {
+    if (!selectedCompId) return null;
+    const comp = state.components.find((c) => c.instanceId === selectedCompId);
+    const def = comp ? state.definitions.find((d) => d.id === comp.defId) : undefined;
+    return comp && def ? { comp, def } : null;
+  }, [selectedCompId, state.components, state.definitions]);
 
   const isMs = state.lang === 'ms';
+
+  // Ensure initial bounding framing fits nicely in narrow/portrait splits on mount
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      const ctxObj = threeRef.current;
+      if (ctxObj && ctxObj.camera.aspect < 1.15) {
+        autoFit();
+      }
+    }, 60);
+    return () => window.clearTimeout(id);
+  }, [autoFit]);
 
   return (
     <div className="flex flex-col flex-1 min-h-0 bg-[var(--ide-canvas-bench)] overflow-hidden select-none">
@@ -602,8 +991,36 @@ export const Simulator3DCanvas: React.FC = () => {
           className="h-7 px-2.5 rounded-md bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
         >
           <Grid className="w-3.5 h-3.5" />
-          <span>{isMs ? '2D Breadboard' : '2D Breadboard'}</span>
+          <span>2D Breadboard</span>
         </button>
+
+        {/* Pointer Mode: Orbit Camera vs Drag Part */}
+        <div className="flex items-center gap-0.5 p-0.5 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] shrink-0">
+          <button
+            type="button"
+            onClick={() => setPointerMode('ORBIT')}
+            className={`h-6 px-2 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+              pointerMode === 'ORBIT'
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+            }`}
+          >
+            <MousePointer className="w-3 h-3" />
+            <span>Orbit</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setPointerMode('MOVE')}
+            className={`h-6 px-2 rounded text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
+              pointerMode === 'MOVE'
+                ? 'bg-red-600 text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+            }`}
+          >
+            <Hand className="w-3 h-3" />
+            <span>{isMs ? 'Alih Part' : 'Move Part'}</span>
+          </button>
+        </div>
 
         {/* Camera Presets: ISO / TOP / SIDE / BOARD */}
         <div className="flex items-center gap-0.5 p-0.5 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] shrink-0">
@@ -629,9 +1046,9 @@ export const Simulator3DCanvas: React.FC = () => {
             <button
               key={zVal}
               type="button"
-              onClick={() => setZoom(zVal)}
+              onClick={() => applyZoomPreset(zVal)}
               className={`h-7 px-2 rounded-md border text-[11px] font-mono-code cursor-pointer ${
-                Math.abs(zoom - zVal) < 0.08
+                Math.abs(zoomPreset - zVal) < 0.08
                   ? 'bg-teal-500/20 border-teal-500 text-teal-600 dark:text-teal-300 font-bold'
                   : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300'
               }`}
@@ -671,37 +1088,105 @@ export const Simulator3DCanvas: React.FC = () => {
         </div>
       </div>
 
-      {/* 3D Viewport */}
-      <div ref={containerRef} className="relative flex-1 min-h-0 overflow-hidden">
-        <canvas
-          ref={canvasRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onWheel={handleWheel}
-          onTouchStart={handleTouchStart}
-          onTouchMove={handleTouchMove}
+      {/* 3D WebGL Viewport (empty dedicated mountRef + sibling HUD overlays without backdrop-blur) */}
+      <div className="relative flex-1 min-h-0 overflow-hidden">
+        <div
+          ref={mountRef}
           onContextMenu={(e) => e.preventDefault()}
-          className="w-full h-full block touch-none cursor-grab active:cursor-grabbing"
+          className={`w-full h-full ${
+            pointerMode === 'MOVE'
+              ? 'cursor-move'
+              : 'cursor-grab active:cursor-grabbing'
+          }`}
         />
 
-        <div className="pointer-events-none absolute top-2 right-2 px-2.5 py-1 rounded-md bg-slate-900/70 text-[10.5px] font-mono-code text-slate-200">
-          {isMs ? 'Seret: Orbit · Shift+Seret: Pan · Tatal: Zum' : 'Drag: Orbit · Shift+Drag: Pan · Scroll: Zoom'}
+        {(webglError || contextLost) && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 bg-slate-950 text-slate-100 text-center">
+            <AlertTriangle className="w-8 h-8 text-amber-400" />
+            <div className="text-sm font-semibold">
+              {contextLost
+                ? isMs
+                  ? 'Konteks WebGL 3D terputus buat sementara'
+                  : '3D WebGL context temporarily lost'
+                : isMs
+                ? 'Paparan WebGL 3D tidak disokong pada peranti ini'
+                : '3D WebGL viewport unavailable on this device'}
+            </div>
+            {webglError && <div className="text-xs text-slate-400 font-mono-code max-w-md">{webglError}</div>}
+            <button
+              type="button"
+              onClick={() => setSimViewMode('VIEW_2D')}
+              className="px-3 py-1.5 rounded-md bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+            >
+              {isMs ? 'Buka 2D Breadboard' : 'Switch to 2D Breadboard'}
+            </button>
+          </div>
+        )}
+
+        <div className="pointer-events-none absolute top-2 right-2 px-2.5 py-1 rounded-md border border-slate-700/70 bg-slate-950/90 text-[10.5px] font-mono-code text-slate-200">
+          {pointerMode === 'MOVE'
+            ? isMs
+              ? 'Seret Komponen pada Breadboard (Auto-Snap)'
+              : 'Drag Part on Breadboard (Auto-Snap)'
+            : isMs
+            ? 'Seret: Orbit · Shift+Seret: Alih · Tatal: Zum · Ketik Part'
+            : 'Drag: Orbit · Shift+Drag: Move Part · Scroll: Zoom · Tap Part'}
         </div>
+
+        {selectedEntry && (
+          <div className="absolute bottom-2 left-2 px-2.5 py-1.5 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-md text-[11px] flex items-center gap-2">
+            <span className="font-semibold text-teal-500">
+              {isMs ? selectedEntry.def.nameMs : selectedEntry.def.name}
+            </span>
+            <span className="font-mono-code text-slate-500 dark:text-slate-300">
+              {`${selectedEntry.comp.runtimeState.voltageDrop.toFixed(2)}V · ${selectedEntry.comp.runtimeState.currentMa.toFixed(1)}mA`}
+              {selectedEntry.def.model === 'servo' || selectedEntry.def.model === 'stepper'
+                ? ` · ${Math.round(selectedEntry.comp.runtimeState.angleDeg)}°`
+                : selectedEntry.def.model === 'dc_motor'
+                ? ` · ${Math.round(selectedEntry.comp.runtimeState.rpm)} RPM`
+                : selectedEntry.def.model === 'potentiometer'
+                ? ` · ${Math.round(selectedEntry.comp.runtimeState.knobPct)}%`
+                : selectedEntry.def.model === 'ultrasonic'
+                ? ` · ${Math.round(selectedEntry.comp.runtimeState.distanceCm)} cm`
+                : selectedEntry.def.model === 'dht11'
+                ? ` · ${selectedEntry.comp.runtimeState.temperatureC.toFixed(1)}°C`
+                : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => rotateComponent(selectedEntry.comp.instanceId)}
+              title={isMs ? 'Putar 90°' : 'Rotate 90°'}
+              className="h-5 px-1.5 rounded bg-slate-200/80 dark:bg-slate-800 hover:bg-teal-600 hover:text-white text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCw className="w-3 h-3" />
+              <span>90°</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Quick Interactive Strip in 3D Mode */}
       {interactiveInputs.length > 0 && (
         <div className="shrink-0 flex items-center gap-3 px-3 py-1.5 border-t border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] overflow-x-auto no-scrollbar text-xs">
           {interactiveInputs.map(({ comp, def }) => (
-            <div key={comp.instanceId} className="flex items-center gap-2 shrink-0 px-2 py-1 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]">
+            <div
+              key={comp.instanceId}
+              className="flex items-center gap-2 shrink-0 px-2 py-1 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]"
+            >
               <span className="font-semibold text-[11px]">{isMs ? def.nameMs : def.name}</span>
               {def.model === 'pushbutton' && (
                 <button
                   type="button"
-                  onMouseDown={() => updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: true }))}
-                  onMouseUp={() => updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: false }))}
-                  onMouseLeave={() => updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: false }))}
+                  onPointerDown={(e) => {
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: true }));
+                  }}
+                  onPointerUp={() =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: false }))
+                  }
+                  onPointerCancel={() =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: false }))
+                  }
                   className="px-2 py-0.5 rounded bg-teal-600 text-white text-[11px] cursor-pointer"
                 >
                   {t.pressButton}
@@ -710,7 +1195,9 @@ export const Simulator3DCanvas: React.FC = () => {
               {def.model === 'toggleswitch' && (
                 <button
                   type="button"
-                  onClick={() => updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, toggled: !rt.toggled }))}
+                  onClick={() =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, toggled: !rt.toggled }))
+                  }
                   className="px-2 py-0.5 rounded bg-teal-600 text-white text-[11px] cursor-pointer"
                 >
                   {comp.runtimeState.toggled ? 'ON' : 'OFF'}
@@ -723,7 +1210,10 @@ export const Simulator3DCanvas: React.FC = () => {
                   max={100}
                   value={comp.runtimeState.knobPct}
                   onChange={(e) =>
-                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, knobPct: Number(e.target.value) }))
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      knobPct: Number(e.target.value),
+                    }))
                   }
                   className="w-20 accent-teal-500"
                 />
@@ -735,7 +1225,10 @@ export const Simulator3DCanvas: React.FC = () => {
                   max={100}
                   value={comp.runtimeState.lightPct}
                   onChange={(e) =>
-                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, lightPct: Number(e.target.value) }))
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      lightPct: Number(e.target.value),
+                    }))
                   }
                   className="w-20 accent-amber-500"
                 />
@@ -747,7 +1240,10 @@ export const Simulator3DCanvas: React.FC = () => {
                   max={400}
                   value={comp.runtimeState.distanceCm}
                   onChange={(e) =>
-                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, distanceCm: Number(e.target.value) }))
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      distanceCm: Number(e.target.value),
+                    }))
                   }
                   className="w-20 accent-sky-500"
                 />
@@ -770,7 +1266,10 @@ export const Simulator3DCanvas: React.FC = () => {
                 <button
                   type="button"
                   onClick={() =>
-                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, rfidPresent: !rt.rfidPresent }))
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      rfidPresent: !rt.rfidPresent,
+                    }))
                   }
                   className="px-2 py-0.5 rounded bg-sky-600 text-white text-[11px] cursor-pointer"
                 >

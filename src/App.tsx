@@ -3,6 +3,7 @@ import { GripHorizontal, GripVertical, Minimize2 } from 'lucide-react';
 import { CodeEditorPane } from './components/CodeEditorPane';
 import { HardwareUploadDialog } from './components/HardwareUploadDialog';
 import { IdeTopBar } from './components/IdeTopBar';
+import { MainMenuScreen } from './components/MainMenuScreen';
 import { ManagersSheet } from './components/ManagersSheet';
 import { SerialConsolePane } from './components/SerialConsolePane';
 import { Simulator2DCanvas } from './components/Simulator2DCanvas';
@@ -25,39 +26,77 @@ export const App: React.FC = () => {
     h: typeof window !== 'undefined' ? window.innerHeight : 768,
   });
   const [splitRatio, setSplitRatio] = useState(0.5);
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
 
   useEffect(() => {
     const onResize = () => {
       setViewport({ w: window.innerWidth, h: window.innerHeight });
     };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, []);
 
-  const isPortraitOrPhone =
-    state.layoutMode === 'PHONE' || (viewport.w < 760 && viewport.h > viewport.w);
-  const isSideBySideSplit = !isPortraitOrPhone;
+  // Orientation rules:
+  // Portrait (h > w) -> Code on TOP, Simulator on BOTTOM
+  // Landscape (w >= h) -> Code on LEFT, Simulator on RIGHT
+  const isSideBySideSplit =
+    state.layoutMode === 'TABLET'
+      ? true
+      : state.layoutMode === 'PHONE'
+      ? false
+      : viewport.w >= viewport.h;
 
   const startSplitDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    const dividerEl = e.currentTarget;
     const el = workspaceRef.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const onMove = (mv: PointerEvent) => {
+    dividerEl.setPointerCapture(e.pointerId);
+    setIsDraggingSplit(true);
+
+    const updateFromPointer = (clientX: number, clientY: number) => {
+      const rect = el.getBoundingClientRect();
       if (isSideBySideSplit) {
-        const raw = (mv.clientX - rect.left) / Math.max(1, rect.width);
-        setSplitRatio(Math.min(0.75, Math.max(0.25, raw)));
+        const raw = (clientX - rect.left) / Math.max(1, rect.width);
+        setSplitRatio(Math.min(0.82, Math.max(0.18, raw)));
       } else {
-        const raw = (mv.clientY - rect.top) / Math.max(1, rect.height);
-        setSplitRatio(Math.min(0.75, Math.max(0.25, raw)));
+        const raw = (clientY - rect.top) / Math.max(1, rect.height);
+        setSplitRatio(Math.min(0.82, Math.max(0.18, raw)));
       }
     };
+
+    updateFromPointer(e.clientX, e.clientY);
+
+    const onMove = (mv: PointerEvent) => {
+      updateFromPointer(mv.clientX, mv.clientY);
+    };
     const onUp = () => {
+      setIsDraggingSplit(false);
+      if (dividerEl.hasPointerCapture(e.pointerId)) {
+        dividerEl.releasePointerCapture(e.pointerId);
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleDividerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = 0.04;
+    if (isSideBySideSplit) {
+      if (e.key === 'ArrowLeft') setSplitRatio((r) => Math.max(0.18, r - step));
+      else if (e.key === 'ArrowRight') setSplitRatio((r) => Math.min(0.82, r + step));
+    } else {
+      if (e.key === 'ArrowUp') setSplitRatio((r) => Math.max(0.18, r - step));
+      else if (e.key === 'ArrowDown') setSplitRatio((r) => Math.min(0.82, r + step));
+    }
   };
 
   const isMs = state.lang === 'ms';
@@ -66,86 +105,126 @@ export const App: React.FC = () => {
     state.simViewMode === 'VIEW_3D' ? <Simulator3DCanvas /> : <Simulator2DCanvas />;
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--ide-app-bg)] text-slate-900 dark:text-slate-100">
-      {!state.isFullscreenLandscape && <IdeTopBar />}
+    <div className="relative h-screen w-screen flex flex-col overflow-hidden bg-[var(--ide-app-bg)] text-slate-900 dark:text-slate-100">
+      {state.activeScreen === 'MAIN_MENU' ? (
+        <MainMenuScreen />
+      ) : (
+        <>
+          {!state.isFullscreenLandscape && <IdeTopBar />}
 
-      <main
-        ref={workspaceRef}
-        className={`relative flex-1 min-h-0 flex ${
-          state.paneView === 'SPLIT' && !state.isFullscreenLandscape
-            ? isSideBySideSplit
-              ? 'flex-row'
-              : 'flex-col'
-            : 'flex-col'
-        } overflow-hidden`}
-      >
-        {state.isFullscreenLandscape ? (
-          <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-            {simulatorView}
-            <button
-              type="button"
-              onClick={toggleFullscreenLandscape}
-              className="absolute top-3 right-3 z-30 px-3 py-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg cursor-pointer"
-            >
-              <Minimize2 className="w-3.5 h-3.5" />
-              <span>{isMs ? 'Keluar Skrin Penuh' : 'Exit Fullscreen'}</span>
-            </button>
-          </div>
-        ) : state.paneView === 'CODE' ? (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <CodeEditorPane />
-            <SerialConsolePane />
-          </div>
-        ) : state.paneView === 'CIRCUIT' ? (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {simulatorView}
-          </div>
-        ) : (
-          /* SPLIT MODE WITH DRAGGABLE RESIZER */
-          <>
-            <div
-              style={
-                isSideBySideSplit
-                  ? { width: `${splitRatio * 100}%` }
-                  : { height: `${splitRatio * 100}%` }
-              }
-              className="min-w-0 min-h-0 flex flex-col overflow-hidden shrink-0"
-            >
-              <CodeEditorPane />
-              <SerialConsolePane />
-            </div>
-
-            <div
-              onPointerDown={startSplitDrag}
-              title={isMs ? 'Seret untuk ubah saiz panel' : 'Drag to resize panels'}
-              className={`shrink-0 flex items-center justify-center bg-[var(--ide-border-subtle)] hover:bg-teal-500/40 transition-colors select-none ${
-                isSideBySideSplit ? 'w-2 h-full cursor-ew-resize' : 'h-2 w-full cursor-ns-resize'
-              }`}
-            >
-              {isSideBySideSplit ? (
-                <GripVertical className="w-3 h-4 text-slate-500" />
-              ) : (
-                <GripHorizontal className="w-4 h-3 text-slate-500" />
-              )}
-            </div>
-
-            <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-              {simulatorView}
-            </div>
-          </>
-        )}
-
-        {/* Status Toast */}
-        {state.statusMessage && (
-          <button
-            type="button"
-            onClick={clearStatusMessage}
-            className="absolute bottom-4 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-slate-900/90 dark:bg-slate-800/95 text-teal-300 border border-teal-500/40 text-xs font-semibold shadow-xl cursor-pointer"
+          <main
+            ref={workspaceRef}
+            className={`relative flex-1 min-h-0 flex ${
+              state.paneView === 'SPLIT' && !state.isFullscreenLandscape
+                ? isSideBySideSplit
+                  ? 'flex-row'
+                  : 'flex-col'
+                : 'flex-col'
+            } overflow-hidden`}
           >
-            {state.statusMessage}
-          </button>
-        )}
-      </main>
+            {state.isFullscreenLandscape ? (
+              <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+                {simulatorView}
+                <button
+                  type="button"
+                  onClick={toggleFullscreenLandscape}
+                  className="absolute top-3 right-3 z-30 px-3 py-1.5 rounded-lg bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg cursor-pointer"
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Keluar Skrin Penuh' : 'Exit Fullscreen'}</span>
+                </button>
+              </div>
+            ) : state.paneView === 'CODE' ? (
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                <CodeEditorPane />
+                <SerialConsolePane />
+              </div>
+            ) : state.paneView === 'CIRCUIT' ? (
+              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                {simulatorView}
+              </div>
+            ) : (
+              /* SPLIT MODE WITH VISIBLE, RESIZABLE DIVIDER BORDER */
+              <>
+                <div
+                  style={
+                    isSideBySideSplit
+                      ? { width: `calc(${splitRatio * 100}% - 5px)` }
+                      : { height: `calc(${splitRatio * 100}% - 5px)` }
+                  }
+                  className="min-w-0 min-h-0 flex flex-col overflow-hidden shrink-0"
+                >
+                  <CodeEditorPane />
+                  <SerialConsolePane />
+                </div>
+
+                <div
+                  role="separator"
+                  tabIndex={0}
+                  aria-orientation={isSideBySideSplit ? 'vertical' : 'horizontal'}
+                  aria-valuenow={Math.round(splitRatio * 100)}
+                  aria-valuemin={18}
+                  aria-valuemax={82}
+                  onPointerDown={startSplitDrag}
+                  onDoubleClick={() => setSplitRatio(0.5)}
+                  onKeyDown={handleDividerKeyDown}
+                  title={
+                    isMs
+                      ? 'Seret garis perbatasan untuk ubah saiz (Klik dua kali untuk 50/50)'
+                      : 'Drag divider border to resize (Double-click for 50/50)'
+                  }
+                  className={`relative shrink-0 z-20 flex items-center justify-center touch-none select-none transition-colors focus:outline-none ${
+                    isSideBySideSplit
+                      ? 'w-2.5 h-full cursor-ew-resize border-x'
+                      : 'h-2.5 w-full cursor-ns-resize border-y'
+                  } ${
+                    isDraggingSplit
+                      ? 'bg-[var(--ide-accent)]/35 border-[var(--ide-accent)]'
+                      : 'bg-[var(--ide-header-surface)] border-[var(--ide-border-subtle)] hover:bg-[var(--ide-accent)]/20 hover:border-[var(--ide-accent)]/60'
+                  }`}
+                >
+                  <div
+                    className={`rounded-full flex items-center justify-center ${
+                      isSideBySideSplit ? 'w-1.5 h-10 flex-col' : 'h-1.5 w-10 flex-row'
+                    } ${
+                      isDraggingSplit
+                        ? 'bg-[var(--ide-accent)] text-white shadow-md'
+                        : 'bg-slate-400/50 dark:bg-slate-600/80 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {isSideBySideSplit ? (
+                      <GripVertical className="w-3 h-4" />
+                    ) : (
+                      <GripHorizontal className="w-4 h-3" />
+                    )}
+                  </div>
+
+                  {isDraggingSplit && (
+                    <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-40 px-2.5 py-1 rounded-md bg-slate-950 text-white border border-[var(--ide-accent)] text-[11px] font-mono-code font-semibold whitespace-nowrap shadow-xl">
+                      {Math.round(splitRatio * 100)}% / {Math.round((1 - splitRatio) * 100)}%
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+                  {simulatorView}
+                </div>
+              </>
+            )}
+          </main>
+        </>
+      )}
+
+      {/* Status Toast */}
+      {state.statusMessage && (
+        <button
+          type="button"
+          onClick={clearStatusMessage}
+          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900/95 dark:bg-slate-800/95 text-teal-300 border border-teal-500/40 text-xs font-semibold shadow-xl cursor-pointer"
+        >
+          {state.statusMessage}
+        </button>
+      )}
 
       {/* Modals */}
       <ManagersSheet />
@@ -177,7 +256,7 @@ export const App: React.FC = () => {
                 onClick={() => resolvePendingUnsaved(true, 'STORAGE_ARDUINOSIM')}
                 className="w-full py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white cursor-pointer"
               >
-                {isMs ? 'Simpan dalam Storan (arduinosim/)' : 'Save in Storage (arduinosim/)'}
+                {isMs ? 'Simpan dalam Storan (Android/ArduinoSim Droid)' : 'Save in Storage (Android/ArduinoSim Droid)'}
               </button>
               <button
                 type="button"

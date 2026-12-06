@@ -164,6 +164,7 @@ export interface TranslationDictionary {
   blackRed: string;
   fontSize: string;
   layoutMode: string;
+  autoLayoutMode: string;
   tabletMode: string;
   phoneMode: string;
   buzzerSound: string;
@@ -335,8 +336,9 @@ export const MS_DICTIONARY: TranslationDictionary = {
   blackRed: 'Hitam & Merah',
   fontSize: 'Saiz Fon Kod',
   layoutMode: 'Mod Susun Atur',
-  tabletMode: 'Lanskap / Tablet',
-  phoneMode: 'Potret / Telefon',
+  autoLayoutMode: 'Auto (Orientasi)',
+  tabletMode: 'Landskap (Kiri/Kanan)',
+  phoneMode: 'Potret (Atas/Bawah)',
   buzzerSound: 'Bunyi Buzzer Audio Sebenar',
   archTitle: 'Seni Bina & Ketelusan Enjin',
   archSummary:
@@ -507,8 +509,9 @@ export const EN_DICTIONARY: TranslationDictionary = {
   blackRed: 'Black & Red',
   fontSize: 'Code Font Size',
   layoutMode: 'Workspace Layout',
-  tabletMode: 'Landscape / Tablet',
-  phoneMode: 'Portrait / Phone',
+  autoLayoutMode: 'Auto (Orientation)',
+  tabletMode: 'Landscape (Left/Right)',
+  phoneMode: 'Portrait (Top/Bottom)',
   buzzerSound: 'Real Piezo Audio Output',
   archTitle: 'Engine Architecture & Transparency',
   archSummary:

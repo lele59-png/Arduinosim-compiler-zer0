@@ -3,6 +3,7 @@ import {
   AlertCircle,
   BookOpen,
   Check,
+  CopyPlus,
   Cpu,
   Download,
   ExternalLink,
@@ -11,6 +12,7 @@ import {
   Plus,
   Puzzle,
   RefreshCw,
+  Save,
   Search,
   Settings,
   Smartphone,
@@ -54,6 +56,8 @@ export const ManagersSheet: React.FC = () => {
     requestCreateNewSketch,
     saveSimulatorToApk,
     saveSimulatorToStorageFolder,
+    saveSketchToStorage,
+    duplicateSavedSketch,
     deleteSavedSketch,
     exportCurrentSketchZip,
     importSketchZip,
@@ -61,6 +65,7 @@ export const ManagersSheet: React.FC = () => {
     updateLibrary,
     importLibraryZip,
     registerCustomPlugin,
+    deleteCustomPlugin,
     setLang,
     setTheme,
     setFontSize,
@@ -486,7 +491,7 @@ export const ManagersSheet: React.FC = () => {
                     className="h-8 px-3 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                   >
                     <Folder className="w-3.5 h-3.5" />
-                    <span>{isMs ? 'Simpan di arduinosim/' : 'Save in arduinosim/'}</span>
+                    <span>{isMs ? 'Simpan di Android/ArduinoSim Droid' : 'Save in Android/ArduinoSim Droid'}</span>
                   </button>
                   <button
                     type="button"
@@ -585,6 +590,24 @@ export const ManagersSheet: React.FC = () => {
                             className="px-2.5 py-1 rounded bg-teal-600 text-white text-xs font-semibold cursor-pointer"
                           >
                             {t.openRecent}
+                          </button>
+                          {sk.saveLocation !== 'STORAGE_ARDUINOSIM' && (
+                            <button
+                              type="button"
+                              onClick={() => saveSketchToStorage(sk)}
+                              title={isMs ? 'Simpan ke Storan' : 'Save to Storage'}
+                              className="p-1.5 rounded text-sky-500 hover:bg-sky-500/15 cursor-pointer"
+                            >
+                              <Save className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => duplicateSavedSketch(sk)}
+                            title="Duplicate"
+                            className="p-1.5 rounded text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer"
+                          >
+                            <CopyPlus className="w-3.5 h-3.5" />
                           </button>
                           <button
                             type="button"
@@ -716,6 +739,40 @@ export const ManagersSheet: React.FC = () => {
               >
                 {t.registerPlugin}
               </button>
+
+              {state.definitions.some((d) => d.isCustomPlugin) && (
+                <div className="space-y-2 pt-2 border-t border-[var(--ide-border-subtle)]">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    {isMs ? 'Plugin Terdaftar' : 'Registered Plugins'}
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {state.definitions
+                      .filter((d) => d.isCustomPlugin)
+                      .map((pl) => (
+                        <div
+                          key={pl.id}
+                          className="p-2.5 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-xs truncate">
+                              {isMs ? pl.nameMs : pl.name}
+                            </div>
+                            <div className="text-[10.5px] font-mono-code text-slate-500 truncate">
+                              {pl.id} · {pl.pins.length} pins
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => deleteCustomPlugin(pl.id)}
+                            className="p-1.5 rounded text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
             </>
           )}
 
@@ -790,9 +847,10 @@ export const ManagersSheet: React.FC = () => {
 
                 <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
                   <div className="text-xs font-semibold">{t.layoutMode}</div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {(
                       [
+                        ['AUTO', t.autoLayoutMode],
                         ['TABLET', t.tabletMode],
                         ['PHONE', t.phoneMode],
                       ] as const
@@ -801,7 +859,7 @@ export const ManagersSheet: React.FC = () => {
                         key={mode}
                         type="button"
                         onClick={() => setLayoutMode(mode)}
-                        className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        className={`flex-1 min-w-[96px] py-1.5 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
                           state.layoutMode === mode
                             ? 'bg-teal-600 text-white'
                             : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'

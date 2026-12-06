@@ -12,7 +12,25 @@ import {
   compileArduinoSketch,
   type CompiledProgramPayload,
 } from '../compiler/arduinoCompiler';
-import { checkLatestRelease } from '../data/appUpdateChecker';
+import { checkLatestRelease, INSTALLED_VERSION_NAME } from '../data/appUpdateChecker';
+import {
+  ANDROID_STORAGE_PATH,
+  buildStorageFilePath,
+  connectAndCreatePhoneStorageFolder,
+  ensureOpfsArduinoSimFolder,
+  hasConnectedPhoneFolder,
+  removeSketchFromStorageFolders,
+  saveSketchToAndroidFolder,
+} from '../data/deviceStorageFolder';
+import {
+  connectGithubAccount,
+  createGithubRepository,
+  fetchGithubFileContent,
+  uploadFileToGithubRepo,
+  type GithubRepoSummary,
+  type GithubUploadResult,
+  type GithubUserProfile,
+} from '../data/githubClient';
 import { BUILTIN_BOARDS } from '../data/boards';
 import { BUILTIN_COMPONENTS } from '../data/builtinComponents';
 import { BUILTIN_EXAMPLES } from '../data/builtinExamples';
@@ -55,6 +73,7 @@ import {
   defaultRuntimeState,
   type ActiveModalType,
   type ActivePane,
+  type ActiveScreen,
   type ArduinoLibrary,
   type BoardDefinition,
   type BuiltInExample,
@@ -65,6 +84,7 @@ import {
   type HardwareUploadUiState,
   type LanguageCode,
   type LayoutMode,
+  type MainMenuSection,
   type OscilloscopeSample,
   type PendingUnsavedAction,
   type PlacedComponent,
@@ -85,6 +105,20 @@ const STORAGE_SKETCHES_KEY = 'arduinosim_saved_sketches_v1';
 const STORAGE_LIBS_KEY = 'arduinosim_libraries_v1';
 const STORAGE_PLUGINS_KEY = 'arduinosim_custom_plugins_v1';
 const STORAGE_PREFS_KEY = 'arduinosim_prefs_v1';
+const STORAGE_GITHUB_KEY = 'arduinosim_github_v1';
+
+export interface GithubAccountState {
+  token: string;
+  rememberToken: boolean;
+  user: GithubUserProfile | null;
+  repos: GithubRepoSummary[];
+  selectedRepo: string;
+  branch: string;
+  connecting: boolean;
+  uploading: boolean;
+  error: string | null;
+  lastUpload: GithubUploadResult | null;
+}
 
 const INITIAL_WIRELESS_STATE: WirelessSimState = {
   isSimulatedOnly: true,
@@ -157,7 +191,10 @@ export interface IdeState {
   wireless: WirelessSimState;
   hardware: HardwareUploadUiState;
 
+  activeScreen: ActiveScreen;
+  mainMenuSection: MainMenuSection;
   githubRepo: string;
+  githubAuth: GithubAccountState;
   installedVersionName: string;
   updateChecking: boolean;
   updateInfo: ReleaseUpdateInfo | null;
@@ -218,11 +255,50 @@ function loadCustomPlugins(): ComponentDefinition[] {
   }
 }
 
+function loadGithubAuth(): GithubAccountState {
+  try {
+    const raw = localStorage.getItem(STORAGE_GITHUB_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<GithubAccountState>;
+      return {
+        token: parsed.token ?? '',
+        rememberToken: parsed.rememberToken ?? true,
+        user: parsed.user ?? null,
+        repos: parsed.repos ?? [],
+        selectedRepo: parsed.selectedRepo ?? '',
+        branch: parsed.branch ?? 'main',
+        connecting: false,
+        uploading: false,
+        error: null,
+        lastUpload: null,
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    token: '',
+    rememberToken: true,
+    user: null,
+    repos: [],
+    selectedRepo: '',
+    branch: 'main',
+    connecting: false,
+    uploading: false,
+    error: null,
+    lastUpload: null,
+  };
+}
+
 export interface IdeContextValue {
   state: IdeState;
   selectedBoard: BoardDefinition;
   t: TranslationDictionary;
   examples: BuiltInExample[];
+
+  setActiveScreen: (screen: ActiveScreen) => void;
+  setMainMenuSection: (section: MainMenuSection) => void;
+  openMainMenuSection: (section: MainMenuSection) => void;
 
   setActiveModal: (modal: ActiveModalType) => void;
   setShowTeaching: (show: boolean) => void;
@@ -278,14 +354,20 @@ export interface IdeContextValue {
   toggleVirtualBle: () => void;
   toggleVirtualWifi: () => void;
 
+  storageFolderLinked: boolean;
+  connectPhoneStorageFolder: () => Promise<boolean>;
   saveSimulatorToApk: () => void;
   saveSimulatorToStorageFolder: () => void;
+  saveSketchToStorage: (sketch: SavedSketch) => void;
+  exportSketchToDeviceStorage: (sketch?: SavedSketch) => Promise<void>;
   duplicateSimulator: () => void;
+  duplicateSavedSketch: (sketch: SavedSketch) => void;
   deleteSimulator: () => void;
   deleteSavedSketch: (sketchOrId: SavedSketch | string) => void;
   exportCurrentSketchZip: () => Promise<void>;
   importSketchZip: (file: File) => Promise<void>;
-  requestLoadExample: (example: BuiltInExample) => void;
+  importSimulatorFile: (file: File) => Promise<void>;
+  requestLoadExample: (example: BuiltInExample, targetBoardId?: string) => void;
   requestLoadRecent: (sketch: SavedSketch) => void;
   requestCreateNewSketch: (rawName: string) => void;
   resolvePendingUnsaved: (saveFirst: boolean, location?: SaveLocation) => void;
@@ -301,6 +383,7 @@ export interface IdeContextValue {
     jsonStr: string,
     svgStr: string
   ) => { ok: true; def: ComponentDefinition } | { ok: false; error: string };
+  deleteCustomPlugin: (pluginId: string) => void;
 
   setLang: (lang: LanguageCode) => void;
   setTheme: (theme: ThemeMode) => void;
@@ -309,6 +392,19 @@ export interface IdeContextValue {
   setBuzzerAudio: (enabled: boolean) => void;
   setGithubRepo: (repo: string) => void;
   checkForAppUpdates: (repoOverride?: string) => Promise<void>;
+
+  connectGithub: (token: string, remember: boolean) => Promise<boolean>;
+  disconnectGithub: () => void;
+  setGithubUploadTarget: (selectedRepo: string, branch: string) => void;
+  createGithubRepo: (name: string, isPrivate: boolean) => Promise<boolean>;
+  uploadSketchInoToGithub: (params: {
+    sketch?: SavedSketch;
+    fileName?: string;
+    includeAllFiles?: boolean;
+    folderPath: string;
+    commitMessage: string;
+  }) => Promise<boolean>;
+  importInoFromGithub: (repo: string, branch: string, filePath: string) => Promise<boolean>;
 
   refreshUsbDevices: () => Promise<void>;
   setBridgeUrl: (url: string) => void;
@@ -351,7 +447,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lang: initialPrefs.lang ?? 'ms',
     theme: initialPrefs.theme ?? 'DARK',
     fontSize: initialPrefs.fontSize ?? 14,
-    layoutMode: initialPrefs.layoutMode ?? (typeof window !== 'undefined' && window.innerWidth < 760 ? 'PHONE' : 'TABLET'),
+    layoutMode: initialPrefs.layoutMode ?? 'AUTO',
     buzzerAudio: initialPrefs.buzzerAudio ?? true,
     paneView: 'SPLIT',
     simViewMode: 'VIEW_2D',
@@ -419,8 +515,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       memoryReport: null,
     },
 
+    activeScreen: 'MAIN_MENU',
+    mainMenuSection: 'FILES',
     githubRepo: initialPrefs.githubRepo ?? 'lele59-png/Arduinosim-compiler-zer0',
-    installedVersionName: '2.4.0-web',
+    githubAuth: loadGithubAuth(),
+    installedVersionName: INSTALLED_VERSION_NAME,
     updateChecking: false,
     updateInfo: null,
     updateError: null,
@@ -456,6 +555,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }),
     [state]
   );
+
+  const [storageFolderLinked, setStorageFolderLinked] = useState(false);
+
+  // Provision `Android/ArduinoSim Droid` storage folder on startup
+  useEffect(() => {
+    void ensureOpfsArduinoSimFolder();
+    void hasConnectedPhoneFolder().then((ok) => setStorageFolderLinked(ok));
+  }, []);
 
   // Apply root theme class cleanly
   useEffect(() => {
@@ -567,6 +674,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : { lines: ['', ''] as [string, string], backlight: false },
         oledLines: vm ? vm.oledLines : [],
         buzzerStateByPin: vm ? vm.buzzerStateByPin : {},
+        dtMs: 0,
       };
       const updatedComps = components.map((c) => {
         const def = definitions.find((d) => d.id === c.defId);
@@ -649,6 +757,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lcdParallelState: vm.lcdParallelState,
         oledLines: vm.oledLines,
         buzzerStateByPin: vm.buzzerStateByPin,
+        dtMs: dt,
       };
       const updatedComps = cur.components.map((c) => {
         const def = cur.definitions.find((d) => d.id === c.defId);
@@ -856,12 +965,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
       updatedAt: Date.now(),
       saveLocation: location,
+      storagePath:
+        location === 'STORAGE_ARDUINOSIM'
+          ? buildStorageFilePath(cur.sketchName)
+          : null,
     };
     const nextList = [savedItem, ...cur.savedSketches.filter((s) => s.id !== savedItem.id)];
     try {
       localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(nextList));
     } catch {
       // ignore storage errors
+    }
+    if (location === 'STORAGE_ARDUINOSIM') {
+      void saveSketchToAndroidFolder(savedItem);
     }
     setState((s) => ({
       ...s,
@@ -886,7 +1002,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       stopSimulation();
       if (action.type === 'LOAD_EXAMPLE') {
         const ex = action.example;
-        const board = stateRef.current.boards.find((b) => b.id === ex.boardId) ?? stateRef.current.boards[0];
+        const chosenBoardId = action.targetBoardId || ex.boardId;
+        const board = stateRef.current.boards.find((b) => b.id === chosenBoardId) ?? stateRef.current.boards[0];
         const nl = solveCircuitNetlist(
           board,
           ex.circuit.components,
@@ -896,8 +1013,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
         setState((s) => ({
           ...s,
-          sketchId: `ex_${ex.id}_${Date.now()}`,
-          sketchName: s.lang === 'ms' ? ex.titleMs : ex.titleEn,
+          sketchId: `ex_${ex.id}_${board.id}_${Date.now()}`,
+          sketchName: `${s.lang === 'ms' ? ex.titleMs : ex.titleEn}`,
           selectedBoardId: board.id,
           files: ex.files.map((f) => ({ ...f })),
           activeFileIndex: 0,
@@ -910,6 +1027,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           oscilloscopeSamples: [],
           wireless: { ...INITIAL_WIRELESS_STATE },
           hasUnsaved: false,
+          activeScreen: 'IDE',
           activeModal: null,
           showTeaching: false,
           pendingUnsavedAction: null,
@@ -941,6 +1059,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           wireless: { ...INITIAL_WIRELESS_STATE },
           hasUnsaved: false,
           currentSaveLocation: sk.saveLocation,
+          activeScreen: 'IDE',
           activeModal: null,
           pendingUnsavedAction: null,
         }));
@@ -963,6 +1082,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           oscilloscopeSamples: [],
           wireless: { ...INITIAL_WIRELESS_STATE },
           hasUnsaved: true,
+          activeScreen: 'IDE',
           activeModal: null,
           pendingUnsavedAction: null,
         }));
@@ -978,6 +1098,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       selectedBoard,
       t,
       examples: BUILTIN_EXAMPLES,
+
+      setActiveScreen: (screen) => setState((s) => ({ ...s, activeScreen: screen })),
+      setMainMenuSection: (section) => setState((s) => ({ ...s, mainMenuSection: section })),
+      openMainMenuSection: (section) =>
+        setState((s) => ({ ...s, activeScreen: 'MAIN_MENU', mainMenuSection: section, activeModal: null })),
 
       setActiveModal: (modal) => setState((s) => ({ ...s, activeModal: modal })),
       setShowTeaching: (show) => setState((s) => ({ ...s, showTeaching: show })),
@@ -1056,8 +1181,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
           const nextComps = [...s.components, comp];
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
-          const nl = solveCircuitNetlist(board, nextComps, s.definitions, s.wires, s.pinStates);
-          return { ...s, components: nextComps, netlist: nl, hasUnsaved: true };
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
         }),
       copyComponent: (instanceId) =>
         setState((s) => {
@@ -1073,11 +1205,18 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             (w) => !w.fromRef.startsWith(`${instanceId}:`) && !w.toRef.startsWith(`${instanceId}:`)
           );
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
-          const nl = solveCircuitNetlist(board, nextComps, s.definitions, nextWires, s.pinStates);
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            nextWires,
+            pinSt
+          );
           return {
             ...s,
             clipboardComponent: { ...comp },
-            components: nextComps,
+            components: updatedComps,
             wires: nextWires,
             netlist: nl,
             hasUnsaved: true,
@@ -1096,7 +1235,16 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             runtimeState: defaultRuntimeState(clip.params),
           };
           const nextComps = [...s.components, pasted];
-          return { ...s, components: nextComps, hasUnsaved: true };
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
         });
         return newId;
       },
@@ -1114,16 +1262,34 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             y: target.y + 20,
             runtimeState: defaultRuntimeState(target.params),
           };
-          return { ...s, components: [...s.components, copy], hasUnsaved: true };
+          const nextComps = [...s.components, copy];
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
         });
         return newId;
       },
       moveComponent: (instanceId, x, y) =>
-        setState((s) => ({
-          ...s,
-          components: s.components.map((c) => (c.instanceId === instanceId ? { ...c, x, y } : c)),
-          hasUnsaved: true,
-        })),
+        setState((s) => {
+          const nextComps = s.components.map((c) => (c.instanceId === instanceId ? { ...c, x, y } : c));
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
+        }),
       snapComponentToHole: (instanceId) =>
         setState((s) => {
           const comp = s.components.find((c) => c.instanceId === instanceId);
@@ -1139,8 +1305,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             c.instanceId === instanceId ? { ...c, x: c.x + dx, y: c.y + dy } : c
           );
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
-          const nl = solveCircuitNetlist(board, nextComps, s.definitions, s.wires, s.pinStates);
-          return { ...s, components: nextComps, netlist: nl, hasUnsaved: true };
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
         }),
       rotateComponent: (instanceId) =>
         setState((s) => {
@@ -1148,8 +1321,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             c.instanceId === instanceId ? { ...c, rotation: ((c.rotation ?? 0) + 90) % 360 } : c
           );
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
-          const nl = solveCircuitNetlist(board, nextComps, s.definitions, s.wires, s.pinStates);
-          return { ...s, components: nextComps, netlist: nl, hasUnsaved: true };
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
         }),
       removeComponent: (instanceId) =>
         setState((s) => {
@@ -1158,8 +1338,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             (w) => !w.fromRef.startsWith(`${instanceId}:`) && !w.toRef.startsWith(`${instanceId}:`)
           );
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
-          const nl = solveCircuitNetlist(board, nextComps, s.definitions, nextWires, s.pinStates);
-          return { ...s, components: nextComps, wires: nextWires, netlist: nl, hasUnsaved: true };
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            nextWires,
+            pinSt
+          );
+          return { ...s, components: updatedComps, wires: nextWires, netlist: nl, hasUnsaved: true };
         }),
       updateComponentRuntime: (instanceId, updater) =>
         setState((s) => {
@@ -1167,8 +1354,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             c.instanceId === instanceId ? { ...c, runtimeState: updater(c.runtimeState) } : c
           );
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
-          const nl = solveCircuitNetlist(board, nextComps, s.definitions, s.wires, s.pinStates);
-          return { ...s, components: nextComps, netlist: nl };
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return { ...s, components: updatedComps, netlist: nl };
         }),
       updateResistorValue: (instanceId, ohms) =>
         setState((s) => {
@@ -1178,8 +1372,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : c
           );
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
-          const nl = solveCircuitNetlist(board, nextComps, s.definitions, s.wires, s.pinStates);
-          return { ...s, components: nextComps, netlist: nl, hasUnsaved: true };
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
         }),
 
       addWire: (fromRef, toRef, color) =>
@@ -1199,21 +1400,42 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
           const nextWires = [...s.wires, wire];
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
-          const nl = solveCircuitNetlist(board, s.components, s.definitions, nextWires, s.pinStates);
-          return { ...s, wires: nextWires, netlist: nl, hasUnsaved: true };
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            s.components,
+            s.definitions,
+            nextWires,
+            pinSt
+          );
+          return { ...s, wires: nextWires, components: updatedComps, netlist: nl, hasUnsaved: true };
         }),
       removeWire: (wireId) =>
         setState((s) => {
           const nextWires = s.wires.filter((w) => w.id !== wireId);
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
-          const nl = solveCircuitNetlist(board, s.components, s.definitions, nextWires, s.pinStates);
-          return { ...s, wires: nextWires, netlist: nl, hasUnsaved: true };
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            s.components,
+            s.definitions,
+            nextWires,
+            pinSt
+          );
+          return { ...s, wires: nextWires, components: updatedComps, netlist: nl, hasUnsaved: true };
         }),
       clearWires: () =>
         setState((s) => {
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
-          const nl = solveCircuitNetlist(board, s.components, s.definitions, [], s.pinStates);
-          return { ...s, wires: [], netlist: nl, hasUnsaved: true };
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            s.components,
+            s.definitions,
+            [],
+            pinSt
+          );
+          return { ...s, wires: [], components: updatedComps, netlist: nl, hasUnsaved: true };
         }),
 
       setSerialTab: (tab) => setState((s) => ({ ...s, serialTab: tab, serialCollapsed: false })),
@@ -1306,21 +1528,187 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           },
         })),
 
+      storageFolderLinked,
+      connectPhoneStorageFolder: async () => {
+        const res = await connectAndCreatePhoneStorageFolder();
+        if (res.connected) {
+          setStorageFolderLinked(true);
+          showToast(
+            stateRef.current.lang === 'ms'
+              ? `Folder storan dibuat & disambung: ${ANDROID_STORAGE_PATH}`
+              : `Storage folder created & linked: ${ANDROID_STORAGE_PATH}`
+          );
+          return true;
+        }
+        if (res.error) {
+          showToast(res.error);
+        } else {
+          showToast(
+            stateRef.current.lang === 'ms'
+              ? `Folder aplikasi aktif: ${ANDROID_STORAGE_PATH}`
+              : `App folder ready: ${ANDROID_STORAGE_PATH}`
+          );
+        }
+        return false;
+      },
       saveSimulatorToApk: () => {
         persistCurrentSketch('APK');
         showToast(t.autoSaved);
       },
       saveSimulatorToStorageFolder: () => {
         persistCurrentSketch('STORAGE_ARDUINOSIM');
-        showToast(t.autoSaved);
+        showToast(
+          stateRef.current.lang === 'ms'
+            ? `Disimpan ke folder ${ANDROID_STORAGE_PATH}`
+            : `Saved to folder ${ANDROID_STORAGE_PATH}`
+        );
+      },
+      saveSketchToStorage: (sketch) => {
+        const updated: SavedSketch = {
+          ...sketch,
+          saveLocation: 'STORAGE_ARDUINOSIM',
+          storagePath: buildStorageFilePath(sketch.name),
+          updatedAt: Date.now(),
+        };
+        setState((s) => {
+          const next = s.savedSketches.map((item) => (item.id === sketch.id ? updated : item));
+          localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(next));
+          return {
+            ...s,
+            savedSketches: next,
+            currentSaveLocation: s.sketchId === sketch.id ? 'STORAGE_ARDUINOSIM' : s.currentSaveLocation,
+          };
+        });
+        void saveSketchToAndroidFolder(updated, {
+          promptIfUnlinked: true,
+          allowDownloadFallback: false,
+        }).then((res) => {
+          setStorageFolderLinked((prev) => prev || res.mode === 'DEVICE_FOLDER' || res.mode === 'ANDROID_BRIDGE');
+        });
+        showToast(
+          stateRef.current.lang === 'ms'
+            ? `Disimpan di storan (${updated.storagePath})`
+            : `Saved to storage (${updated.storagePath})`
+        );
+      },
+      exportSketchToDeviceStorage: async (sketchArg) => {
+        const cur = stateRef.current;
+        const target: SavedSketch = sketchArg ?? {
+          id: cur.sketchId,
+          name: cur.sketchName,
+          boardId: cur.selectedBoardId,
+          files: cur.files.map((f) => ({ ...f })),
+          circuit: {
+            components: cur.components.map((c) => ({ ...c })),
+            wires: cur.wires.map((w) => ({ ...w })),
+          },
+          updatedAt: Date.now(),
+          saveLocation: 'STORAGE_ARDUINOSIM',
+          storagePath: buildStorageFilePath(cur.sketchName),
+        };
+
+        try {
+          const res = await saveSketchToAndroidFolder(target, {
+            promptIfUnlinked: true,
+            allowDownloadFallback: true,
+          });
+          if (res.mode === 'DEVICE_FOLDER' || res.mode === 'ANDROID_BRIDGE') {
+            setStorageFolderLinked(true);
+          }
+
+          // Record under STORAGE_ARDUINOSIM with canonical Android/ArduinoSim Droid path
+          setState((s) => {
+            const updatedTarget: SavedSketch = {
+              ...target,
+              saveLocation: 'STORAGE_ARDUINOSIM',
+              storagePath: res.fullPath,
+              updatedAt: Date.now(),
+            };
+            const exists = s.savedSketches.some((x) => x.id === updatedTarget.id);
+            const next = exists
+              ? s.savedSketches.map((x) => (x.id === updatedTarget.id ? updatedTarget : x))
+              : [updatedTarget, ...s.savedSketches];
+            localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(next));
+            return { ...s, savedSketches: next };
+          });
+          showToast(
+            cur.lang === 'ms'
+              ? `Disimpan di ${res.fullPath}`
+              : `Saved to ${res.fullPath}`
+          );
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') return;
+          showToast(err instanceof Error ? err.message : 'Gagal menyimpan fail ke storan.');
+        }
       },
       duplicateSimulator: () => {
-        setState((s) => ({
-          ...s,
-          sketchId: `sketch_${Date.now()}`,
-          sketchName: `${s.sketchName} Copy`,
-          hasUnsaved: true,
-        }));
+        const cur = stateRef.current;
+        const copyId = `sketch_${Date.now()}`;
+        const copyName = `${cur.sketchName} (${cur.lang === 'ms' ? 'Salinan' : 'Copy'})`;
+        const copyItem: SavedSketch = {
+          id: copyId,
+          name: copyName,
+          boardId: cur.selectedBoardId,
+          files: cur.files.map((f) => ({ ...f })),
+          circuit: {
+            components: cur.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
+            wires: cur.wires.map((w) => ({ ...w })),
+          },
+          updatedAt: Date.now(),
+          saveLocation: cur.currentSaveLocation === 'UNSAVED_DISCARDED' ? 'APK' : cur.currentSaveLocation,
+          storagePath:
+            cur.currentSaveLocation === 'STORAGE_ARDUINOSIM'
+              ? buildStorageFilePath(copyName)
+              : null,
+        };
+        if (copyItem.saveLocation === 'STORAGE_ARDUINOSIM') {
+          void saveSketchToAndroidFolder(copyItem);
+        }
+        setState((s) => {
+          const next = [copyItem, ...s.savedSketches];
+          localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(next));
+          return {
+            ...s,
+            sketchId: copyId,
+            sketchName: copyName,
+            savedSketches: next,
+            hasUnsaved: false,
+          };
+        });
+        showToast(cur.lang === 'ms' ? `Diduplikasi: ${copyName}` : `Duplicated: ${copyName}`);
+      },
+      duplicateSavedSketch: (sketch) => {
+        const isMs = stateRef.current.lang === 'ms';
+        const copyId = `sketch_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+        const copyName = `${sketch.name} (${isMs ? 'Salinan' : 'Copy'})`;
+        const copyItem: SavedSketch = {
+          ...sketch,
+          id: copyId,
+          name: copyName,
+          files: sketch.files.map((f) => ({ ...f })),
+          circuit: {
+            components: sketch.circuit.components.map((c) => ({
+              ...c,
+              runtimeState: { ...c.runtimeState },
+            })),
+            wires: sketch.circuit.wires.map((w) => ({ ...w })),
+          },
+          updatedAt: Date.now(),
+          saveLocation: sketch.saveLocation === 'UNSAVED_DISCARDED' ? 'APK' : sketch.saveLocation,
+          storagePath:
+            sketch.saveLocation === 'STORAGE_ARDUINOSIM'
+              ? buildStorageFilePath(copyName)
+              : sketch.storagePath ?? null,
+        };
+        if (copyItem.saveLocation === 'STORAGE_ARDUINOSIM') {
+          void saveSketchToAndroidFolder(copyItem);
+        }
+        setState((s) => {
+          const next = [copyItem, ...s.savedSketches];
+          localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(next));
+          return { ...s, savedSketches: next };
+        });
+        showToast(isMs ? `Fail diduplikasi: ${copyName}` : `File duplicated: ${copyName}`);
       },
       deleteSimulator: () => {
         stopSimulation();
@@ -1339,6 +1727,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       deleteSavedSketch: (sketchOrId) =>
         setState((s) => {
           const targetId = typeof sketchOrId === 'string' ? sketchOrId : sketchOrId.id;
+          const victim = s.savedSketches.find((sk) => sk.id === targetId);
+          if (victim) {
+            void removeSketchFromStorageFolders(victim.name);
+          }
           const next = s.savedSketches.filter((sk) => sk.id !== targetId);
           localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(next));
           return { ...s, savedSketches: next };
@@ -1403,6 +1795,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               components: comps,
               wires,
               netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
+              activeScreen: 'IDE',
               activeModal: null,
               hasUnsaved: true,
             };
@@ -1411,11 +1804,153 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           showToast(err instanceof Error ? err.message : 'Gagal membaca projek ZIP.');
         }
       },
-      requestLoadExample: (example) => {
+      importSimulatorFile: async (file) => {
+        const lower = file.name.toLowerCase();
+        if (lower.endsWith('.zip')) {
+          const buf = await file.arrayBuffer();
+          const zip = await JSZip.loadAsync(buf);
+          const nextFiles: SketchFileTab[] = [];
+          let circuitData: { boardId?: string; components?: PlacedComponent[]; wires?: WireConnection[] } | null = null;
+          for (const [path, entry] of Object.entries(zip.files)) {
+            if (entry.dir) continue;
+            const base = path.split('/').pop() ?? path;
+            if (base === 'circuit.json') {
+              circuitData = JSON.parse(await entry.async('text'));
+            } else if (/\.(ino|cpp|c|h|hpp|py)$/i.test(base)) {
+              nextFiles.push({ name: base, content: await entry.async('text') });
+            }
+          }
+          if (nextFiles.length === 0) {
+            showToast(stateRef.current.lang === 'ms' ? 'Tiada fail kod ditemui dalam ZIP.' : 'No code files found in ZIP.');
+            return;
+          }
+          stopSimulation();
+          setState((s) => {
+            const board = s.boards.find((b) => b.id === (circuitData?.boardId ?? s.selectedBoardId)) ?? s.boards[0];
+            const comps = circuitData?.components ?? [];
+            const wires = circuitData?.wires ?? [];
+            const imported: SavedSketch = {
+              id: `import_${Date.now()}`,
+              name: file.name.replace(/\.zip$/i, ''),
+              boardId: board.id,
+              files: nextFiles,
+              circuit: { components: comps, wires },
+              updatedAt: Date.now(),
+              saveLocation: 'STORAGE_ARDUINOSIM',
+              storagePath: `${ANDROID_STORAGE_PATH}/${file.name}`,
+            };
+            void saveSketchToAndroidFolder(imported);
+            const nextSaved = [imported, ...s.savedSketches];
+            localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(nextSaved));
+            return {
+              ...s,
+              sketchId: imported.id,
+              sketchName: imported.name,
+              selectedBoardId: board.id,
+              files: nextFiles,
+              activeFileIndex: 0,
+              components: comps,
+              wires,
+              netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
+              savedSketches: nextSaved,
+              currentSaveLocation: 'STORAGE_ARDUINOSIM',
+              activeScreen: 'IDE',
+              activeModal: null,
+              hasUnsaved: false,
+            };
+          });
+          return;
+        }
+        const text = await file.text();
+        if (lower.endsWith('.json')) {
+          try {
+            const parsed = JSON.parse(text) as Partial<SavedSketch>;
+            if (Array.isArray(parsed.files) && parsed.files.length > 0) {
+              stopSimulation();
+              setState((s) => {
+                const board = s.boards.find((b) => b.id === (parsed.boardId ?? s.selectedBoardId)) ?? s.boards[0];
+                const comps = parsed.circuit?.components ?? [];
+                const wires = parsed.circuit?.wires ?? [];
+                const imported: SavedSketch = {
+                  id: `import_${Date.now()}`,
+                  name: parsed.name || file.name.replace(/\.arduinosim\.json$|\.json$/i, ''),
+                  boardId: board.id,
+                  files: parsed.files!,
+                  circuit: { components: comps, wires },
+                  updatedAt: Date.now(),
+                  saveLocation: 'STORAGE_ARDUINOSIM',
+                  storagePath: `${ANDROID_STORAGE_PATH}/${file.name}`,
+                };
+                void saveSketchToAndroidFolder(imported);
+                const nextSaved = [imported, ...s.savedSketches];
+                localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(nextSaved));
+                return {
+                  ...s,
+                  sketchId: imported.id,
+                  sketchName: imported.name,
+                  selectedBoardId: board.id,
+                  files: imported.files,
+                  activeFileIndex: 0,
+                  components: comps,
+                  wires,
+                  netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
+                  savedSketches: nextSaved,
+                  currentSaveLocation: 'STORAGE_ARDUINOSIM',
+                  activeScreen: 'IDE',
+                  activeModal: null,
+                  hasUnsaved: false,
+                };
+              });
+              return;
+            }
+          } catch {
+            // fall through to toast
+          }
+          showToast(stateRef.current.lang === 'ms' ? 'Format fail JSON simulator tidak sah.' : 'Invalid simulator JSON file.');
+          return;
+        }
+        // Raw .ino / .cpp / .py import
+        stopSimulation();
+        setState((s) => {
+          const cleanName = file.name.replace(/\.(ino|cpp|c|h|py)$/i, '');
+          const imported: SavedSketch = {
+            id: `ino_${Date.now()}`,
+            name: cleanName,
+            boardId: s.selectedBoardId,
+            files: [{ name: file.name, content: text }],
+            circuit: { components: [], wires: [] },
+            updatedAt: Date.now(),
+            saveLocation: 'STORAGE_ARDUINOSIM',
+            storagePath: `${ANDROID_STORAGE_PATH}/${file.name}`,
+          };
+          void saveSketchToAndroidFolder(imported);
+          const nextSaved = [imported, ...s.savedSketches];
+          localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(nextSaved));
+          return {
+            ...s,
+            sketchId: imported.id,
+            sketchName: imported.name,
+            files: imported.files,
+            activeFileIndex: 0,
+            components: [],
+            wires: [],
+            netlist: solveCircuitNetlist(selectedBoard, [], s.definitions, [], {}),
+            savedSketches: nextSaved,
+            currentSaveLocation: 'STORAGE_ARDUINOSIM',
+            activeScreen: 'IDE',
+            activeModal: null,
+            hasUnsaved: false,
+          };
+        });
+      },
+      requestLoadExample: (example, targetBoardId) => {
         if (stateRef.current.hasUnsaved) {
-          setState((s) => ({ ...s, pendingUnsavedAction: { type: 'LOAD_EXAMPLE', example } }));
+          setState((s) => ({
+            ...s,
+            pendingUnsavedAction: { type: 'LOAD_EXAMPLE', example, targetBoardId },
+          }));
         } else {
-          applyPendingAction({ type: 'LOAD_EXAMPLE', example });
+          applyPendingAction({ type: 'LOAD_EXAMPLE', example, targetBoardId });
         }
       },
       requestLoadRecent: (sketch) => {
@@ -1529,6 +2064,16 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return { ok: false, error: err instanceof Error ? err.message : 'JSON tidak sah.' };
         }
       },
+      deleteCustomPlugin: (pluginId) => {
+        setState((s) => {
+          const custom = s.definitions.filter((d) => d.isCustomPlugin && d.id !== pluginId);
+          localStorage.setItem(STORAGE_PLUGINS_KEY, JSON.stringify(custom));
+          return {
+            ...s,
+            definitions: [...BUILTIN_COMPONENTS, ...custom],
+          };
+        });
+      },
 
       setLang: (lang) => setState((s) => ({ ...s, lang })),
       setTheme: (theme) => setState((s) => ({ ...s, theme })),
@@ -1548,6 +2093,239 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             updateChecking: false,
             updateError: err instanceof Error ? err.message : 'Gagal menyemak kemas kini.',
           }));
+        }
+      },
+
+      connectGithub: async (token, remember) => {
+        setState((s) => ({
+          ...s,
+          githubAuth: { ...s.githubAuth, connecting: true, error: null },
+        }));
+        try {
+          const { user, repos } = await connectGithubAccount(token);
+          const defaultRepo =
+            repos.find((r) => r.fullName === stateRef.current.githubAuth.selectedRepo)?.fullName ||
+            repos[0]?.fullName ||
+            '';
+          const defaultBranch =
+            repos.find((r) => r.fullName === defaultRepo)?.defaultBranch || 'main';
+          const nextAuth: GithubAccountState = {
+            token: token.trim(),
+            rememberToken: remember,
+            user,
+            repos,
+            selectedRepo: defaultRepo,
+            branch: defaultBranch,
+            connecting: false,
+            uploading: false,
+            error: null,
+            lastUpload: null,
+          };
+          if (remember) {
+            localStorage.setItem(STORAGE_GITHUB_KEY, JSON.stringify(nextAuth));
+          } else {
+            localStorage.removeItem(STORAGE_GITHUB_KEY);
+          }
+          setState((s) => ({ ...s, githubAuth: nextAuth }));
+          showToast(
+            stateRef.current.lang === 'ms'
+              ? `Disambungkan ke GitHub (@${user.login})`
+              : `Connected to GitHub (@${user.login})`
+          );
+          return true;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Gagal menyambung akaun GitHub.';
+          setState((s) => ({
+            ...s,
+            githubAuth: { ...s.githubAuth, connecting: false, error: msg },
+          }));
+          return false;
+        }
+      },
+      disconnectGithub: () => {
+        localStorage.removeItem(STORAGE_GITHUB_KEY);
+        setState((s) => ({
+          ...s,
+          githubAuth: {
+            token: '',
+            rememberToken: true,
+            user: null,
+            repos: [],
+            selectedRepo: '',
+            branch: 'main',
+            connecting: false,
+            uploading: false,
+            error: null,
+            lastUpload: null,
+          },
+        }));
+      },
+      setGithubUploadTarget: (selectedRepo, branch) => {
+        setState((s) => {
+          const nextAuth = { ...s.githubAuth, selectedRepo, branch };
+          if (nextAuth.rememberToken && nextAuth.token) {
+            localStorage.setItem(STORAGE_GITHUB_KEY, JSON.stringify(nextAuth));
+          }
+          return { ...s, githubAuth: nextAuth };
+        });
+      },
+      createGithubRepo: async (name, isPrivate) => {
+        const cur = stateRef.current.githubAuth;
+        if (!cur.token) return false;
+        setState((s) => ({
+          ...s,
+          githubAuth: { ...s.githubAuth, connecting: true, error: null },
+        }));
+        try {
+          const repo = await createGithubRepository(cur.token, name, isPrivate);
+          setState((s) => {
+            const nextAuth: GithubAccountState = {
+              ...s.githubAuth,
+              repos: [repo, ...s.githubAuth.repos],
+              selectedRepo: repo.fullName,
+              branch: repo.defaultBranch,
+              connecting: false,
+              error: null,
+            };
+            if (nextAuth.rememberToken) {
+              localStorage.setItem(STORAGE_GITHUB_KEY, JSON.stringify(nextAuth));
+            }
+            return { ...s, githubAuth: nextAuth };
+          });
+          showToast(
+            stateRef.current.lang === 'ms'
+              ? `Repositori ${repo.fullName} berjaya dicipta.`
+              : `Repository ${repo.fullName} created.`
+          );
+          return true;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Gagal mencipta repositori.';
+          setState((s) => ({
+            ...s,
+            githubAuth: { ...s.githubAuth, connecting: false, error: msg },
+          }));
+          return false;
+        }
+      },
+      uploadSketchInoToGithub: async ({ sketch, fileName, includeAllFiles, folderPath, commitMessage }) => {
+        const cur = stateRef.current;
+        const auth = cur.githubAuth;
+        if (!auth.token || !auth.selectedRepo) {
+          setState((s) => ({
+            ...s,
+            githubAuth: {
+              ...s.githubAuth,
+              error:
+                cur.lang === 'ms'
+                  ? 'Sila sambungkan akaun GitHub dan pilih repositori dahulu.'
+                  : 'Connect your GitHub account and select a repository first.',
+            },
+          }));
+          return false;
+        }
+        const sourceFiles = sketch ? sketch.files : cur.files;
+        const filesToUpload = includeAllFiles
+          ? sourceFiles
+          : sourceFiles.filter((f) => !fileName || f.name === fileName).slice(0, 1);
+
+        if (filesToUpload.length === 0) {
+          return false;
+        }
+
+        setState((s) => ({
+          ...s,
+          githubAuth: { ...s.githubAuth, uploading: true, error: null, lastUpload: null },
+        }));
+
+        try {
+          const cleanFolder = folderPath.trim().replace(/^\/+|\/+$/g, '');
+          let lastResult: GithubUploadResult | null = null;
+          for (const f of filesToUpload) {
+            const targetPath = cleanFolder ? `${cleanFolder}/${f.name}` : f.name;
+            lastResult = await uploadFileToGithubRepo(
+              auth.token,
+              auth.selectedRepo,
+              auth.branch || 'main',
+              targetPath,
+              f.content,
+              commitMessage || `Upload ${f.name} from ArduinoSim Droid`
+            );
+          }
+          if (includeAllFiles) {
+            const circuitPayload = JSON.stringify(
+              {
+                boardId: sketch ? sketch.boardId : cur.selectedBoardId,
+                components: sketch ? sketch.circuit.components : cur.components,
+                wires: sketch ? sketch.circuit.wires : cur.wires,
+              },
+              null,
+              2
+            );
+            const circuitPath = cleanFolder ? `${cleanFolder}/circuit.json` : 'circuit.json';
+            await uploadFileToGithubRepo(
+              auth.token,
+              auth.selectedRepo,
+              auth.branch || 'main',
+              circuitPath,
+              circuitPayload,
+              commitMessage || 'Upload circuit wiring from ArduinoSim Droid'
+            );
+          }
+          setState((s) => ({
+            ...s,
+            githubAuth: {
+              ...s.githubAuth,
+              uploading: false,
+              error: null,
+              lastUpload: lastResult,
+            },
+          }));
+          showToast(
+            cur.lang === 'ms'
+              ? `Fail .ino berjaya dimuat naik ke ${auth.selectedRepo}`
+              : `Uploaded .ino to ${auth.selectedRepo}`
+          );
+          return true;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Muat naik ke GitHub gagal.';
+          setState((s) => ({
+            ...s,
+            githubAuth: { ...s.githubAuth, uploading: false, error: msg },
+          }));
+          return false;
+        }
+      },
+      importInoFromGithub: async (repo, branch, filePath) => {
+        const cur = stateRef.current;
+        try {
+          const content = await fetchGithubFileContent(cur.githubAuth.token, repo, branch, filePath);
+          const baseName = filePath.split('/').pop() || 'Sketch.ino';
+          const cleanName = baseName.replace(/\.(ino|cpp|c|h|py)$/i, '');
+          stopSimulation();
+          setState((s) => ({
+            ...s,
+            sketchId: `gh_${Date.now()}`,
+            sketchName: cleanName,
+            files: [{ name: baseName, content }],
+            activeFileIndex: 0,
+            components: [],
+            wires: [],
+            netlist: solveCircuitNetlist(selectedBoard, [], s.definitions, [], {}),
+            activeScreen: 'IDE',
+            activeModal: null,
+            hasUnsaved: true,
+          }));
+          showToast(
+            cur.lang === 'ms' ? `Fail '${baseName}' dimuat turun dari GitHub.` : `Loaded '${baseName}' from GitHub.`
+          );
+          return true;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Gagal memuat turun fail dari GitHub.';
+          setState((s) => ({
+            ...s,
+            githubAuth: { ...s.githubAuth, error: msg },
+          }));
+          return false;
         }
       },
 
@@ -1816,6 +2594,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }),
     [
       exposedState,
+      storageFolderLinked,
       selectedBoard,
       t,
       verifyCode,

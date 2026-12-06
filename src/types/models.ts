@@ -1,8 +1,10 @@
 export type LanguageCode = 'ms' | 'en';
 export type ThemeMode = 'DARK' | 'LIGHT' | 'BLACK_RED';
-export type LayoutMode = 'TABLET' | 'PHONE';
+export type LayoutMode = 'AUTO' | 'TABLET' | 'PHONE';
 export type SimViewMode = 'VIEW_3D' | 'VIEW_2D';
 export type ActivePane = 'CODE' | 'SPLIT' | 'CIRCUIT';
+export type ActiveScreen = 'MAIN_MENU' | 'IDE';
+export type MainMenuSection = 'FILES' | 'SETTINGS' | 'UPDATES' | 'PLUGINS' | 'GITHUB' | 'EXAMPLES';
 export type SaveLocation = 'APK' | 'STORAGE_ARDUINOSIM' | 'UNSAVED_DISCARDED';
 
 export type ActiveModalType =
@@ -337,7 +339,7 @@ export interface WirelessSimState {
 }
 
 export type PendingUnsavedAction =
-  | { type: 'LOAD_EXAMPLE'; example: BuiltInExample }
+  | { type: 'LOAD_EXAMPLE'; example: BuiltInExample; targetBoardId?: string }
   | { type: 'LOAD_RECENT'; sketch: SavedSketch }
   | { type: 'CREATE_NEW'; rawName: string };
 
@@ -350,6 +352,8 @@ export interface ReleaseUpdateInfo {
   hasUpdate: boolean;
   releaseUrl: string;
   apkDownloadUrl: string | null;
+  exeDownloadUrl?: string | null;
+  publishedAt?: string | null;
   releaseNotes: string;
 }
 

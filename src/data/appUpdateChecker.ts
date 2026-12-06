@@ -4,6 +4,50 @@ export const DEFAULT_GITHUB_REPO = 'lele59-png/Arduinosim-compiler-zer0';
 export const INSTALLED_VERSION_NAME = '1.0.1';
 export const INSTALLED_VERSION_CODE = 2;
 
+export interface VersionChangelogItem {
+  version: string;
+  date: string;
+  titleMs: string;
+  titleEn: string;
+  highlightsMs: string[];
+  highlightsEn: string[];
+}
+
+export const VERSION_CHANGELOG: VersionChangelogItem[] = [
+  {
+    version: '1.0.1',
+    date: '2026-12-05',
+    titleMs: 'Menu Utama, Simulator 3D PBR & Integrasi GitHub',
+    titleEn: 'Main Menu Hub, PBR 3D Simulator & GitHub Sync',
+    highlightsMs: [
+      'Menu Utama baharu dengan pengurusan fail simulator (Simpan Storan, Duplicate, Padam, Eksport/Import).',
+      'Menu garis tiga di atas kanan dengan akses Settings, Maklumat Update mengikut versi, Plugins, GitHub (.ino upload), dan Example mengikut Board.',
+      'Simulator 3D WebGL bertekstur realistik menggunakan Three.js bersama paparan split adaptif orientasi potret dan landskap.',
+    ],
+    highlightsEn: [
+      'New Main Menu hub with full simulator file management (Save to Storage, Duplicate, Delete, Export/Import).',
+      'Top-right hamburger menu with Settings, Version Update Info, Plugins, GitHub (.ino upload), and Board-grouped Examples.',
+      'Realistic textured WebGL Three.js 3D simulator with orientation-aware portrait/landscape resizable split layout.',
+    ],
+  },
+  {
+    version: '1.0.0',
+    date: '2026-11-18',
+    titleMs: 'Enjin Pengkompil, Breadboard 2D & Papan ESP32/RP2040',
+    titleEn: 'Compiler Engine, 2D Breadboard & ESP32/RP2040 Boards',
+    highlightsMs: [
+      'Pengkompil C++ Arduino & MicroPython dengan diagnostik Flash/SRAM dan Serial Monitor/Plotter.',
+      'Penyelesai litar Union-Find untuk 26 board (Uno, Mega, Nano, ESP32-S2/S3/C3/C6, Pico, Teensy, STM32).',
+      'Sokongan muat naik USB Serial & protokol Wi-Fi/MQTT/BLE maya.',
+    ],
+    highlightsEn: [
+      'Arduino C++ & MicroPython compiler with Flash/SRAM diagnostics and Serial Monitor/Plotter.',
+      'Union-Find netlist circuit solver across 26 boards (Uno, Mega, Nano, ESP32-S2/S3/C3/C6, Pico, Teensy, STM32).',
+      'USB Web Serial upload and virtual Wi-Fi/MQTT/BLE simulation support.',
+    ],
+  },
+];
+
 export function normalizeRepoSlug(raw: string): string {
   const trimmed = raw
     .trim()
@@ -51,6 +95,7 @@ export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpda
     name?: string;
     html_url?: string;
     body?: string;
+    published_at?: string;
     assets?: Array<{ name?: string; browser_download_url?: string }>;
   };
 
@@ -60,6 +105,7 @@ export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpda
   const apkAsset =
     assets.find((a) => a.name?.toLowerCase().endsWith('.apk') && !a.name.toLowerCase().includes('latest')) ??
     assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
+  const exeAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
 
   return {
     repoSlug,
@@ -70,6 +116,8 @@ export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpda
     hasUpdate: compareSemVer(remoteVer, INSTALLED_VERSION_NAME) > 0,
     releaseUrl: dto.html_url || `https://github.com/${repoSlug}/releases/latest`,
     apkDownloadUrl: apkAsset?.browser_download_url || null,
+    exeDownloadUrl: exeAsset?.browser_download_url || null,
+    publishedAt: dto.published_at || null,
     releaseNotes: (dto.body || '').trim(),
   };
 }
