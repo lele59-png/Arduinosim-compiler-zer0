@@ -102,6 +102,7 @@ import {
 } from '../types/models';
 
 const STORAGE_SKETCHES_KEY = 'arduinosim_saved_sketches_v1';
+const STORAGE_STARTERS_SEEDED_KEY = 'arduinosim_menu_starters_v1';
 const STORAGE_LIBS_KEY = 'arduinosim_libraries_v1';
 const STORAGE_PLUGINS_KEY = 'arduinosim_custom_plugins_v1';
 const STORAGE_PREFS_KEY = 'arduinosim_prefs_v1';
@@ -221,12 +222,71 @@ function loadPrefs(): Partial<PrefsSnapshot> {
   }
 }
 
+function buildDefaultMenuStarterSimulators(): SavedSketch[] {
+  const now = Date.now();
+  const specs: Array<{ exampleId: string; id: string; name: string; offsetMs: number }> = [
+    {
+      exampleId: 'blink',
+      id: 'starter_arduino_blink',
+      name: 'Arduino Uno — Blink LED',
+      offsetMs: 1000,
+    },
+    {
+      exampleId: 'esp32_devkit_pwm_blink',
+      id: 'starter_esp32_pwm_blink',
+      name: 'ESP32 — GPIO 2 Blink & PWM LED',
+      offsetMs: 2000,
+    },
+    {
+      exampleId: 'esp32_oled_dht11',
+      id: 'starter_esp32_oled_dht11',
+      name: 'ESP32 — OLED I2C + DHT11 Sensor',
+      offsetMs: 3000,
+    },
+  ];
+
+  const starters: SavedSketch[] = [];
+  for (const spec of specs) {
+    const ex = BUILTIN_EXAMPLES.find((item) => item.id === spec.exampleId);
+    if (!ex) continue;
+    starters.push({
+      id: spec.id,
+      name: spec.name,
+      boardId: ex.boardId,
+      files: ex.files.map((f) => ({ ...f })),
+      circuit: {
+        components: ex.circuit.components.map((c) => ({
+          ...c,
+          params: { ...c.params },
+          runtimeState: { ...c.runtimeState },
+        })),
+        wires: ex.circuit.wires.map((w) => ({ ...w })),
+      },
+      updatedAt: now - spec.offsetMs,
+      saveLocation: 'APK',
+    });
+  }
+  return starters;
+}
+
 function loadSavedSketches(): SavedSketch[] {
   try {
     const raw = localStorage.getItem(STORAGE_SKETCHES_KEY);
-    return raw ? (JSON.parse(raw) as SavedSketch[]) : [];
+    const existing: SavedSketch[] = raw ? (JSON.parse(raw) as SavedSketch[]) : [];
+    const alreadySeeded = localStorage.getItem(STORAGE_STARTERS_SEEDED_KEY) === '1';
+
+    if (!alreadySeeded) {
+      const starters = buildDefaultMenuStarterSimulators();
+      const existingIds = new Set(existing.map((sk) => sk.id));
+      const merged = [...existing, ...starters.filter((st) => !existingIds.has(st.id))];
+      localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(merged));
+      localStorage.setItem(STORAGE_STARTERS_SEEDED_KEY, '1');
+      return merged;
+    }
+
+    return existing;
   } catch {
-    return [];
+    return buildDefaultMenuStarterSimulators();
   }
 }
 
@@ -532,6 +592,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const vmRef = useRef<ArduinoVM | null>(null);
   const serialRxQueueRef = useRef<number[]>([]);
+  const partialSerialLineIdRef = useRef<string | null>(null);
   const lastFingerprintRef = useRef<string>('');
   const activeUsbPortRef = useRef<WebSerialPortLike | null>(null);
   const monitorPortRef = useRef<WebSerialPortLike | null>(null);
@@ -615,12 +676,37 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const appendSerialLine = useCallback((text: string, source: SerialLogLine['source'] = 'sim') => {
+    partialSerialLineIdRef.current = null;
     setState((s) => {
       const next: SerialLogLine[] = [
         ...s.serialLines.slice(-240),
         { id: `ser_${Date.now()}_${Math.random()}`, timestampMs: Date.now(), text, source },
       ];
       return { ...s, serialLines: next };
+    });
+  }, []);
+
+  const handleSerialPrintChunk = useCallback((text: string, isNewline: boolean) => {
+    setState((s) => {
+      const pid = partialSerialLineIdRef.current;
+      if (pid) {
+        const idx = s.serialLines.findIndex((ln) => ln.id === pid);
+        if (idx >= 0) {
+          const updated = [...s.serialLines];
+          updated[idx] = { ...updated[idx], text, timestampMs: Date.now() };
+          if (isNewline) partialSerialLineIdRef.current = null;
+          return { ...s, serialLines: updated };
+        }
+      }
+      const id = `ser_${Date.now()}_${Math.random()}`;
+      partialSerialLineIdRef.current = isNewline ? null : id;
+      return {
+        ...s,
+        serialLines: [
+          ...s.serialLines.slice(-240),
+          { id, timestampMs: Date.now(), text, source: 'sim' },
+        ],
+      };
     });
   }, []);
 
@@ -839,9 +925,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         getNetlist: () => stateRef.current.netlist,
         getComponents: () => stateRef.current.components,
         onSerialPrint: (chunk, isNewline) => {
-          if (isNewline) {
-            appendSerialLine(chunk, 'sim');
-          }
+          handleSerialPrintChunk(chunk, isNewline);
         },
         consumeSerialByte: () =>
           serialRxQueueRef.current.length > 0 ? serialRxQueueRef.current.shift()! : -1,
@@ -849,7 +933,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         onWirelessEvent: handleWirelessEvent,
       });
     },
-    [appendSerialLine, handleWirelessEvent]
+    [handleSerialPrintChunk, handleWirelessEvent]
   );
 
   const runSimulator = useCallback(() => {
@@ -865,6 +949,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
+    serialRxQueueRef.current = [];
+    partialSerialLineIdRef.current = null;
     const vm = createVmAndBridge(res.program as CompiledProgramPayload);
     vm.running = true;
     vm.paused = false;
@@ -893,6 +979,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       vmRef.current.paused = false;
     }
     vmRef.current = null;
+    serialRxQueueRef.current = [];
+    partialSerialLineIdRef.current = null;
     buzzerAudioEngine.stop();
     setState((s) => {
       const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
@@ -1004,6 +1092,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const ex = action.example;
         const chosenBoardId = action.targetBoardId || ex.boardId;
         const board = stateRef.current.boards.find((b) => b.id === chosenBoardId) ?? stateRef.current.boards[0];
+        const nextFiles = ex.files.map((f) => ({ ...f }));
+        lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
         const nl = solveCircuitNetlist(
           board,
           ex.circuit.components,
@@ -1016,7 +1106,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           sketchId: `ex_${ex.id}_${board.id}_${Date.now()}`,
           sketchName: `${s.lang === 'ms' ? ex.titleMs : ex.titleEn}`,
           selectedBoardId: board.id,
-          files: ex.files.map((f) => ({ ...f })),
+          files: nextFiles,
           activeFileIndex: 0,
           components: ex.circuit.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
           wires: ex.circuit.wires.map((w) => ({ ...w })),
@@ -1035,6 +1125,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else if (action.type === 'LOAD_RECENT') {
         const sk = action.sketch;
         const board = stateRef.current.boards.find((b) => b.id === sk.boardId) ?? stateRef.current.boards[0];
+        const nextFiles = sk.files.map((f) => ({ ...f }));
+        lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
         const nl = solveCircuitNetlist(
           board,
           sk.circuit.components,
@@ -1047,7 +1139,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           sketchId: sk.id,
           sketchName: sk.name,
           selectedBoardId: board.id,
-          files: sk.files.map((f) => ({ ...f })),
+          files: nextFiles,
           activeFileIndex: 0,
           components: sk.circuit.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
           wires: sk.circuit.wires.map((w) => ({ ...w })),
@@ -1066,12 +1158,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else if (action.type === 'CREATE_NEW') {
         const cleanName = action.rawName.trim() || 'NewSketch';
         const template = `void setup() {\n  Serial.begin(9600);\n  pinMode(LED_BUILTIN, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, HIGH);\n  delay(500);\n  digitalWrite(LED_BUILTIN, LOW);\n  delay(500);\n}\n`;
+        const nextFiles = [{ name: `${cleanName}.ino`, content: template }];
+        lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, selectedBoard);
         const nl = solveCircuitNetlist(selectedBoard, [], stateRef.current.definitions, [], {});
         setState((s) => ({
           ...s,
           sketchId: `sketch_${Date.now()}`,
           sketchName: cleanName,
-          files: [{ name: `${cleanName}.ino`, content: template }],
+          files: nextFiles,
           activeFileIndex: 0,
           components: [],
           wires: [],
@@ -1171,7 +1265,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!def) return s;
           const [x, y] = findFreeBreadboardPlacement(def, s.components, s.definitions);
           const comp: PlacedComponent = {
-            instanceId: `comp_${defId}_${Date.now().toString(36)}`,
+            instanceId: `comp_${defId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
             defId,
             x,
             y,
@@ -1225,7 +1319,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pasteComponent: () => {
         const clip = stateRef.current.clipboardComponent;
         if (!clip) return null;
-        const newId = `comp_${clip.defId}_${Date.now().toString(36)}`;
+        const newId = `comp_${clip.defId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
         setState((s) => {
           const pasted: PlacedComponent = {
             ...clip,
@@ -1251,7 +1345,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       duplicateComponent: (instanceId) => {
         const comp = stateRef.current.components.find((c) => c.instanceId === instanceId);
         if (!comp) return null;
-        const newId = `comp_${comp.defId}_${Date.now().toString(36)}`;
+        const newId = `comp_${comp.defId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
         setState((s) => {
           const target = s.components.find((c) => c.instanceId === instanceId);
           if (!target) return s;
@@ -1715,7 +1809,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const cur = stateRef.current;
         const deletedName = cur.sketchName;
         void removeSketchFromStorageFolders(deletedName);
+        const freshTitle = cur.lang === 'ms' ? 'Projek_Baru' : 'New_Project';
+        const freshTemplate = `void setup() {\n  Serial.begin(9600);\n  pinMode(LED_BUILTIN, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, HIGH);\n  delay(500);\n  digitalWrite(LED_BUILTIN, LOW);\n  delay(500);\n}\n`;
+        const freshFiles: SketchFileTab[] = [{ name: `${freshTitle}.ino`, content: freshTemplate }];
         setState((s) => {
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          lastFingerprintRef.current = computeCircuitFingerprint(freshFiles, board);
           const nextSaved = s.savedSketches.filter((sk) => sk.id !== s.sketchId);
           localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(nextSaved));
           return {
@@ -1723,10 +1822,18 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             activeScreen: 'MAIN_MENU',
             mainMenuSection: 'FILES',
             sketchId: `sketch_${Date.now()}`,
-            sketchName: s.lang === 'ms' ? 'Projek_Baru' : 'New_Project',
+            sketchName: freshTitle,
+            files: freshFiles,
+            activeFileIndex: 0,
             savedSketches: nextSaved,
             components: [],
             wires: [],
+            netlist: solveCircuitNetlist(board, [], s.definitions, [], {}),
+            pinStates: {},
+            compileResult: null,
+            serialLines: [],
+            oscilloscopeSamples: [],
+            wireless: { ...INITIAL_WIRELESS_STATE },
             hasUnsaved: false,
           };
         });
@@ -1797,6 +1904,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const board = s.boards.find((b) => b.id === bId) ?? s.boards[0];
             const comps = circuitData?.components ?? [];
             const wires = circuitData?.wires ?? [];
+            lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
             return {
               ...s,
               sketchId: `zip_${Date.now()}`,
@@ -1807,6 +1915,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               components: comps,
               wires,
               netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
+              pinStates: {},
+              compileResult: null,
+              serialLines: [],
+              oscilloscopeSamples: [],
+              wireless: { ...INITIAL_WIRELESS_STATE },
               activeScreen: 'IDE',
               activeModal: null,
               hasUnsaved: true,
@@ -1841,6 +1954,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const board = s.boards.find((b) => b.id === (circuitData?.boardId ?? s.selectedBoardId)) ?? s.boards[0];
             const comps = circuitData?.components ?? [];
             const wires = circuitData?.wires ?? [];
+            lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
             const imported: SavedSketch = {
               id: `import_${Date.now()}`,
               name: file.name.replace(/\.zip$/i, ''),
@@ -1864,6 +1978,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               components: comps,
               wires,
               netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
+              pinStates: {},
+              compileResult: null,
+              serialLines: [],
+              oscilloscopeSamples: [],
+              wireless: { ...INITIAL_WIRELESS_STATE },
               savedSketches: nextSaved,
               currentSaveLocation: 'STORAGE_ARDUINOSIM',
               activeScreen: 'IDE',
@@ -1883,6 +2002,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 const board = s.boards.find((b) => b.id === (parsed.boardId ?? s.selectedBoardId)) ?? s.boards[0];
                 const comps = parsed.circuit?.components ?? [];
                 const wires = parsed.circuit?.wires ?? [];
+                lastFingerprintRef.current = computeCircuitFingerprint(parsed.files!, board);
                 const imported: SavedSketch = {
                   id: `import_${Date.now()}`,
                   name: parsed.name || file.name.replace(/\.arduinosim\.json$|\.json$/i, ''),
@@ -1906,6 +2026,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   components: comps,
                   wires,
                   netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
+                  pinStates: {},
+                  compileResult: null,
+                  serialLines: [],
+                  oscilloscopeSamples: [],
+                  wireless: { ...INITIAL_WIRELESS_STATE },
                   savedSketches: nextSaved,
                   currentSaveLocation: 'STORAGE_ARDUINOSIM',
                   activeScreen: 'IDE',
@@ -1924,12 +2049,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         // Raw .ino / .cpp / .py import
         stopSimulation();
         setState((s) => {
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
           const cleanName = file.name.replace(/\.(ino|cpp|c|h|py)$/i, '');
+          const nextFiles = [{ name: file.name, content: text }];
+          lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
           const imported: SavedSketch = {
             id: `ino_${Date.now()}`,
             name: cleanName,
             boardId: s.selectedBoardId,
-            files: [{ name: file.name, content: text }],
+            files: nextFiles,
             circuit: { components: [], wires: [] },
             updatedAt: Date.now(),
             saveLocation: 'STORAGE_ARDUINOSIM',
@@ -1946,7 +2074,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             activeFileIndex: 0,
             components: [],
             wires: [],
-            netlist: solveCircuitNetlist(selectedBoard, [], s.definitions, [], {}),
+            netlist: solveCircuitNetlist(board, [], s.definitions, [], {}),
+            pinStates: {},
+            compileResult: null,
+            serialLines: [],
+            oscilloscopeSamples: [],
+            wireless: { ...INITIAL_WIRELESS_STATE },
             savedSketches: nextSaved,
             currentSaveLocation: 'STORAGE_ARDUINOSIM',
             activeScreen: 'IDE',
@@ -2314,19 +2447,29 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const baseName = filePath.split('/').pop() || 'Sketch.ino';
           const cleanName = baseName.replace(/\.(ino|cpp|c|h|py)$/i, '');
           stopSimulation();
-          setState((s) => ({
-            ...s,
-            sketchId: `gh_${Date.now()}`,
-            sketchName: cleanName,
-            files: [{ name: baseName, content }],
-            activeFileIndex: 0,
-            components: [],
-            wires: [],
-            netlist: solveCircuitNetlist(selectedBoard, [], s.definitions, [], {}),
-            activeScreen: 'IDE',
-            activeModal: null,
-            hasUnsaved: true,
-          }));
+          setState((s) => {
+            const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+            const nextFiles = [{ name: baseName, content }];
+            lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
+            return {
+              ...s,
+              sketchId: `gh_${Date.now()}`,
+              sketchName: cleanName,
+              files: nextFiles,
+              activeFileIndex: 0,
+              components: [],
+              wires: [],
+              netlist: solveCircuitNetlist(board, [], s.definitions, [], {}),
+              pinStates: {},
+              compileResult: null,
+              serialLines: [],
+              oscilloscopeSamples: [],
+              wireless: { ...INITIAL_WIRELESS_STATE },
+              activeScreen: 'IDE',
+              activeModal: null,
+              hasUnsaved: true,
+            };
+          });
           showToast(
             cur.lang === 'ms' ? `Fail '${baseName}' dimuat turun dari GitHub.` : `Loaded '${baseName}' from GitHub.`
           );

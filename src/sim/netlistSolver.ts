@@ -165,6 +165,8 @@ export function solveCircuitNetlist(
     for (const m of members) refToRawNet.set(m, root);
   }
 
+  const compById = new Map(components.map((c) => [c.instanceId, c]));
+
   const getNetDrive = (members: string[]): NetDrive => {
     const drive: NetDrive = {
       strongVoltages: [],
@@ -176,35 +178,68 @@ export function solveCircuitNetlist(
       outputPinCount: 0,
     };
     for (const m of members) {
-      if (!m.startsWith('board:')) continue;
-      const pinName = m.slice(6);
-      drive.boardPins.push(pinName);
-      if (pinName === 'GND') {
-        drive.strongVoltages.push(0);
-        drive.hasGnd = true;
-      } else if (pinName === '5V' || pinName === 'VIN') {
-        drive.strongVoltages.push(board.voltage);
-        drive.hasVcc = true;
-      } else if (pinName === '3.3V') {
-        drive.strongVoltages.push(3.3);
-        drive.hasVcc = true;
-      } else {
-        const st = boardPinStates[pinName];
-        if (!st) continue;
-        if (st.mode === 'OUTPUT') {
-          drive.outputPinCount++;
-          if (st.analogOutVoltage !== undefined && st.analogOutVoltage !== null) {
-            drive.strongVoltages.push(st.analogOutVoltage);
-            drive.pwms.push(st.analogOutVoltage / Math.max(0.1, board.voltage));
-          } else if (st.pwmDuty > 0 && st.pwmDuty < 1) {
-            drive.strongVoltages.push(board.voltage * st.pwmDuty);
-            drive.pwms.push(st.pwmDuty);
-          } else {
-            drive.strongVoltages.push(st.digitalOut !== 0 ? board.voltage : 0);
-            drive.pwms.push(st.digitalOut !== 0 ? 1 : 0);
+      if (m.startsWith('board:')) {
+        const pinName = m.slice(6);
+        drive.boardPins.push(pinName);
+        if (pinName === 'GND') {
+          drive.strongVoltages.push(0);
+          drive.hasGnd = true;
+        } else if (pinName === '5V' || pinName === 'VIN') {
+          drive.strongVoltages.push(board.voltage);
+          drive.hasVcc = true;
+        } else if (pinName === '3.3V') {
+          drive.strongVoltages.push(3.3);
+          drive.hasVcc = true;
+        } else {
+          const st = boardPinStates[pinName];
+          if (!st) continue;
+          if (st.mode === 'OUTPUT') {
+            drive.outputPinCount++;
+            if (st.analogOutVoltage !== undefined && st.analogOutVoltage !== null) {
+              drive.strongVoltages.push(st.analogOutVoltage);
+              drive.pwms.push(st.analogOutVoltage / Math.max(0.1, board.voltage));
+            } else if (st.pwmDuty > 0 && st.pwmDuty < 1) {
+              drive.strongVoltages.push(board.voltage * st.pwmDuty);
+              drive.pwms.push(st.pwmDuty);
+            } else {
+              drive.strongVoltages.push(st.digitalOut !== 0 ? board.voltage : 0);
+              drive.pwms.push(st.digitalOut !== 0 ? 1 : 0);
+            }
+          } else if (st.mode === 'INPUT_PULLUP') {
+            drive.weakPullups.push(board.voltage);
           }
-        } else if (st.mode === 'INPUT_PULLUP') {
-          drive.weakPullups.push(board.voltage);
+        }
+        continue;
+      }
+
+      const sep = m.indexOf(':');
+      if (sep > 0) {
+        const compId = m.slice(0, sep);
+        const pinName = m.slice(sep + 1);
+        const comp = compById.get(compId);
+        const def = comp ? defById.get(comp.defId) : undefined;
+        if (comp && def) {
+          if (def.model === 'battery') {
+            if (pinName === '+') {
+              const vNom = Number(comp.params.voltage ?? def.params.voltage ?? 9);
+              drive.strongVoltages.push(vNom);
+              drive.hasVcc = true;
+            } else if (pinName === '-') {
+              drive.strongVoltages.push(0);
+              drive.hasGnd = true;
+            }
+          } else if (def.model === 'power_supply') {
+            if (pinName === '5V') {
+              drive.strongVoltages.push(5);
+              drive.hasVcc = true;
+            } else if (pinName === '3.3V') {
+              drive.strongVoltages.push(3.3);
+              drive.hasVcc = true;
+            } else if (pinName === 'GND') {
+              drive.strongVoltages.push(0);
+              drive.hasGnd = true;
+            }
+          }
         }
       }
     }
@@ -275,11 +310,13 @@ export function solveCircuitNetlist(
       }
     } else if (def.model === 'ldr') {
       const vccNet = refToRawNet.get(`${comp.instanceId}:VCC`);
+      const gndNet = refToRawNet.get(`${comp.instanceId}:GND`);
       const sigNet = refToRawNet.get(`${comp.instanceId}:SIG`);
       const vcc = vccNet ? rawVoltage.get(vccNet) ?? null : null;
-      if (sigNet && vcc !== null) {
+      const gnd = gndNet ? rawVoltage.get(gndNet) ?? null : 0;
+      if (sigNet && vcc !== null && gnd !== null) {
         const pct = comp.runtimeState.lightPct / 100;
-        rawVoltage.set(sigNet, pct * vcc);
+        rawVoltage.set(sigNet, gnd + pct * (vcc - gnd));
       }
     } else if (def.model === 'pir') {
       const vccNet = refToRawNet.get(`${comp.instanceId}:VCC`);
@@ -294,7 +331,8 @@ export function solveCircuitNetlist(
   }
 
   // Passive propagation through resistors, diodes, NPN transistors, MOSFETs
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 5; pass++) {
+    let changed = false;
     for (const comp of components) {
       const def = defById.get(comp.defId);
       if (!def) continue;
@@ -309,11 +347,13 @@ export function solveCircuitNetlist(
           rawPwm.set(n2, rawPwm.get(n1) ?? 1);
           if (rawGnd.get(n1)) rawGnd.set(n2, true);
           if (rawVcc.get(n1)) rawVcc.set(n2, true);
+          changed = true;
         } else if (v2 !== null && v1 === null) {
           rawVoltage.set(n1, v2);
           rawPwm.set(n1, rawPwm.get(n2) ?? 1);
           if (rawGnd.get(n2)) rawGnd.set(n1, true);
           if (rawVcc.get(n2)) rawVcc.set(n1, true);
+          changed = true;
         }
       } else if (def.model === 'diode') {
         const nA = refToRawNet.get(`${comp.instanceId}:A`);
@@ -324,6 +364,7 @@ export function solveCircuitNetlist(
         if (vA !== null && vA > 0.7 && vK === null) {
           rawVoltage.set(nK, Math.max(0, vA - 0.7));
           if (rawVcc.get(nA)) rawVcc.set(nK, true);
+          changed = true;
         }
       } else if (def.model === 'transistor') {
         const nB = refToRawNet.get(`${comp.instanceId}:B`);
@@ -337,9 +378,11 @@ export function solveCircuitNetlist(
           if (vE !== null && vC === null) {
             rawVoltage.set(nC, vE);
             if (rawGnd.get(nE)) rawGnd.set(nC, true);
+            changed = true;
           } else if (vC !== null && vE === null) {
             rawVoltage.set(nE, Math.max(0, vC - 0.2));
             if (rawVcc.get(nC)) rawVcc.set(nE, true);
+            changed = true;
           }
         }
       } else if (def.model === 'mosfet') {
@@ -354,13 +397,16 @@ export function solveCircuitNetlist(
           if (vS !== null && vD === null) {
             rawVoltage.set(nD, vS);
             if (rawGnd.get(nS)) rawGnd.set(nD, true);
+            changed = true;
           } else if (vD !== null && vS === null) {
             rawVoltage.set(nS, vD);
             if (rawVcc.get(nD)) rawVcc.set(nS, true);
+            changed = true;
           }
         }
       }
     }
+    if (!changed) break;
   }
 
   const nets: Record<string, NetNodeInfo> = {};

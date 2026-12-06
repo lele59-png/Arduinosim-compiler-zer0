@@ -198,6 +198,10 @@ export const MainMenuScreen: React.FC = () => {
   const [pluginFeedback, setPluginFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   useEffect(() => {
+    setRepoInput(state.githubRepo);
+  }, [state.githubRepo]);
+
+  useEffect(() => {
     setAvatarFailed(false);
   }, [state.githubAuth.user?.avatarUrl]);
 

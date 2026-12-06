@@ -28,6 +28,7 @@ export interface NetEvaluationContext {
 
 const round1 = (v: number): number => Math.round(v * 10) / 10;
 const round2 = (v: number): number => Math.round(v * 100) / 100;
+const lastStepperPhase = new Map<string, number>();
 
 export function evaluateComponentBehavior(
   comp: PlacedComponent,
@@ -70,11 +71,19 @@ export function evaluateComponentBehavior(
     }
 
     case 'led_rgb': {
-      const vGnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const vCom =
+        nl.getPinVoltage(comp.instanceId, 'COM') ?? nl.getPinVoltage(comp.instanceId, 'GND');
+      const commonAnode = comp.params.commonCathode === false || (vCom !== null && vCom >= 2.5);
       const evalChan = (pin: string): number => {
         const v = nl.getPinVoltage(comp.instanceId, pin);
         const pwm = nl.getPinPwm(comp.instanceId, pin);
-        if (v !== null && vGnd !== null && v - vGnd >= 1.6) {
+        if (v === null || vCom === null) return 0;
+        if (commonAnode) {
+          if (vCom - v >= 1.6) {
+            const duty = pwm > 0 && pwm < 1 ? 1 - pwm : 1;
+            return Math.round(255 * duty);
+          }
+        } else if (v - vCom >= 1.6) {
           const duty = pwm > 0 && pwm < 1 ? pwm : 1;
           return Math.round(255 * duty);
         }
@@ -304,13 +313,27 @@ export function evaluateComponentBehavior(
       const activeCoils = in1 + in2 + in3 + in4;
       if (vcc !== null && vcc >= 3 && gnd !== null && gnd < 1 && activeCoils > 0) {
         const phase = in1 + in2 * 2 + in3 * 4 + in4 * 8;
-        const stepDelta = (ctx.dtMs ?? 0) > 0 ? (phase % 2 === 0 ? 4 : 6) : 0;
+        const prevPhase = lastStepperPhase.get(comp.instanceId);
+        lastStepperPhase.set(comp.instanceId, phase);
+        let stepDelta = 0;
+        if (prevPhase !== undefined && prevPhase !== phase) {
+          const order = [1, 3, 2, 6, 4, 12, 8, 9];
+          const iPrev = order.indexOf(prevPhase);
+          const iCur = order.indexOf(phase);
+          if (iPrev >= 0 && iCur >= 0) {
+            const diff = (iCur - iPrev + order.length) % order.length;
+            stepDelta = diff <= order.length / 2 ? 5.625 : -5.625;
+          } else {
+            stepDelta = 5.625;
+          }
+        }
         return {
           ...prev,
-          angleDeg: (prev.angleDeg + stepDelta) % 360,
+          angleDeg: (((prev.angleDeg + stepDelta) % 360) + 360) % 360,
           currentMa: activeCoils * 45,
         };
       }
+      lastStepperPhase.delete(comp.instanceId);
       return { ...prev, currentMa: 0 };
     }
 

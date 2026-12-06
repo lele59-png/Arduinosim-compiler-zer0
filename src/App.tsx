@@ -243,7 +243,7 @@ export const App: React.FC = () => {
 
       {/* Unsaved Changes Prompt */}
       {state.pendingUnsavedAction && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] p-5 shadow-2xl space-y-4">
             <h3 className="font-bold text-base">
               {isMs ? 'Simpan Perubahan Simulator?' : 'Save Simulator Changes?'}

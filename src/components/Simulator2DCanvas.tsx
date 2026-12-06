@@ -158,22 +158,32 @@ export const Simulator2DCanvas: React.FC = () => {
     moved: boolean;
   }>({ mode: 'NONE', startScreenX: 0, startScreenY: 0, startPanX: 0, startPanY: 0, moved: false });
 
-  const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const pinchRef = useRef<{
+    dist: number;
+    zoom: number;
+    panX: number;
+    panY: number;
+    midX: number;
+    midY: number;
+  } | null>(null);
 
-  // Animate energized wire pulses smoothly while simulation runs
+  // Animate energized wire pulses smoothly while simulation runs (~30fps, only when wires exist)
+  const hasWires = state.wires.length > 0;
   useEffect(() => {
-    if (!state.simRunning || state.simPaused) return;
+    if (!state.simRunning || state.simPaused || !hasWires) return;
     let raf = 0;
     let last = performance.now();
     const loop = (now: number) => {
-      const dt = (now - last) / 1000;
-      last = now;
-      setPulsePhase((p) => (p + dt * 1.4) % 1);
+      const elapsed = now - last;
+      if (elapsed >= 32) {
+        last = now;
+        setPulsePhase((p) => (p + (elapsed / 1000) * 1.4) % 1);
+      }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [state.simRunning, state.simPaused]);
+  }, [state.simRunning, state.simPaused, hasWires]);
 
   const userAdjustedViewRef = useRef(false);
   const lastContainerSizeRef = useRef({ w: 0, h: 0 });
@@ -493,7 +503,7 @@ export const Simulator2DCanvas: React.FC = () => {
 
   const handlePointerDown: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
     setContextMenu(null);
-    if (e.button === 2) return;
+    if (e.button === 2 || pinchRef.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -513,7 +523,11 @@ export const Simulator2DCanvas: React.FC = () => {
         pushBtnPressRef.current = { compId, downAt: performance.now() };
         updateComponentRuntime(compId, (rt) => ({ ...rt, pressed: true }));
       }
-      e.currentTarget.setPointerCapture(e.pointerId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if unsupported
+      }
       pointerDragRef.current = {
         mode: 'COMP',
         startScreenX: sx,
@@ -528,7 +542,11 @@ export const Simulator2DCanvas: React.FC = () => {
       return;
     }
 
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if unsupported
+    }
     pointerDragRef.current = {
       mode: 'PAN',
       startScreenX: sx,
@@ -540,6 +558,7 @@ export const Simulator2DCanvas: React.FC = () => {
   };
 
   const handlePointerMove: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
+    if (pinchRef.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -582,8 +601,32 @@ export const Simulator2DCanvas: React.FC = () => {
     setHoveredRef(pin);
   };
 
+  const releaseCaptureSafe = (target: HTMLCanvasElement, pointerId: number) => {
+    try {
+      if (target.hasPointerCapture(pointerId)) {
+        target.releasePointerCapture(pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handlePointerCancel: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
+    releaseActivePushbutton();
+    releaseCaptureSafe(e.currentTarget, e.pointerId);
+    pointerDragRef.current = {
+      mode: 'NONE',
+      startScreenX: 0,
+      startScreenY: 0,
+      startPanX: 0,
+      startPanY: 0,
+      moved: false,
+    };
+  };
+
   const handlePointerUp: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
     releaseActivePushbutton();
+    releaseCaptureSafe(e.currentTarget, e.pointerId);
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -591,6 +634,7 @@ export const Simulator2DCanvas: React.FC = () => {
 
     const drag = pointerDragRef.current;
     pointerDragRef.current = { mode: 'NONE', startScreenX: 0, startScreenY: 0, startPanX: 0, startPanY: 0, moved: false };
+    if (pinchRef.current) return;
 
     if (drag.mode === 'COMP' && drag.moved && drag.compId) {
       snapComponentToHole(drag.compId);
@@ -655,22 +699,53 @@ export const Simulator2DCanvas: React.FC = () => {
   };
 
   const handleTouchStart: React.TouchEventHandler<HTMLCanvasElement> = (e) => {
-    if (e.touches.length === 2) {
+    if (e.touches.length >= 2) {
+      releaseActivePushbutton();
+      pointerDragRef.current = {
+        mode: 'NONE',
+        startScreenX: 0,
+        startScreenY: 0,
+        startPanX: 0,
+        startPanY: 0,
+        moved: false,
+      };
+      const rect = e.currentTarget.getBoundingClientRect();
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchRef.current = { dist: Math.hypot(dx, dy), zoom };
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
+      pinchRef.current = {
+        dist: Math.max(10, Math.hypot(dx, dy)),
+        zoom,
+        panX: pan.x,
+        panY: pan.y,
+        midX,
+        midY,
+      };
     }
   };
 
   const handleTouchMove: React.TouchEventHandler<HTMLCanvasElement> = (e) => {
-    if (e.touches.length === 2 && pinchRef.current) {
+    if (e.touches.length >= 2 && pinchRef.current) {
       userAdjustedViewRef.current = true;
+      const rect = e.currentTarget.getBoundingClientRect();
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const d = Math.hypot(dx, dy);
       const scale = d / Math.max(10, pinchRef.current.dist);
       const nextZoom = Math.max(0.35, Math.min(3.2, pinchRef.current.zoom * scale));
+      const wx = (pinchRef.current.midX - pinchRef.current.panX) / pinchRef.current.zoom;
+      const wy = (pinchRef.current.midY - pinchRef.current.panY) / pinchRef.current.zoom;
+      const curMidX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
+      const curMidY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
       setZoom(nextZoom);
+      setPan({ x: curMidX - wx * nextZoom, y: curMidY - wy * nextZoom });
+    }
+  };
+
+  const handleTouchEnd: React.TouchEventHandler<HTMLCanvasElement> = (e) => {
+    if (e.touches.length < 2) {
+      pinchRef.current = null;
     }
   };
 
@@ -971,10 +1046,12 @@ export const Simulator2DCanvas: React.FC = () => {
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={releaseActivePushbutton}
+          onPointerCancel={handlePointerCancel}
           onWheel={handleWheel}
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
           onContextMenu={handleContextMenu}
           className="w-full h-full block touch-none cursor-crosshair"
         />
@@ -982,7 +1059,10 @@ export const Simulator2DCanvas: React.FC = () => {
         {/* Desktop Right-Click Context Menu */}
         {contextMenu && (contextMenu.compId || contextMenu.wireId) && (
           <div
-            style={{ left: Math.min(contextMenu.x, canvasSize.w - 170), top: Math.min(contextMenu.y, canvasSize.h - 170) }}
+            style={{
+              left: Math.max(8, Math.min(contextMenu.x, Math.max(8, canvasSize.w - 170))),
+              top: Math.max(8, Math.min(contextMenu.y, Math.max(8, canvasSize.h - 170))),
+            }}
             className="absolute z-30 w-40 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-xl py-1 text-xs"
           >
             {contextMenu.compId && (
@@ -1309,22 +1389,19 @@ export const Simulator2DCanvas: React.FC = () => {
           {selectedDef.model === 'pushbutton' && (
             <button
               type="button"
-              onMouseDown={() =>
+              onPointerDown={() =>
                 updateComponentRuntime(selectedComp.instanceId, (rt) => ({ ...rt, pressed: true }))
               }
-              onMouseUp={() =>
+              onPointerUp={() =>
                 updateComponentRuntime(selectedComp.instanceId, (rt) => ({ ...rt, pressed: false }))
               }
-              onMouseLeave={() =>
+              onPointerCancel={() =>
                 updateComponentRuntime(selectedComp.instanceId, (rt) => ({ ...rt, pressed: false }))
               }
-              onTouchStart={() =>
-                updateComponentRuntime(selectedComp.instanceId, (rt) => ({ ...rt, pressed: true }))
-              }
-              onTouchEnd={() =>
+              onPointerLeave={() =>
                 updateComponentRuntime(selectedComp.instanceId, (rt) => ({ ...rt, pressed: false }))
               }
-              className={`px-3 py-1 rounded-md font-semibold cursor-pointer ${
+              className={`px-3 py-1 rounded-md font-semibold cursor-pointer touch-none ${
                 selectedComp.runtimeState.pressed
                   ? 'bg-teal-500 text-white'
                   : 'bg-slate-200 dark:bg-slate-800'
@@ -1410,13 +1487,19 @@ export const Simulator2DCanvas: React.FC = () => {
                 <button
                   key={k}
                   type="button"
-                  onMouseDown={() =>
+                  onPointerDown={() =>
                     updateComponentRuntime(selectedComp.instanceId, (rt) => ({ ...rt, activeKey: k }))
                   }
-                  onMouseUp={() =>
+                  onPointerUp={() =>
                     updateComponentRuntime(selectedComp.instanceId, (rt) => ({ ...rt, activeKey: null }))
                   }
-                  className={`h-7 rounded font-mono-code font-bold cursor-pointer ${
+                  onPointerCancel={() =>
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({ ...rt, activeKey: null }))
+                  }
+                  onPointerLeave={() =>
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({ ...rt, activeKey: null }))
+                  }
+                  className={`h-7 rounded font-mono-code font-bold cursor-pointer touch-none ${
                     selectedComp.runtimeState.activeKey === k
                       ? 'bg-teal-500 text-white'
                       : 'bg-slate-200 dark:bg-slate-800'

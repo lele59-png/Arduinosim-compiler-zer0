@@ -77,6 +77,7 @@ export class ArduinoVM {
   private oledCursorRow = 0;
   private rfidConsumeLatch = false;
   private btRxQueue: number[] = [];
+  private ledcChannelPins: Record<number, { pin: string; maxDuty: number }> = {};
 
   constructor(payload: CompiledProgramPayload, private bridge: SimulatorHardwareBridge) {
     this.ast = payload.ast;
@@ -94,6 +95,7 @@ export class ArduinoVM {
     this.oledCursorRow = 0;
     this.rfidConsumeLatch = false;
     this.btRxQueue = [];
+    this.ledcChannelPins = {};
     this.pinStates = {};
     this.servoAnglesByPin = {};
     this.buzzerStateByPin = {};
@@ -141,9 +143,24 @@ export class ArduinoVM {
         this.globalEnv.set(dPin, dPin);
       }
     }
-    for (const [k, v] of Object.entries(this.defines)) {
-      const n = Number(v);
-      this.globalEnv.set(k, Number.isNaN(n) ? v.replace(/^"|"$/g, '') : n);
+    // Multi-pass #define resolution so chained aliases (e.g. #define LED LED_BUILTIN) resolve cleanly
+    const pendingDefines = Object.entries(this.defines);
+    for (let pass = 0; pass < 3; pass++) {
+      for (const [k, rawVal] of pendingDefines) {
+        const v = rawVal.trim();
+        if (this.globalEnv.has(v)) {
+          this.globalEnv.set(k, this.globalEnv.get(v));
+          continue;
+        }
+        const n = Number(v);
+        if (!Number.isNaN(n) && v.length > 0) {
+          this.globalEnv.set(k, n);
+        } else if (v.startsWith("'") && v.endsWith("'") && v.length === 3) {
+          this.globalEnv.set(k, v[1]);
+        } else {
+          this.globalEnv.set(k, v.replace(/^"|"$/g, ''));
+        }
+      }
     }
 
     for (const node of this.ast.body) {
@@ -276,10 +293,18 @@ export class ArduinoVM {
     }
 
     if (node.isArray) {
+      const fillVal = node.dataType === 'String' ? '' : 0;
       const arr: unknown[] = [];
+      if (node.arraySize) {
+        const rawSz = yield* this.evalExpr(node.arraySize, scopes);
+        const sz = Math.max(0, Math.min(4096, Math.trunc(this.asNumber(rawSz))));
+        for (let i = 0; i < sz; i++) arr.push(fillVal);
+      }
       if (node.arrayElements) {
-        for (const el of node.arrayElements) {
-          arr.push(yield* this.evalExpr(el, scopes));
+        for (let i = 0; i < node.arrayElements.length; i++) {
+          const val = yield* this.evalExpr(node.arrayElements[i], scopes);
+          if (i < arr.length) arr[i] = val;
+          else arr.push(val);
         }
       }
       target.set(node.name, arr);
@@ -384,13 +409,21 @@ export class ArduinoVM {
         let guard = 0;
         let innerTicks = 0;
         while (guard++ < 50000) {
-          const cond = yield* this.evalExpr(node.test, scopes);
-          if (!this.isTruthy(cond)) break;
+          if (!(node.doWhile && guard === 1)) {
+            const cond = yield* this.evalExpr(node.test, scopes);
+            if (!this.isTruthy(cond)) break;
+          }
           try {
             yield* this.execStmt(node.body, scopes);
           } catch (sig) {
             if (sig instanceof BreakSignal) break;
-            if (sig instanceof ContinueSignal) continue;
+            if (sig instanceof ContinueSignal) {
+              if (node.doWhile) {
+                const condAfter = yield* this.evalExpr(node.test, scopes);
+                if (!this.isTruthy(condAfter)) break;
+              }
+              continue;
+            }
             throw sig;
           }
           if (++innerTicks % 64 === 0 && this.waitUntilMs <= this.simTimeMs) {
@@ -732,6 +765,51 @@ export class ArduinoVM {
           };
           return 0;
         }
+        case 'ledcSetup': {
+          const ch = Math.trunc(this.asNumber(args[0]));
+          const resBits = Math.min(16, Math.max(1, Math.trunc(this.asNumber(args[2] ?? 8))));
+          const maxDuty = Math.max(1, (1 << resBits) - 1);
+          const existing = this.ledcChannelPins[ch];
+          this.ledcChannelPins[ch] = { pin: existing?.pin ?? String(ch), maxDuty };
+          return this.asNumber(args[1] ?? 5000);
+        }
+        case 'ledcAttachPin': {
+          const pin = this.asPinString(args[0]);
+          const ch = Math.trunc(this.asNumber(args[1]));
+          const existing = this.ledcChannelPins[ch];
+          this.ledcChannelPins[ch] = { pin, maxDuty: existing?.maxDuty ?? 255 };
+          const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
+          this.pinStates[pin] = { ...prev, mode: 'OUTPUT' };
+          return 1;
+        }
+        case 'ledcAttach': {
+          const pin = this.asPinString(args[0]);
+          const resBits = Math.min(16, Math.max(1, Math.trunc(this.asNumber(args[2] ?? 8))));
+          const maxDuty = Math.max(1, (1 << resBits) - 1);
+          const chKey = Number.isNaN(Number(pin)) ? -1 : Math.trunc(Number(pin));
+          if (chKey >= 0) {
+            this.ledcChannelPins[chKey] = { pin, maxDuty };
+          }
+          const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
+          this.pinStates[pin] = { ...prev, mode: 'OUTPUT' };
+          return 1;
+        }
+        case 'ledcWrite': {
+          const chOrPin = Math.trunc(this.asNumber(args[0]));
+          const mapping = this.ledcChannelPins[chOrPin];
+          const pin = mapping?.pin ?? this.asPinString(args[0]);
+          const maxDuty = mapping?.maxDuty ?? 255;
+          const raw = Math.min(maxDuty, Math.max(0, this.asNumber(args[1])));
+          const duty = raw / maxDuty;
+          const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
+          this.pinStates[pin] = {
+            ...prev,
+            mode: 'OUTPUT',
+            digitalOut: duty > 0.5 ? 1 : 0,
+            pwmDuty: duty,
+          };
+          return 0;
+        }
         case 'tone': {
           const pin = this.asPinString(args[0]);
           const freq = this.asNumber(args[1]) > 0 ? this.asNumber(args[1]) : 1000;
@@ -849,21 +927,46 @@ export class ArduinoVM {
       case 'print': {
         const text = args.length > 0 ? this.asArduinoString(args[0]) : '';
         this.serialLineBuffer += text;
-        this.bridge.onSerialPrint(text, false);
+        if (this.serialLineBuffer.includes('\n')) {
+          const parts = this.serialLineBuffer.split('\n');
+          this.serialLineBuffer = parts.pop() ?? '';
+          for (const completeLine of parts) {
+            this.bridge.onSerialPrint(completeLine.replace(/\r$/, ''), true);
+          }
+        }
+        if (this.serialLineBuffer.length > 0) {
+          this.bridge.onSerialPrint(this.serialLineBuffer, false);
+        }
         return text.length;
       }
       case 'println': {
         const text = args.length > 0 ? this.asArduinoString(args[0]) : '';
-        const full = this.serialLineBuffer + text;
+        const combined = this.serialLineBuffer + text;
         this.serialLineBuffer = '';
-        this.bridge.onSerialPrint(full, true);
+        const lines = combined.split('\n');
+        for (const ln of lines) {
+          this.bridge.onSerialPrint(ln.replace(/\r$/, ''), true);
+        }
         return text.length + 2;
       }
       case 'available':
         return this.bridge.serialAvailable();
       case 'read':
         return this.bridge.consumeSerialByte();
-      case 'readStringUntil':
+      case 'readStringUntil': {
+        const rawTerm = args[0];
+        const termCode =
+          typeof rawTerm === 'string' && rawTerm.length > 0
+            ? rawTerm.charCodeAt(0)
+            : Math.trunc(this.asNumber(rawTerm ?? 10));
+        let out = '';
+        while (this.bridge.serialAvailable() > 0) {
+          const ch = this.bridge.consumeSerialByte();
+          if (ch < 0 || ch === termCode) break;
+          out += String.fromCharCode(ch);
+        }
+        return out;
+      }
       case 'readString': {
         let out = '';
         while (this.bridge.serialAvailable() > 0) {
@@ -1046,7 +1149,17 @@ export class ArduinoVM {
       }
       case 'IRrecv': {
         const ir = this.bridge.getComponents().find((c) => c.defId === 'ir_vs1838b');
-        return method === 'decode' ? Boolean(ir?.runtimeState.irCode) : 0;
+        if (method === 'decode') {
+          const code = ir?.runtimeState.irCode ?? '';
+          if (!code || inst.meta.irConsumed === code) return false;
+          inst.meta.lastCode = code;
+          return true;
+        }
+        if (method === 'resume') {
+          inst.meta.irConsumed = inst.meta.lastCode ?? ir?.runtimeState.irCode ?? '';
+          return 0;
+        }
+        return 0;
       }
       case 'WiFiClass': {
         if (method === 'mode') {
@@ -1214,6 +1327,12 @@ export class ArduinoVM {
     if (typeof a === 'number' && typeof b === 'number') return a === b;
     if (typeof a === 'boolean' && typeof b === 'number') return (a ? 1 : 0) === b;
     if (typeof a === 'number' && typeof b === 'boolean') return a === (b ? 1 : 0);
+    if (typeof a === 'number' && typeof b === 'string' && b.length === 1) {
+      return a === b.charCodeAt(0);
+    }
+    if (typeof a === 'string' && a.length === 1 && typeof b === 'number') {
+      return a.charCodeAt(0) === b;
+    }
     return false;
   }
 }

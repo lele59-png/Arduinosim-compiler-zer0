@@ -21,6 +21,7 @@ export type ASTNode =
       name: string;
       init?: ASTNode | null;
       isArray?: boolean;
+      arraySize?: ASTNode | null;
       arrayElements?: ASTNode[] | null;
       ctorArgs?: ASTNode[] | null;
       line: number;
@@ -37,7 +38,7 @@ export type ASTNode =
       rangeIter?: ASTNode;
       line: number;
     }
-  | { kind: 'While'; test: ASTNode; body: ASTNode; line: number }
+  | { kind: 'While'; test: ASTNode; body: ASTNode; doWhile?: boolean; line: number }
   | { kind: 'Break'; line: number }
   | { kind: 'Continue'; line: number }
   | { kind: 'Return'; argument?: ASTNode | null; line: number }
@@ -450,6 +451,10 @@ class CppParser {
             body.push(this.parseFuncDecl(typeName, nameTok.value, line));
             continue;
           }
+          if (this.cur().kind === 'PUNC' && this.cur().value === '(' && this.looksLikeFuncProto()) {
+            this.skipFuncProto();
+            continue;
+          }
           body.push(...this.parseVarDeclRest(typeName, nameTok.value, line, true));
           continue;
         }
@@ -484,6 +489,40 @@ class CppParser {
     return false;
   }
 
+  private looksLikeFuncProto(): boolean {
+    if (this.cur().value !== '(') return false;
+    let depth = 0;
+    let j = this.pos;
+    while (j < this.tokens.length && this.tokens[j].kind !== 'EOF') {
+      const tok = this.tokens[j];
+      if (tok.kind === 'PUNC') {
+        if (tok.value === '(') depth++;
+        else if (tok.value === ')') {
+          depth--;
+          if (depth === 0) {
+            const after = this.tokens[j + 1];
+            return Boolean(after && after.kind === 'PUNC' && after.value === ';');
+          }
+        }
+      }
+      j++;
+    }
+    return false;
+  }
+
+  private skipFuncProto(): void {
+    if (!this.matchPunc('(')) return;
+    let depth = 1;
+    while (this.cur().kind !== 'EOF' && depth > 0) {
+      const t = this.next();
+      if (t.kind === 'PUNC') {
+        if (t.value === '(') depth++;
+        else if (t.value === ')') depth--;
+      }
+    }
+    this.matchPunc(';');
+  }
+
   private parseFuncDecl(
     returnType: string,
     name: string,
@@ -515,6 +554,7 @@ class CppParser {
     let curName = firstName;
     while (true) {
       let isArray = false;
+      let arraySize: ASTNode | null = null;
       let arrayElements: ASTNode[] | null = null;
       let ctorArgs: ASTNode[] | null = null;
       let init: ASTNode | null = null;
@@ -531,7 +571,8 @@ class CppParser {
         while (this.matchPunc('[')) {
           isArray = true;
           if (!(this.cur().kind === 'PUNC' && this.cur().value === ']')) {
-            this.parseExpr();
+            const dimExpr = this.parseExpr();
+            if (!arraySize) arraySize = dimExpr;
           }
           this.expectPunc(']');
         }
@@ -561,6 +602,7 @@ class CppParser {
         name: curName,
         init,
         isArray,
+        arraySize,
         arrayElements,
         ctorArgs,
         line,
@@ -650,7 +692,7 @@ class CppParser {
       const test = this.parseExpr();
       this.expectPunc(')');
       this.expectPunc(';');
-      return { kind: 'While', test, body, line };
+      return { kind: 'While', test, body, doWhile: true, line };
     }
     if (this.matchId('switch')) {
       return this.parseSwitchAsIf(line);
@@ -688,33 +730,57 @@ class CppParser {
     this.expectPunc(')');
     this.expectPunc('{');
 
-    const branches: Array<{ test: ASTNode | null; stmts: ASTNode[] }> = [];
-    let current: { test: ASTNode | null; stmts: ASTNode[] } | null = null;
+    const branches: Array<{ tests: ASTNode[]; stmts: ASTNode[] }> = [];
+    let defaultBranch: { stmts: ASTNode[] } | null = null;
+    let pendingTests: ASTNode[] = [];
+    let activeTarget: { stmts: ASTNode[] } | null = null;
 
     while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === '}')) {
       if (this.matchId('case')) {
         const valExpr = this.parseExpr();
         this.expectPunc(':');
-        current = { test: { kind: 'Binary', operator: '==', left: disc, right: valExpr, line }, stmts: [] };
-        branches.push(current);
+        pendingTests.push({ kind: 'Binary', operator: '==', left: disc, right: valExpr, line });
+        activeTarget = null;
       } else if (this.matchId('default')) {
         this.expectPunc(':');
-        current = { test: null, stmts: [] };
-        branches.push(current);
+        pendingTests = [];
+        defaultBranch = defaultBranch ?? { stmts: [] };
+        activeTarget = defaultBranch;
       } else {
+        const before = this.pos;
         const st = this.parseStatement();
-        if (st && current && st.kind !== 'Break') {
-          current.stmts.push(st);
+        if (this.pos === before) {
+          this.next();
+          continue;
+        }
+        if (pendingTests.length > 0) {
+          const branch = { tests: pendingTests, stmts: [] as ASTNode[] };
+          branches.push(branch);
+          pendingTests = [];
+          activeTarget = branch;
+        }
+        if (st && activeTarget) {
+          if (st.kind === 'Break') {
+            activeTarget = null;
+          } else {
+            activeTarget.stmts.push(st);
+          }
         }
       }
     }
     this.expectPunc('}');
 
-    let chain: ASTNode = { kind: 'Block', statements: [], line };
+    let chain: ASTNode = defaultBranch
+      ? { kind: 'Block', statements: defaultBranch.stmts, line }
+      : { kind: 'Block', statements: [], line };
     for (let i = branches.length - 1; i >= 0; i--) {
       const b = branches[i];
+      let combinedTest = b.tests[0];
+      for (let t = 1; t < b.tests.length; t++) {
+        combinedTest = { kind: 'Binary', operator: '||', left: combinedTest, right: b.tests[t], line };
+      }
       const block: ASTNode = { kind: 'Block', statements: b.stmts, line };
-      chain = b.test === null ? block : { kind: 'If', test: b.test, consequent: block, alternate: chain, line };
+      chain = { kind: 'If', test: combinedTest, consequent: block, alternate: chain, line };
     }
     return chain;
   }

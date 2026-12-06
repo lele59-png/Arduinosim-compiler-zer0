@@ -1268,15 +1268,33 @@ export const Simulator3DCanvas: React.FC = () => {
                 <button
                   type="button"
                   onPointerDown={(e) => {
-                    e.currentTarget.setPointerCapture(e.pointerId);
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // ignore
+                    }
                     updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: true }));
                   }}
-                  onPointerUp={() =>
-                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: false }))
-                  }
-                  onPointerCancel={() =>
-                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: false }))
-                  }
+                  onPointerUp={(e) => {
+                    try {
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                    } catch {
+                      // ignore
+                    }
+                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: false }));
+                  }}
+                  onPointerCancel={(e) => {
+                    try {
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                    } catch {
+                      // ignore
+                    }
+                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: false }));
+                  }}
                   className="px-2 py-0.5 rounded bg-teal-600 text-white text-[11px] cursor-pointer"
                 >
                   {t.pressButton}

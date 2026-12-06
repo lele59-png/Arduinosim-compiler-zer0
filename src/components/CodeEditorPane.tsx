@@ -406,7 +406,7 @@ export const CodeEditorPane: React.FC = () => {
         >
           {lines.map((_, idx) => {
             const ln = idx + 1;
-            if (hiddenLinesSet.has(ln)) return null;
+            const isHiddenBody = hiddenLinesSet.has(ln);
             const isSim = state.activeSimLine === ln;
             const isErr = errorLineSet.has(ln);
             const hasFold = foldableEnds.has(ln);
@@ -421,6 +421,8 @@ export const CodeEditorPane: React.FC = () => {
                     ? 'bg-teal-500/25 text-teal-400 font-bold'
                     : isErr
                     ? 'bg-rose-500/20 text-rose-500 font-bold'
+                    : isHiddenBody
+                    ? 'text-slate-400/40 dark:text-slate-500/40'
                     : 'text-slate-400 dark:text-slate-500'
                 }`}
               >
@@ -463,7 +465,7 @@ export const CodeEditorPane: React.FC = () => {
           >
             {lines.map((lnText, idx) => {
               const ln = idx + 1;
-              if (hiddenLinesSet.has(ln)) return null;
+              const isHiddenBody = hiddenLinesSet.has(ln);
               const isSim = state.activeSimLine === ln;
               const isErr = errorLineSet.has(ln);
               const spans = highlightArduinoLine(
@@ -475,13 +477,13 @@ export const CodeEditorPane: React.FC = () => {
                 <div
                   key={ln}
                   style={{ height: `${lineHeightPx}px` }}
-                  className={
+                  className={`${
                     isSim
                       ? 'bg-teal-500/12 -mx-3 px-3'
                       : isErr
                       ? 'bg-rose-500/12 -mx-3 px-3'
                       : ''
-                  }
+                  } ${isHiddenBody ? 'opacity-35' : ''}`}
                 >
                   {spans.length === 0 ? ' ' : spans.map((sp, sIdx) => (
                     <span key={sIdx} className={tokenClassName(sp.type)}>
