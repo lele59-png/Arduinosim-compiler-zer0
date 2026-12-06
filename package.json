@@ -1,7 +1,7 @@
 {
   "name": "arduinosim-droid",
   "private": true,
-  "version": "1.0.3",
+  "version": "1.0.19",
   "type": "module",
   "main": "electron/main.cjs",
   "description": "ArduinoSim Droid",
@@ -53,7 +53,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "signAndEditExecutable": false
