@@ -156,10 +156,11 @@ export function getRotatedComponentPinPos(
 ): [number, number] {
   const pin = def.pins.find((p) => p.name === pinName);
   if (!pin) return [comp.x, comp.y];
+  const scale = comp.scale ?? 1;
   const cx = def.width / 2;
   const cy = def.height / 2;
-  const dx = pin.x - cx;
-  const dy = pin.y - cy;
+  const dx = (pin.x - cx) * scale;
+  const dy = (pin.y - cy) * scale;
   const rad = ((comp.rotation ?? 0) * Math.PI) / 180;
   const rx = dx * Math.cos(rad) - dy * Math.sin(rad);
   const ry = dx * Math.sin(rad) + dy * Math.cos(rad);
@@ -255,20 +256,201 @@ export function findBestBreadboardSnap(
   return best ? { dx: best.dx, dy: best.dy, matchedCount: best.matchedCount } : null;
 }
 
+export interface Rect2D {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface OrientedBodyBounds {
+  cx: number;
+  cy: number;
+  cosNeg: number;
+  sinNeg: number;
+  localMinX: number;
+  localMaxX: number;
+  localMinY: number;
+  localMaxY: number;
+}
+
+export function getComponentLocalBodyRect(
+  def: ComponentDefinition
+): { lx: number; ly: number; lw: number; lh: number } {
+  const w = def.width;
+  const h = def.height;
+  let lx = 2;
+  let ly = 2;
+  let lw = Math.max(4, w - 4);
+  let lh = Math.max(4, h - 4);
+
+  if (def.model === 'resistor' || def.model === 'diode') {
+    lx = 10;
+    ly = 3;
+    lw = Math.max(8, w - 20);
+    lh = Math.max(8, h - 6);
+  } else if (def.model === 'pushbutton' || def.model === 'seven_seg') {
+    lx = 2;
+    ly = 4;
+    lw = Math.max(8, w - 4);
+    lh = Math.max(8, h - 8);
+  } else if (def.pins.length > 0 && def.pins.every((p) => p.y >= h * 0.65)) {
+    // Upright breadboard component whose pin leads occupy the bottom ~10px
+    lx = 1;
+    ly = 1;
+    lw = Math.max(6, w - 2);
+    lh = Math.max(8, h - 11);
+  }
+  return { lx, ly, lw, lh };
+}
+
+export function getComponentOrientedBounds(
+  comp: PlacedComponent,
+  def: ComponentDefinition
+): OrientedBodyBounds {
+  const scale = comp.scale ?? 1;
+  const { lx, ly, lw, lh } = getComponentLocalBodyRect(def);
+  const halfOrigW = def.width / 2;
+  const halfOrigH = def.height / 2;
+  const rot = (((comp.rotation ?? 0) % 360) + 360) % 360;
+  const rad = (rot * Math.PI) / 180;
+  return {
+    cx: comp.x + halfOrigW,
+    cy: comp.y + halfOrigH,
+    cosNeg: Math.cos(-rad),
+    sinNeg: Math.sin(-rad),
+    localMinX: (lx - halfOrigW) * scale,
+    localMaxX: (lx + lw - halfOrigW) * scale,
+    localMinY: (ly - halfOrigH) * scale,
+    localMaxY: (ly + lh - halfOrigH) * scale,
+  };
+}
+
+export function isPointInsideOrientedBounds(
+  wx: number,
+  wy: number,
+  b: OrientedBodyBounds,
+  margin = 0
+): boolean {
+  const dx = wx - b.cx;
+  const dy = wy - b.cy;
+  const rx = dx * b.cosNeg - dy * b.sinNeg;
+  const ry = dx * b.sinNeg + dy * b.cosNeg;
+  return (
+    rx >= b.localMinX - margin &&
+    rx <= b.localMaxX + margin &&
+    ry >= b.localMinY - margin &&
+    ry <= b.localMaxY + margin
+  );
+}
+
+export function getComponentBodyRect(
+  comp: PlacedComponent,
+  def: ComponentDefinition
+): Rect2D {
+  const scale = comp.scale ?? 1;
+  const { lx, ly, lw, lh } = getComponentLocalBodyRect(def);
+
+  const rot = (((comp.rotation ?? 0) % 360) + 360) % 360;
+  const cx = def.width / 2;
+  const cy = def.height / 2;
+  const corners: Array<[number, number]> = [
+    [lx, ly],
+    [lx + lw, ly],
+    [lx + lw, ly + lh],
+    [lx, ly + lh],
+  ];
+  const rad = (rot * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const [px, py] of corners) {
+    const dx = (px - cx) * scale;
+    const dy = (py - cy) * scale;
+    const wx = comp.x + cx + dx * cos - dy * sin;
+    const wy = comp.y + cy + dx * sin + dy * cos;
+    if (wx < minX) minX = wx;
+    if (wx > maxX) maxX = wx;
+    if (wy < minY) minY = wy;
+    if (wy > maxY) maxY = wy;
+  }
+
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+export function isPointInsideRect(
+  px: number,
+  py: number,
+  r: Rect2D,
+  margin = 0
+): boolean {
+  return (
+    px >= r.x - margin &&
+    px <= r.x + r.w + margin &&
+    py >= r.y - margin &&
+    py <= r.y + r.h + margin
+  );
+}
+
+export function rectsOverlap(a: Rect2D, b: Rect2D, gap = 0): boolean {
+  return !(
+    a.x + a.w + gap <= b.x ||
+    b.x + b.w + gap <= a.x ||
+    a.y + a.h + gap <= b.y ||
+    b.y + b.h + gap <= a.y
+  );
+}
+
+export function getBlockedHoleRefs(
+  components: PlacedComponent[],
+  definitions: ComponentDefinition[],
+  margin = 4.5
+): Set<string> {
+  const blocked = new Set<string>();
+  const bodyRects: Rect2D[] = [];
+  for (const comp of components) {
+    const def = definitions.find((d) => d.id === comp.defId);
+    if (!def) continue;
+    bodyRects.push(getComponentBodyRect(comp, def));
+  }
+  if (bodyRects.length === 0) return blocked;
+
+  for (const h of BREADBOARD_HOLES) {
+    for (const r of bodyRects) {
+      if (isPointInsideRect(h.x, h.y, r, margin)) {
+        blocked.add(h.ref);
+        break;
+      }
+    }
+  }
+  return blocked;
+}
+
 export function findOpenHoleOnStrip(
   holeRef: string,
   occupiedHoleRefs: Set<string>,
-  preferOuter = true
+  preferOuter = true,
+  blockedHoleRefs?: Set<string>
 ): BreadboardHole | undefined {
   const baseHole = getHoleByRef(holeRef);
   if (!baseHole) return undefined;
+
+  const isFreeAndClear = (h: BreadboardHole) =>
+    !occupiedHoleRefs.has(h.ref) && !(blockedHoleRefs && blockedHoleRefs.has(h.ref));
 
   if (baseHole.stripId.startsWith('bb_rail_')) {
     const railKey = baseHole.rowLabel;
     const railHoles = BREADBOARD_HOLES.filter((h) => h.rowLabel === railKey).sort(
       (a, b) => Math.abs(a.col - baseHole.col) - Math.abs(b.col - baseHole.col)
     );
-    return railHoles.find((h) => !occupiedHoleRefs.has(h.ref));
+    return (
+      railHoles.find(isFreeAndClear) ??
+      railHoles.find((h) => !occupiedHoleRefs.has(h.ref))
+    );
   }
 
   const isTop = TOP_ROWS.has(baseHole.rowLabel);
@@ -277,9 +459,25 @@ export function findOpenHoleOnStrip(
       ? ['B', 'A', 'C', 'D', 'E']
       : ['D', 'E', 'C', 'B', 'A']
     : preferOuter
-    ? ['I', 'J', 'H', 'G', 'F']
-    : ['G', 'F', 'H', 'I', 'J'];
+    ? ['I', 'H', 'J', 'G', 'F']
+    : ['G', 'H', 'I', 'J', 'F'];
 
+  // First pass: find an unblocked, unoccupied hole
+  for (const rKey of rowOrder) {
+    const candidate = getHoleByRef(`bb:${rKey}_${baseHole.col}`);
+    if (candidate && isFreeAndClear(candidate)) {
+      return candidate;
+    }
+  }
+  // Second pass: if preferOuter order missed open rows on the other side of the component, scan all rows on the strip
+  const allRows = isTop ? ['E', 'D', 'C', 'B', 'A'] : ['J', 'I', 'H', 'G', 'F'];
+  for (const rKey of allRows) {
+    const candidate = getHoleByRef(`bb:${rKey}_${baseHole.col}`);
+    if (candidate && isFreeAndClear(candidate)) {
+      return candidate;
+    }
+  }
+  // Last-resort fallback (unoccupied only)
   for (const rKey of rowOrder) {
     const candidate = getHoleByRef(`bb:${rKey}_${baseHole.col}`);
     if (candidate && !occupiedHoleRefs.has(candidate.ref)) {
@@ -300,10 +498,12 @@ export function findFreeBreadboardPlacement(
 
   const occupiedTopCols = new Set<number>();
   const occupiedBotCols = new Set<number>();
+  const existingRects: Rect2D[] = [];
 
   for (const c of existing) {
     const cDef = definitions.find((d) => d.id === c.defId);
     if (!cDef) continue;
+    existingRects.push(getComponentBodyRect(c, cDef));
     for (const p of cDef.pins) {
       const [px, py] = getRotatedComponentPinPos(c, cDef, p.name);
       const h = findNearestBreadboardHole(px, py, 10);
@@ -356,12 +556,17 @@ export function findFreeBreadboardPlacement(
     return { name: p.name, dx: rx - rotPin0[0], dy: ry - rotPin0[1] };
   });
 
+  const isUprightBottomPins =
+    def.pins.length > 0 && def.pins.every((p) => p.y >= def.height * 0.65);
+
   const candidateRows =
     def.model === 'pushbutton'
       ? ['E']
       : def.model === 'seven_seg'
       ? ['C', 'D', 'B', 'E']
-      : ['D', 'E', 'C', 'G', 'H', 'I', 'J'];
+      : isUprightBottomPins
+      ? ['F', 'B', 'C']
+      : ['D', 'E', 'C', 'G', 'H'];
 
   for (const rowKey of candidateRows) {
     for (let col = 4; col <= BB_COLS - 1; col++) {
@@ -369,6 +574,14 @@ export function findFreeBreadboardPlacement(
       if (!anchorHole) continue;
       const candX = anchorHole.x - rotPin0[0];
       const candY = anchorHole.y - rotPin0[1];
+
+      const candComp: PlacedComponent = { ...probeComp, x: candX, y: candY };
+      const candRect = getComponentBodyRect(candComp, def);
+
+      // Ensure body does not overlap any existing component body
+      if (existingRects.some((r) => rectsOverlap(candRect, r, 6))) {
+        continue;
+      }
 
       let valid = true;
       for (const rp of relPins) {
@@ -387,6 +600,19 @@ export function findFreeBreadboardPlacement(
           valid = false;
           break;
         }
+        // Ensure at least 1 other hole on the same strip is NOT covered by this component's body
+        const stripRows = TOP_ROWS.has(h.rowLabel)
+          ? ['A', 'B', 'C', 'D', 'E']
+          : ['F', 'G', 'H', 'I', 'J'];
+        const hasOpenClearHole = stripRows.some((rk) => {
+          if (rk === h.rowLabel) return false;
+          const sh = getHoleByRef(`bb:${rk}_${h.col}`);
+          return sh ? !isPointInsideRect(sh.x, sh.y, candRect, 4.5) : false;
+        });
+        if (!hasOpenClearHole) {
+          valid = false;
+          break;
+        }
       }
       if (valid) {
         return [candX, candY];
@@ -394,7 +620,7 @@ export function findFreeBreadboardPlacement(
     }
   }
 
-  const fallbackRow = def.model === 'seven_seg' ? 'C' : 'E';
+  const fallbackRow = def.model === 'seven_seg' ? 'C' : isUprightBottomPins ? 'F' : 'E';
   const fallbackHole = getHoleByRef(`bb:${fallbackRow}_10`);
   if (fallbackHole) return [fallbackHole.x - rotPin0[0], fallbackHole.y - rotPin0[1]];
   return [BB_ORIGIN_X + 40, BB_ORIGIN_Y + 60];

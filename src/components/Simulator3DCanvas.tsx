@@ -6,6 +6,7 @@ import {
   Hand,
   Maximize2,
   MousePointer,
+  Plus,
   RotateCcw,
   RotateCw,
 } from 'lucide-react';
@@ -42,6 +43,7 @@ import {
   detectLowPowerDevice,
   detectSoftwareWebGl,
 } from './sim3d/texturesAndMaterials';
+import { ComponentLibraryPane } from './ComponentLibraryPane';
 import { SimulationTransportBar } from './SimulationTransportBar';
 import { SimulatorMoreMenu } from './SimulatorMoreMenu';
 
@@ -81,6 +83,7 @@ export const Simulator3DCanvas: React.FC = () => {
   const [pointerMode, setPointerMode] = useState<PointerMode3D>('ORBIT');
   const [zoomPreset, setZoomPreset] = useState<number>(1);
   const [selectedCompId, setSelectedCompId] = useState<string | null>(null);
+  const [showPalette, setShowPalette] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
 
@@ -1085,6 +1088,19 @@ export const Simulator3DCanvas: React.FC = () => {
           <span>2D Breadboard</span>
         </button>
 
+        <button
+          type="button"
+          onClick={() => setShowPalette((v) => !v)}
+          className={`h-7 px-2.5 rounded-md text-xs font-semibold flex items-center gap-1 shrink-0 cursor-pointer border ${
+            showPalette
+              ? 'bg-teal-500/20 border-teal-500 text-teal-600 dark:text-teal-300'
+              : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-700 dark:text-slate-200'
+          }`}
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>{t.addComponent}</span>
+        </button>
+
         {/* Pointer Mode: Orbit Camera vs Drag Part */}
         <div className="flex items-center gap-0.5 p-0.5 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] shrink-0">
           <button
@@ -1190,6 +1206,10 @@ export const Simulator3DCanvas: React.FC = () => {
               : 'cursor-grab active:cursor-grabbing'
           }`}
         />
+
+        {showPalette && (
+          <ComponentLibraryPane onClose={() => setShowPalette(false)} />
+        )}
 
         {(webglError || contextLost) && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 p-6 bg-slate-950 text-slate-100 text-center">

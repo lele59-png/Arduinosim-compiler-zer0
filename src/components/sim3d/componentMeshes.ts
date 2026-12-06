@@ -2991,15 +2991,15 @@ export function buildWires3DGroup(
     const horizDist = Math.hypot(v2.x - v1.x, v2.z - v1.z);
     const isShortVertical = horizDist < 2.1 && Math.abs(v2.x - v1.x) < 0.55;
     const archHeight = isShortVertical
-      ? Math.max(1.05, horizDist * 0.45 + 0.65)
-      : Math.min(6.0, Math.max(1.9, dist * 0.31));
-    const sideBow = isShortVertical ? (v2.z >= v1.z ? 0.32 : -0.32) : 0;
+      ? Math.max(1.1, horizDist * 0.48 + 0.7)
+      : Math.min(6.4, Math.max(2.25, dist * 0.34));
+    const sideBow = isShortVertical ? (v2.z >= v1.z ? 0.34 : -0.34) : 0;
 
     const e1 = new THREE.Vector3(v1.x, v1.y + 0.64, v1.z);
     const m1 = new THREE.Vector3(
-      THREE.MathUtils.lerp(v1.x, v2.x, 0.15) + sideBow * 0.6,
-      v1.y + archHeight * 0.78,
-      THREE.MathUtils.lerp(v1.z, v2.z, 0.15)
+      THREE.MathUtils.lerp(v1.x, v2.x, 0.16) + sideBow * 0.6,
+      v1.y + archHeight * 0.84,
+      THREE.MathUtils.lerp(v1.z, v2.z, 0.16)
     );
     const mid = new THREE.Vector3(
       (v1.x + v2.x) / 2 + sideBow,
@@ -3007,9 +3007,9 @@ export function buildWires3DGroup(
       (v1.z + v2.z) / 2
     );
     const m2 = new THREE.Vector3(
-      THREE.MathUtils.lerp(v1.x, v2.x, 0.85) + sideBow * 0.6,
-      v2.y + archHeight * 0.78,
-      THREE.MathUtils.lerp(v1.z, v2.z, 0.85)
+      THREE.MathUtils.lerp(v1.x, v2.x, 0.84) + sideBow * 0.6,
+      v2.y + archHeight * 0.84,
+      THREE.MathUtils.lerp(v1.z, v2.z, 0.84)
     );
     const e2 = new THREE.Vector3(v2.x, v2.y + 0.64, v2.z);
 

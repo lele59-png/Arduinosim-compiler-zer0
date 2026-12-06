@@ -23,6 +23,7 @@ export interface NetEvaluationContext {
   lcdParallelState: LcdDisplayState;
   oledLines: string[];
   buzzerStateByPin: Record<string, BuzzerState>;
+  neopixelRgb?: [number, number, number];
   dtMs?: number;
 }
 
@@ -198,11 +199,78 @@ export function evaluateComponentBehavior(
       return { ...prev, currentMa: powered ? 15 : 0 };
     }
 
-    case 'dht11': {
+    case 'dht11':
+    case 'dht22': {
       const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
       const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
-      const powered = vcc !== null && vcc >= 3 && gnd !== null && gnd < 1;
+      const powered = vcc !== null && vcc >= 2.8 && gnd !== null && gnd < 1;
       return { ...prev, currentMa: powered ? 2.5 : 0 };
+    }
+
+    case 'bme280': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.2 && gnd !== null && gnd < 1;
+      return {
+        ...prev,
+        pressureHpa: prev.pressureHpa ?? Number(comp.params.pressureHpa ?? def.params.pressureHpa ?? 1013.2),
+        currentMa: powered ? 0.8 : 0,
+      };
+    }
+
+    case 'neopixel': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.8 && gnd !== null && gnd < 1;
+      if (!powered) {
+        return { ...prev, rgb: [0, 0, 0], brightness: 0, currentMa: 0 };
+      }
+      const vmRgb = ctx.neopixelRgb;
+      if (vmRgb && Math.max(vmRgb[0], vmRgb[1], vmRgb[2]) > 0) {
+        return {
+          ...prev,
+          rgb: vmRgb,
+          brightness: Math.max(...vmRgb) / 255,
+          currentMa: round1(((vmRgb[0] + vmRgb[1] + vmRgb[2]) / 255) * 18),
+        };
+      }
+      const vDin = nl.getPinVoltage(comp.instanceId, 'DIN');
+      const pwmDin = nl.getPinPwm(comp.instanceId, 'DIN');
+      if (vDin !== null && vDin > 1.5) {
+        const level = Math.round(255 * (pwmDin > 0 && pwmDin < 1 ? pwmDin : 1));
+        return {
+          ...prev,
+          rgb: [0, Math.round(level * 0.85), level],
+          brightness: level / 255,
+          currentMa: round1((level / 255) * 28),
+        };
+      }
+      return { ...prev, rgb: [0, 0, 0], brightness: 0, currentMa: 1 };
+    }
+
+    case 'touch_ttp223': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.4 && gnd !== null && gnd < 1;
+      return { ...prev, currentMa: powered ? (prev.pressed ? 2.2 : 0.4) : 0 };
+    }
+
+    case 'soil_moisture': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.8 && gnd !== null && gnd < 1;
+      return {
+        ...prev,
+        moisturePct: prev.moisturePct ?? Number(comp.params.moisturePct ?? def.params.moisturePct ?? 45),
+        currentMa: powered ? 4.5 : 0,
+      };
+    }
+
+    case 'mpu6050': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.4 && gnd !== null && gnd < 1;
+      return { ...prev, currentMa: powered ? 3.8 : 0 };
     }
 
     case 'pir': {

@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
 import type { WirelessPacket } from '../types/models';
+import { SerialPlotterPane } from './SerialPlotterPane';
 
 const BAUD_OPTIONS = [9600, 19200, 38400, 57600, 115200];
 const LINE_ENDINGS = [
@@ -70,7 +71,6 @@ export const SerialConsolePane: React.FC = () => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const logScrollRef = useRef<HTMLDivElement | null>(null);
-  const plotterCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const logicCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -117,18 +117,6 @@ export const SerialConsolePane: React.FC = () => {
     window.addEventListener('pointercancel', onUp);
   };
 
-  // Parsed samples for Serial Plotter
-  const parsedSamples = useMemo(() => {
-    const out: number[][] = [];
-    for (const line of state.serialLines.slice(-80)) {
-      const matches = line.text.match(/-?\d+(?:\.\d+)?/g);
-      if (!matches) continue;
-      const nums = matches.slice(0, 4).map(Number).filter((n) => !Number.isNaN(n));
-      if (nums.length > 0) out.push(nums);
-    }
-    return out;
-  }, [state.serialLines]);
-
   // Active oscilloscope channels derived purely from real VM/netlist samples
   const scopePins = useMemo(() => {
     const set = new Set<string>();
@@ -142,70 +130,6 @@ export const SerialConsolePane: React.FC = () => {
     }
     return Array.from(set).slice(0, 6);
   }, [state.oscilloscopeSamples, state.pinStates]);
-
-  // Draw Plotter canvas
-  useEffect(() => {
-    const canvas = plotterCanvasRef.current;
-    if (
-      !canvas ||
-      state.serialHidden ||
-      state.serialCollapsed ||
-      state.serialTab !== 'PLOTTER' ||
-      parsedSamples.length === 0
-    ) {
-      return;
-    }
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(rect.width * dpr);
-    canvas.height = Math.round(rect.height * dpr);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.scale(dpr, dpr);
-    const w = rect.width;
-    const h = rect.height;
-
-    ctx.clearRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
-    ctx.lineWidth = 1;
-    for (let g = 1; g <= 3; g++) {
-      const gy = (h * g) / 4;
-      ctx.beginPath();
-      ctx.moveTo(0, gy);
-      ctx.lineTo(w, gy);
-      ctx.stroke();
-    }
-
-    const flat = parsedSamples.flat();
-    const minVal = Math.min(...flat);
-    const maxVal = Math.max(...flat) <= minVal ? minVal + 1 : Math.max(...flat);
-    const span = Math.max(0.001, maxVal - minVal);
-    const channels = Math.min(4, Math.max(1, ...parsedSamples.map((r) => r.length)));
-    const stepX = parsedSamples.length > 1 ? w / (parsedSamples.length - 1) : w;
-
-    for (let ch = 0; ch < channels; ch++) {
-      ctx.strokeStyle = PLOTTER_COLORS[ch % PLOTTER_COLORS.length];
-      ctx.lineWidth = 2;
-      ctx.lineJoin = 'round';
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      let started = false;
-      parsedSamples.forEach((row, idx) => {
-        const v = row[ch];
-        if (v === undefined) return;
-        const x = idx * stepX;
-        const y = h - 8 - ((v - minVal) / span) * (h - 16);
-        if (!started) {
-          ctx.moveTo(x, y);
-          started = true;
-        } else {
-          ctx.lineTo(x, y);
-        }
-      });
-      if (started) ctx.stroke();
-    }
-  }, [parsedSamples, state.serialHidden, state.serialCollapsed, state.serialTab, panelHeight, isMaximized]);
 
   // Draw Simulation-Driven Virtual Oscilloscope & Logic Analyzer
   useEffect(() => {
@@ -793,40 +717,7 @@ export const SerialConsolePane: React.FC = () => {
             </div>
           )}
 
-          {state.serialTab === 'PLOTTER' && (
-            <div className="flex-1 flex flex-col p-2 gap-1.5 min-h-0">
-              {parsedSamples.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-xs text-slate-500">
-                  {t.emptyPlotter}
-                </div>
-              ) : (
-                <>
-                  <div className="flex items-center gap-3 overflow-x-auto no-scrollbar text-[11px] font-mono-code shrink-0">
-                    {Array.from({
-                      length: Math.min(4, Math.max(1, ...parsedSamples.map((r) => r.length))),
-                    }).map((_, ch) => {
-                      const latest = parsedSamples[parsedSamples.length - 1]?.[ch];
-                      return (
-                        <span key={ch} className="flex items-center gap-1.5">
-                          <span
-                            className="w-2 h-2 rounded-full"
-                            style={{ backgroundColor: PLOTTER_COLORS[ch % PLOTTER_COLORS.length] }}
-                          />
-                          <span>
-                            CH{ch + 1}: {latest !== undefined ? latest.toFixed(2) : '—'}
-                          </span>
-                        </span>
-                      );
-                    })}
-                  </div>
-                  <canvas
-                    ref={plotterCanvasRef}
-                    className="flex-1 w-full rounded-md bg-[var(--ide-canvas-bench)] border border-[var(--ide-border-subtle)]"
-                  />
-                </>
-              )}
-            </div>
-          )}
+          {state.serialTab === 'PLOTTER' && <SerialPlotterPane />}
 
           {/* ================= VIRTUAL OSCILLOSCOPE, LOGIC ANALYZER & METER ================= */}
           {state.serialTab === 'OSCILLOSCOPE' && (

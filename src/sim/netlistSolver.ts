@@ -327,6 +327,25 @@ export function solveCircuitNetlist(
       if (outNet && vcc !== null && vcc >= 3 && gnd !== null && gnd < 1) {
         rawVoltage.set(outNet, comp.runtimeState.motionDetected ? 3.3 : 0);
       }
+    } else if (def.model === 'touch_ttp223') {
+      const vccNet = refToRawNet.get(`${comp.instanceId}:VCC`);
+      const gndNet = refToRawNet.get(`${comp.instanceId}:GND`);
+      const sigNet = refToRawNet.get(`${comp.instanceId}:SIG`);
+      const vcc = vccNet ? rawVoltage.get(vccNet) ?? null : null;
+      const gnd = gndNet ? rawVoltage.get(gndNet) ?? null : null;
+      if (sigNet && vcc !== null && vcc >= 2.4 && gnd !== null && gnd < 1) {
+        rawVoltage.set(sigNet, comp.runtimeState.pressed ? Math.min(vcc, 3.3) : 0);
+      }
+    } else if (def.model === 'soil_moisture') {
+      const vccNet = refToRawNet.get(`${comp.instanceId}:VCC`);
+      const gndNet = refToRawNet.get(`${comp.instanceId}:GND`);
+      const aoNet = refToRawNet.get(`${comp.instanceId}:AO`);
+      const vcc = vccNet ? rawVoltage.get(vccNet) ?? null : null;
+      const gnd = gndNet ? rawVoltage.get(gndNet) ?? null : null;
+      if (aoNet && vcc !== null && vcc >= 2.8 && gnd !== null && gnd < 1) {
+        const moisture = Math.max(0, Math.min(100, comp.runtimeState.moisturePct ?? 45)) / 100;
+        rawVoltage.set(aoNet, gnd + moisture * (vcc - gnd));
+      }
     }
   }
 

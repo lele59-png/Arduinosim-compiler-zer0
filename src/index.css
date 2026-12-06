@@ -11,6 +11,15 @@
   --ide-canvas-bench: #e2e8f0;
   --ide-border-subtle: #cbd5e1;
   --ide-accent: #0d9488;
+  --prism-keyword: #7c3aed;
+  --prism-type: #0891b2;
+  --prism-function: #0284c7;
+  --prism-constant: #d97706;
+  --prism-macro: #e11d48;
+  --prism-string: #059669;
+  --prism-comment: #94a3b8;
+  --prism-number: #ea580c;
+  --prism-operator: #64748b;
   font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
 }
 
@@ -23,6 +32,15 @@
   --ide-canvas-bench: #0a101b;
   --ide-border-subtle: #243249;
   --ide-accent: #14b8a6;
+  --prism-keyword: #c084fc;
+  --prism-type: #22d3ee;
+  --prism-function: #38bdf8;
+  --prism-constant: #fbbf24;
+  --prism-macro: #fb7185;
+  --prism-string: #34d399;
+  --prism-comment: #64748b;
+  --prism-number: #fb923c;
+  --prism-operator: #94a3b8;
 }
 
 :root.theme-black-red {
@@ -34,6 +52,15 @@
   --ide-canvas-bench: #08080a;
   --ide-border-subtle: #3f1d24;
   --ide-accent: #dc2626;
+  --prism-keyword: #c084fc;
+  --prism-type: #2dd4bf;
+  --prism-function: #38bdf8;
+  --prism-constant: #facc15;
+  --prism-macro: #f87171;
+  --prism-string: #4ade80;
+  --prism-comment: #71717a;
+  --prism-number: #fb923c;
+  --prism-operator: #a1a1aa;
 }
 
 html,

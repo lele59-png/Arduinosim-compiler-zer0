@@ -19,6 +19,12 @@ export const App: React.FC = () => {
     clearStatusMessage,
     dismissPendingUnsavedAction,
     resolvePendingUnsaved,
+    verifyCode,
+    runSimulator,
+    saveSimulatorToApk,
+    saveSimulatorToStorageFolder,
+    setShowHardwareUpload,
+    runHardwareUpload,
   } = useIde();
 
   const workspaceRef = useRef<HTMLDivElement | null>(null);
@@ -46,6 +52,78 @@ export const App: React.FC = () => {
       window.visualViewport?.removeEventListener('resize', onResize);
     };
   }, []);
+
+  // Desktop (.exe) & web IDE keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (state.pendingUnsavedAction) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          dismissPendingUnsavedAction();
+        }
+        return;
+      }
+
+      if (state.activeScreen !== 'IDE') return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.repeat) return;
+
+      const key = e.key.toLowerCase();
+
+      if (key === 's') {
+        e.preventDefault();
+        if (e.shiftKey || state.currentSaveLocation === 'STORAGE_ARDUINOSIM') {
+          saveSimulatorToStorageFolder();
+        } else {
+          saveSimulatorToApk();
+        }
+        return;
+      }
+
+      if (key === 'r' || (key === 'b' && !e.shiftKey)) {
+        e.preventDefault();
+        if (key === 'r' && e.shiftKey) {
+          runSimulator();
+        } else {
+          verifyCode();
+        }
+        return;
+      }
+
+      if (key === 'u') {
+        e.preventDefault();
+        if (state.showHardwareUpload) {
+          if (!state.hardware.isBusy) {
+            void runHardwareUpload('normal');
+          }
+        } else {
+          const res = verifyCode();
+          if (res.success) {
+            if (e.shiftKey && !state.hardware.isBusy) {
+              void runHardwareUpload('normal');
+            } else {
+              setShowHardwareUpload(true);
+            }
+          }
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    state.activeScreen,
+    state.pendingUnsavedAction,
+    state.currentSaveLocation,
+    state.showHardwareUpload,
+    state.hardware.isBusy,
+    dismissPendingUnsavedAction,
+    saveSimulatorToApk,
+    saveSimulatorToStorageFolder,
+    verifyCode,
+    runSimulator,
+    setShowHardwareUpload,
+    runHardwareUpload,
+  ]);
 
   // Orientation rules:
   // Portrait (h > w) -> Code on TOP, Simulator on BOTTOM

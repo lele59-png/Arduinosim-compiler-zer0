@@ -1,25 +1,41 @@
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   BookOpen,
   Check,
   Code2,
   Columns2,
   Cpu,
+  FileCode2,
   FolderOpen,
   GraduationCap,
+  HardDrive,
   Home,
   Maximize2,
   Pause,
   Play,
   Puzzle,
   Save,
+  Search,
   Settings,
   Sparkles,
   Square,
   Usb,
+  X,
+  Zap,
 } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
 import { SimulatorMoreMenu } from './SimulatorMoreMenu';
+
+interface ProjectSearchMatch {
+  fileIndex: number;
+  fileName: string;
+  line: number;
+  lineText: string;
+  firstMatchIdx: number;
+}
+
+const MAX_RENDERED_MATCHES = 80;
 
 export const IdeTopBar: React.FC = () => {
   const {
@@ -31,6 +47,8 @@ export const IdeTopBar: React.FC = () => {
     setShowTeaching,
     setShowHardwareUpload,
     setPaneView,
+    selectFileTab,
+    jumpToCodeLine,
     verifyCode,
     toggleAutoSyncCircuit,
     runSimulator,
@@ -42,6 +60,263 @@ export const IdeTopBar: React.FC = () => {
 
   const isActivelyRunning = state.simRunning && !state.simPaused;
   const isMs = state.lang === 'ms';
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [selectedMatchIdx, setSelectedMatchIdx] = useState(0);
+  const [overviewOpen, setOverviewOpen] = useState(false);
+
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const overviewContainerRef = useRef<HTMLDivElement | null>(null);
+  const desktopInputRef = useRef<HTMLInputElement | null>(null);
+  const mobileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const projectOverview = useMemo(() => {
+    let totalLines = 0;
+    let nonEmptyLines = 0;
+    let totalChars = 0;
+    let includeCount = 0;
+    let varDeclCount = 0;
+
+    for (const file of state.files) {
+      totalChars += file.content.length;
+      const fileLines = file.content.split('\n');
+      totalLines += fileLines.length;
+      for (const ln of fileLines) {
+        const trimmed = ln.trim();
+        if (trimmed) nonEmptyLines += 1;
+        if (/^#\s*include\b/.test(trimmed) || /^(import|from)\b/.test(trimmed)) {
+          includeCount += 1;
+        }
+        if (
+          /^(?:const\s+|static\s+|volatile\s+|unsigned\s+)?(?:int|long|short|float|double|bool|boolean|char|byte|word|String|uint8_t|uint16_t|uint32_t|int8_t|int16_t|int32_t)\s+[A-Za-z_]/.test(
+            trimmed
+          )
+        ) {
+          varDeclCount += 1;
+        }
+      }
+    }
+
+    const isMicroPython = state.files.some((f) => f.name.toLowerCase().endsWith('.py'));
+    const baseOverhead = isMicroPython
+      ? 3200
+      : selectedBoard.family === 'esp32'
+      ? 245760
+      : selectedBoard.family === 'other'
+      ? 14200
+      : 1080;
+    const flashMaxBytes = Math.max(1024, selectedBoard.flashKB * 1024);
+    const estCodeBytes = Math.round(totalChars * 2.4 + Math.max(1, totalLines) * 14);
+    const flashBytes = Math.min(flashMaxBytes, baseOverhead + estCodeBytes);
+    const flashPct = Math.min(100, Math.round((flashBytes / flashMaxBytes) * 100));
+
+    const baseSram = selectedBoard.family === 'esp32' ? 28400 : 188;
+    const sramMaxBytes = Math.max(256, selectedBoard.sramKB * 1024);
+    const sramBytes = Math.min(sramMaxBytes, baseSram + varDeclCount * 18 + includeCount * 24);
+    const sramPct = Math.min(100, Math.round((sramBytes / sramMaxBytes) * 100));
+
+    const partCounts = new Map<string, { label: string; count: number }>();
+    let totalCurrentMa = 0;
+    for (const comp of state.components) {
+      totalCurrentMa += comp.runtimeState.currentMa || 0;
+      const def = state.definitions.find((d) => d.id === comp.defId);
+      const label = def ? (isMs ? def.nameMs : def.name) : comp.defId;
+      const existing = partCounts.get(comp.defId);
+      if (existing) existing.count += 1;
+      else partCounts.set(comp.defId, { label, count: 1 });
+    }
+
+    return {
+      totalLines,
+      nonEmptyLines,
+      fileCount: state.files.length,
+      componentCount: state.components.length,
+      wireCount: state.wires.length,
+      flashBytes,
+      flashMaxBytes,
+      flashPct,
+      sramBytes,
+      sramMaxBytes,
+      sramPct,
+      totalCurrentMa,
+      breakdown: Array.from(partCounts.values()).slice(0, 6),
+    };
+  }, [state.files, state.components, state.wires, state.definitions, selectedBoard, isMs]);
+
+  const trimmedQuery = searchQuery.trim();
+
+  const searchResults = useMemo(() => {
+    if (!trimmedQuery) {
+      return {
+        matches: [] as ProjectSearchMatch[],
+        totalMatches: 0,
+        matchedFilesCount: 0,
+      };
+    }
+
+    const needle = caseSensitive ? trimmedQuery : trimmedQuery.toLowerCase();
+    const matches: ProjectSearchMatch[] = [];
+    let totalMatches = 0;
+    let matchedFilesCount = 0;
+
+    state.files.forEach((file, fileIndex) => {
+      const lines = file.content.split('\n');
+      let fileHasMatch = false;
+
+      for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+        const lineText = lines[lineIdx];
+        const haystack = caseSensitive ? lineText : lineText.toLowerCase();
+        const firstIdx = haystack.indexOf(needle);
+        if (firstIdx !== -1) {
+          fileHasMatch = true;
+          totalMatches += 1;
+          if (matches.length < MAX_RENDERED_MATCHES) {
+            matches.push({
+              fileIndex,
+              fileName: file.name,
+              line: lineIdx + 1,
+              lineText,
+              firstMatchIdx: firstIdx,
+            });
+          }
+        }
+      }
+
+      if (fileHasMatch) {
+        matchedFilesCount += 1;
+      }
+    });
+
+    return { matches, totalMatches, matchedFilesCount };
+  }, [state.files, trimmedQuery, caseSensitive]);
+
+  useEffect(() => {
+    setSelectedMatchIdx(0);
+  }, [trimmedQuery, caseSensitive, state.sketchId]);
+
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(e.target as Node)
+      ) {
+        setSearchOpen(false);
+      }
+      if (
+        overviewContainerRef.current &&
+        !overviewContainerRef.current.contains(e.target as Node)
+      ) {
+        setOverviewOpen(false);
+      }
+    };
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOverviewOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onEscape);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onEscape);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen(true);
+        window.requestAnimationFrame(() => {
+          const target =
+            desktopInputRef.current && desktopInputRef.current.offsetParent !== null
+              ? desktopInputRef.current
+              : mobileInputRef.current;
+          target?.focus();
+          target?.select();
+        });
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, []);
+
+  const handleSelectMatch = (match: ProjectSearchMatch) => {
+    selectFileTab(match.fileIndex);
+    jumpToCodeLine(match.line);
+    setSearchOpen(false);
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setSearchOpen(false);
+      e.currentTarget.blur();
+      return;
+    }
+    if (!searchResults.matches.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSearchOpen(true);
+      setSelectedMatchIdx((idx) => (idx + 1) % searchResults.matches.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSearchOpen(true);
+      setSelectedMatchIdx(
+        (idx) => (idx - 1 + searchResults.matches.length) % searchResults.matches.length
+      );
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const chosen =
+        searchResults.matches[selectedMatchIdx] ?? searchResults.matches[0];
+      if (chosen) {
+        handleSelectMatch(chosen);
+      }
+    }
+  };
+
+  const renderHighlightedSnippet = (lineText: string, firstMatchIdx: number) => {
+    if (!trimmedQuery) return lineText.trim();
+    const maxLen = 84;
+    let start = 0;
+    let prefix = '';
+    if (firstMatchIdx > 28) {
+      start = Math.max(0, firstMatchIdx - 20);
+      prefix = '…';
+    }
+    const sliced = lineText.slice(start, start + maxLen);
+    const suffix = start + maxLen < lineText.length ? '…' : '';
+    const display = `${prefix}${sliced}${suffix}`;
+
+    const needle = caseSensitive ? trimmedQuery : trimmedQuery.toLowerCase();
+    const hay = caseSensitive ? display : display.toLowerCase();
+    const parts: React.ReactNode[] = [];
+    let cursor = 0;
+    let hit = hay.indexOf(needle, cursor);
+    let keyIdx = 0;
+
+    while (hit !== -1) {
+      if (hit > cursor) {
+        parts.push(<span key={`t-${keyIdx++}`}>{display.slice(cursor, hit)}</span>);
+      }
+      parts.push(
+        <mark
+          key={`m-${keyIdx++}`}
+          className="bg-teal-500/25 text-teal-700 dark:text-teal-200 rounded px-0.5 font-semibold"
+        >
+          {display.slice(hit, hit + trimmedQuery.length)}
+        </mark>
+      );
+      cursor = hit + trimmedQuery.length;
+      hit = hay.indexOf(needle, cursor);
+    }
+    if (cursor < display.length) {
+      parts.push(<span key={`t-${keyIdx++}`}>{display.slice(cursor)}</span>);
+    }
+    return parts;
+  };
 
   return (
     <header className="shrink-0 w-full bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] px-2.5 py-1.5 flex items-center justify-between gap-2 select-none relative z-30">
@@ -125,6 +400,7 @@ export const IdeTopBar: React.FC = () => {
       <button
         type="button"
         onClick={() => verifyCode()}
+        title={`${t.verify} (Ctrl+R)`}
         className={`h-8 px-2.5 rounded-lg text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer border ${
           state.compileResult?.success
             ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500'
@@ -161,6 +437,7 @@ export const IdeTopBar: React.FC = () => {
       <button
         type="button"
         onClick={() => setShowHardwareUpload(true)}
+        title={`${t.uploadBoard} (Ctrl+U)`}
         className="h-8 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
       >
         <Usb className="w-3.5 h-3.5" />
@@ -171,6 +448,7 @@ export const IdeTopBar: React.FC = () => {
       <button
         type="button"
         onClick={() => (isActivelyRunning ? pauseSimulation() : runSimulator())}
+        title={`${isActivelyRunning ? t.pauseSim : t.runSim} (Ctrl+Shift+R)`}
         className={`h-8 px-3 rounded-lg text-white text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer ${
           isActivelyRunning
             ? 'bg-emerald-500 hover:bg-emerald-400'
@@ -205,11 +483,417 @@ export const IdeTopBar: React.FC = () => {
 
       </div>
 
+      {/* Find in Project (Global Sketch Search) */}
+      <div ref={searchContainerRef} className="relative shrink-0">
+        {/* Compact trigger on narrow viewports */}
+        <button
+          type="button"
+          onClick={() => {
+            setSearchOpen((prev) => !prev);
+            window.requestAnimationFrame(() => mobileInputRef.current?.focus());
+          }}
+          title={
+            isMs
+              ? 'Cari dalam Projek (Ctrl+Shift+F)'
+              : 'Find in Project (Ctrl+Shift+F)'
+          }
+          className={`sm:hidden h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer border ${
+            searchOpen || trimmedQuery
+              ? 'bg-teal-500/15 border-teal-500/40 text-teal-500'
+              : 'bg-slate-200/70 dark:bg-slate-800/80 border-transparent text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          <Search className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Inline search bar on sm+ viewports */}
+        <div
+          className={`hidden sm:flex h-8 items-center gap-1 px-2 rounded-lg border transition-colors ${
+            searchOpen
+              ? 'bg-white dark:bg-slate-900 border-teal-500/60 ring-1 ring-teal-500/30'
+              : 'bg-slate-200/70 dark:bg-slate-800/80 border-[var(--ide-border-subtle)] hover:border-teal-500/40'
+          }`}
+          title={
+            isMs
+              ? 'Cari merentasi semua fail dalam projek (Ctrl+Shift+F)'
+              : 'Search across all files in project (Ctrl+Shift+F)'
+          }
+        >
+          <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+          <input
+            ref={desktopInputRef}
+            type="text"
+            value={searchQuery}
+            onFocus={() => setSearchOpen(true)}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setSearchOpen(true);
+            }}
+            onKeyDown={handleSearchKeyDown}
+            placeholder={isMs ? 'Cari dalam projek...' : 'Find in project...'}
+            aria-label={isMs ? 'Cari dalam projek' : 'Find in project'}
+            className="w-32 md:w-44 lg:w-52 bg-transparent text-xs font-mono-code text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none select-text"
+          />
+          {trimmedQuery && (
+            <span className="text-[10px] font-mono-code font-semibold px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-600 dark:text-teal-300 shrink-0">
+              {searchResults.totalMatches}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setCaseSensitive((v) => !v)}
+            title={isMs ? 'Peka huruf besar/kecil' : 'Match case'}
+            className={`h-5 px-1 rounded text-[10px] font-mono-code font-bold cursor-pointer shrink-0 ${
+              caseSensitive
+                ? 'bg-teal-600 text-white'
+                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-300/60 dark:hover:bg-slate-700/60'
+            }`}
+          >
+            Aa
+          </button>
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                desktopInputRef.current?.focus();
+              }}
+              title={isMs ? 'Kosongkan carian' : 'Clear search'}
+              className="h-5 w-5 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+
+        {/* Search Results Dropdown */}
+        {searchOpen && (
+          <div className="absolute right-0 top-full mt-1.5 w-[min(92vw,29rem)] rounded-xl bg-white dark:bg-slate-900 border border-[var(--ide-border-subtle)] shadow-2xl overflow-hidden z-50">
+            {/* Mobile-only embedded search bar inside popover */}
+            <div className="sm:hidden p-2 border-b border-[var(--ide-border-subtle)] flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950/60">
+              <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <input
+                ref={mobileInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder={isMs ? 'Cari dalam projek...' : 'Find in project...'}
+                aria-label={isMs ? 'Cari dalam projek' : 'Find in project'}
+                className="flex-1 min-w-0 bg-transparent text-xs font-mono-code text-slate-900 dark:text-slate-100 placeholder:text-slate-500 focus:outline-none select-text"
+              />
+              <button
+                type="button"
+                onClick={() => setCaseSensitive((v) => !v)}
+                className={`h-6 px-1.5 rounded text-[10px] font-mono-code font-bold cursor-pointer ${
+                  caseSensitive
+                    ? 'bg-teal-600 text-white'
+                    : 'text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800'
+                }`}
+              >
+                Aa
+              </button>
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    mobileInputRef.current?.focus();
+                  }}
+                  className="h-6 w-6 rounded flex items-center justify-center text-slate-500 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Summary Header */}
+            <div className="px-3 py-1.5 border-b border-[var(--ide-border-subtle)] bg-slate-100/70 dark:bg-slate-800/50 flex items-center justify-between text-[11px] font-mono-code text-slate-600 dark:text-slate-300">
+              <span>
+                {!trimmedQuery
+                  ? isMs
+                    ? `Cari merentasi ${state.files.length} fail projek`
+                    : `Search across ${state.files.length} project files`
+                  : searchResults.totalMatches === 0
+                  ? isMs
+                    ? 'Tiada padanan ditemui'
+                    : 'No matches found'
+                  : isMs
+                  ? `${searchResults.totalMatches} baris padanan dalam ${searchResults.matchedFilesCount} fail`
+                  : `${searchResults.totalMatches} matching line${
+                      searchResults.totalMatches === 1 ? '' : 's'
+                    } in ${searchResults.matchedFilesCount} file${
+                      searchResults.matchedFilesCount === 1 ? '' : 's'
+                    }`}
+              </span>
+              {searchResults.totalMatches > MAX_RENDERED_MATCHES && (
+                <span className="text-amber-600 dark:text-amber-400">
+                  {isMs
+                    ? `${MAX_RENDERED_MATCHES} pertama`
+                    : `First ${MAX_RENDERED_MATCHES}`}
+                </span>
+              )}
+            </div>
+
+            {/* Results List */}
+            {!trimmedQuery ? (
+              <div className="px-3 py-4 text-xs text-slate-500 dark:text-slate-400 text-center">
+                {isMs
+                  ? 'Taip teks kod, nama fungsi, atau pin (cth. digitalWrite, Serial, LED_BUILTIN).'
+                  : 'Type code text, symbol, or pin name (e.g. digitalWrite, Serial, LED_BUILTIN).'}
+              </div>
+            ) : searchResults.matches.length === 0 ? (
+              <div className="px-3 py-4 text-xs text-slate-500 dark:text-slate-400 text-center">
+                {isMs
+                  ? `Tiada padanan untuk "${trimmedQuery}".`
+                  : `No results for "${trimmedQuery}".`}
+              </div>
+            ) : (
+              <ul className="max-h-72 overflow-y-auto divide-y divide-[var(--ide-border-subtle)]/60">
+                {searchResults.matches.map((match, idx) => {
+                  const isHighlighted = idx === selectedMatchIdx;
+                  const isCurrentFile = match.fileIndex === state.activeFileIndex;
+                  return (
+                    <li key={`${match.fileIndex}-${match.line}-${idx}`}>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectMatch(match)}
+                        onMouseEnter={() => setSelectedMatchIdx(idx)}
+                        className={`w-full text-left px-3 py-2 flex flex-col gap-0.5 cursor-pointer transition-colors ${
+                          isHighlighted
+                            ? 'bg-teal-500/12 dark:bg-teal-500/18'
+                            : 'hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-mono-code font-semibold text-slate-700 dark:text-slate-200 truncate">
+                            <FileCode2
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                isCurrentFile ? 'text-teal-500' : 'text-slate-400'
+                              }`}
+                            />
+                            <span className="truncate">{match.fileName}</span>
+                          </span>
+                          <span className="text-[10px] font-mono-code font-semibold px-1.5 py-0.5 rounded bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                            L{match.line}
+                          </span>
+                        </div>
+                        <div className="text-xs font-mono-code text-slate-600 dark:text-slate-300 truncate pl-5">
+                          {renderHighlightedSnippet(match.lineText, match.firstMatchIdx)}
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Project Overview Dashboard */}
+      <div ref={overviewContainerRef} className="relative shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setOverviewOpen((v) => !v);
+            setSearchOpen(false);
+          }}
+          title={
+            isMs
+              ? 'Ringkasan Projek Masa Nyata (Baris Kod, Komponen, Memori)'
+              : 'Real-Time Project Overview (LOC, Components, Memory)'
+          }
+          className={`h-8 px-2 rounded-lg border text-xs font-mono-code font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+            overviewOpen
+              ? 'bg-teal-500/15 border-teal-500/50 text-teal-600 dark:text-teal-300'
+              : 'bg-slate-200/70 dark:bg-slate-800/80 border-[var(--ide-border-subtle)] text-slate-700 dark:text-slate-200 hover:border-teal-500/40'
+          }`}
+        >
+          <BarChart3 className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+          <span className="hidden md:inline">
+            {isMs ? 'Ringkasan' : 'Overview'}
+          </span>
+          <span className="hidden xl:inline text-[10px] px-1.5 py-0.5 rounded bg-slate-300/60 dark:bg-slate-700/70 text-slate-600 dark:text-slate-300">
+            {projectOverview.totalLines}L · {projectOverview.componentCount}P ·{' '}
+            {projectOverview.flashPct}%
+          </span>
+        </button>
+
+        {overviewOpen && (
+          <div className="absolute right-0 top-full mt-1.5 w-[min(92vw,24rem)] rounded-xl bg-white dark:bg-slate-900 border border-[var(--ide-border-subtle)] shadow-2xl overflow-hidden z-50">
+            <div className="px-3 py-2 border-b border-[var(--ide-border-subtle)] bg-slate-100/80 dark:bg-slate-800/60 flex items-center justify-between">
+              <div className="flex items-center gap-2 min-w-0">
+                <BarChart3 className="w-4 h-4 text-teal-500 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {isMs ? 'Ringkasan Projek Masa Nyata' : 'Project Overview'}
+                  </div>
+                  <div className="text-[10px] font-mono-code text-slate-500 truncate">
+                    {state.sketchName} · {selectedBoard.name}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOverviewOpen(false)}
+                aria-label={t.close}
+                className="p-1 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700/70 text-slate-500 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="p-3 space-y-3 text-xs">
+              {/* Top 3 Real-Time Metrics */}
+              <div className="grid grid-cols-3 gap-2">
+                <div className="p-2 rounded-lg border border-[var(--ide-border-subtle)] bg-slate-50 dark:bg-slate-950/50">
+                  <div className="flex items-center gap-1 text-[10px] text-slate-500">
+                    <FileCode2 className="w-3 h-3 text-sky-500" />
+                    <span>{isMs ? 'Baris Kod' : 'Lines of Code'}</span>
+                  </div>
+                  <div className="mt-1 text-base font-bold font-mono-code text-slate-900 dark:text-slate-100">
+                    {projectOverview.totalLines}
+                  </div>
+                  <div className="text-[10px] font-mono-code text-slate-500">
+                    {projectOverview.fileCount} {isMs ? 'fail' : 'files'} ·{' '}
+                    {projectOverview.nonEmptyLines} {isMs ? 'aktif' : 'active'}
+                  </div>
+                </div>
+
+                <div className="p-2 rounded-lg border border-[var(--ide-border-subtle)] bg-slate-50 dark:bg-slate-950/50">
+                  <div className="flex items-center gap-1 text-[10px] text-slate-500">
+                    <Cpu className="w-3 h-3 text-teal-500" />
+                    <span>{isMs ? 'Komponen' : 'Components'}</span>
+                  </div>
+                  <div className="mt-1 text-base font-bold font-mono-code text-slate-900 dark:text-slate-100">
+                    {projectOverview.componentCount}
+                  </div>
+                  <div className="text-[10px] font-mono-code text-slate-500">
+                    {projectOverview.wireCount} {isMs ? 'wayar' : 'wires'}
+                  </div>
+                </div>
+
+                <div className="p-2 rounded-lg border border-[var(--ide-border-subtle)] bg-slate-50 dark:bg-slate-950/50">
+                  <div className="flex items-center gap-1 text-[10px] text-slate-500">
+                    <Zap className="w-3 h-3 text-amber-500" />
+                    <span>{isMs ? 'Beban Arus' : 'Current Load'}</span>
+                  </div>
+                  <div className="mt-1 text-base font-bold font-mono-code text-slate-900 dark:text-slate-100">
+                    {projectOverview.totalCurrentMa.toFixed(1)}
+                    <span className="text-[10px] font-normal ml-0.5">mA</span>
+                  </div>
+                  <div className="text-[10px] font-mono-code text-slate-500">
+                    {selectedBoard.voltage.toFixed(1)}V {selectedBoard.mcu}
+                  </div>
+                </div>
+              </div>
+
+              {/* Estimated Memory Usage */}
+              <div className="p-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-slate-50 dark:bg-slate-950/50 space-y-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  <HardDrive className="w-3.5 h-3.5 text-teal-500" />
+                  <span>
+                    {isMs
+                      ? 'Anggaran Penggunaan Memori'
+                      : 'Estimated Memory Usage'}
+                  </span>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10.5px] font-mono-code">
+                    <span className="text-slate-500">Flash (Program)</span>
+                    <span className="text-slate-700 dark:text-slate-200 font-semibold">
+                      {(projectOverview.flashBytes / 1024).toFixed(1)} /{' '}
+                      {selectedBoard.flashKB} KB ({projectOverview.flashPct}%)
+                    </span>
+                  </div>
+                  <svg
+                    viewBox="0 0 100 4"
+                    preserveAspectRatio="none"
+                    className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden"
+                  >
+                    <rect
+                      x="0"
+                      y="0"
+                      width={projectOverview.flashPct}
+                      height="4"
+                      className={
+                        projectOverview.flashPct > 85
+                          ? 'fill-rose-500'
+                          : projectOverview.flashPct > 65
+                          ? 'fill-amber-500'
+                          : 'fill-teal-500'
+                      }
+                    />
+                  </svg>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10.5px] font-mono-code">
+                    <span className="text-slate-500">SRAM (Variables)</span>
+                    <span className="text-slate-700 dark:text-slate-200 font-semibold">
+                      {projectOverview.sramBytes} B / {selectedBoard.sramKB} KB (
+                      {projectOverview.sramPct}%)
+                    </span>
+                  </div>
+                  <svg
+                    viewBox="0 0 100 4"
+                    preserveAspectRatio="none"
+                    className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden"
+                  >
+                    <rect
+                      x="0"
+                      y="0"
+                      width={projectOverview.sramPct}
+                      height="4"
+                      className={
+                        projectOverview.sramPct > 85
+                          ? 'fill-rose-500'
+                          : projectOverview.sramPct > 65
+                          ? 'fill-amber-500'
+                          : 'fill-sky-500'
+                      }
+                    />
+                  </svg>
+                </div>
+              </div>
+
+              {/* Active Simulator Parts Breakdown */}
+              <div className="space-y-1">
+                <div className="text-[10.5px] font-semibold text-slate-500 uppercase tracking-wider">
+                  {isMs ? 'Komponen Dalam Litar' : 'Circuit Parts Breakdown'}
+                </div>
+                {projectOverview.breakdown.length === 0 ? (
+                  <div className="text-[11px] text-slate-400">
+                    {isMs
+                      ? 'Tiada komponen diletakkan pada breadboard lagi.'
+                      : 'No components placed on breadboard yet.'}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1">
+                    {projectOverview.breakdown.map((item) => (
+                      <span
+                        key={item.label}
+                        className="px-2 py-0.5 rounded bg-teal-500/12 border border-teal-500/25 text-teal-600 dark:text-teal-300 text-[10.5px] font-mono-code"
+                      >
+                        {item.label}
+                        {item.count > 1 ? ` ×${item.count}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-[var(--ide-border-subtle)]/70">
         <button
           type="button"
           onClick={saveSimulatorToApk}
-          title={t.save}
+          title={`${t.save} (Ctrl+S)`}
           className={`h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer ${
             state.hasUnsaved
               ? 'text-amber-500 hover:bg-amber-500/15'
@@ -273,3 +957,4 @@ export const IdeTopBar: React.FC = () => {
     </header>
   );
 };
+

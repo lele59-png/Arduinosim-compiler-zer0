@@ -9,11 +9,11 @@ import {
   Maximize2,
   MoreHorizontal,
   Plus,
+  RotateCcw,
   RotateCw,
+  Route,
   Scissors,
-  Search,
   Trash2,
-  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -30,15 +30,25 @@ import {
   getHoleByRef,
   getRotatedComponentPinPos,
 } from '../sim/breadboardLayout';
+import {
+  computeAllAutoWireRoutes,
+  computeSingleAutoWireRoute,
+  distPointToPolyline,
+} from '../sim/wireRouter';
 import { useIde } from '../state/useIdeStore';
 import {
   drawBezierWires,
   drawBreadboardSurface,
+  drawComponentTransformHandles,
   drawMcuBoard,
   drawPlacedComponent,
+  getComponentTransformHandles,
   getWireBezierControlPoint,
   resolvePinWorldPos,
+  traceRoundedPolyline,
+  type TransformHandleId,
 } from './componentArtworkCanvas';
+import { ComponentLibraryPane } from './ComponentLibraryPane';
 import { SimulationTransportBar } from './SimulationTransportBar';
 import { SimulatorMoreMenu } from './SimulatorMoreMenu';
 
@@ -104,7 +114,6 @@ export const Simulator2DCanvas: React.FC = () => {
     selectedBoard,
     t,
     setSimViewMode,
-    addComponent,
     copyComponent,
     cutComponent,
     pasteComponent,
@@ -112,10 +121,12 @@ export const Simulator2DCanvas: React.FC = () => {
     moveComponent,
     snapComponentToHole,
     rotateComponent,
+    transformComponent,
     removeComponent,
     updateComponentRuntime,
     updateResistorValue,
     addWire,
+    autoRouteAllWires,
     removeWire,
     clearWires,
   } = useIde();
@@ -127,14 +138,16 @@ export const Simulator2DCanvas: React.FC = () => {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [selectedWireColor, setSelectedWireColor] = useState('#ef4444');
+  const [autoConnectMode, setAutoConnectMode] = useState(true);
   const [wiringFromRef, setWiringFromRef] = useState<string | null>(null);
   const [selectedCompId, setSelectedCompId] = useState<string | null>(null);
   const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
   const [hoveredRef, setHoveredRef] = useState<string | null>(null);
+  const [hoveredHandle, setHoveredHandle] = useState<TransformHandleId | null>(null);
+  const [activeHandle, setActiveHandle] = useState<TransformHandleId | null>(null);
   const [probedPinRef, setProbedPinRef] = useState<string | null>(null);
 
   const [showPalette, setShowPalette] = useState(false);
-  const [paletteSearch, setPaletteSearch] = useState('');
   const [showCompMenu, setShowCompMenu] = useState(false);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -147,7 +160,7 @@ export const Simulator2DCanvas: React.FC = () => {
   const [svgTick, setSvgTick] = useState(0);
 
   const pointerDragRef = useRef<{
-    mode: 'NONE' | 'PAN' | 'COMP';
+    mode: 'NONE' | 'PAN' | 'COMP' | 'ROTATE' | 'RESIZE';
     startScreenX: number;
     startScreenY: number;
     startPanX: number;
@@ -155,6 +168,13 @@ export const Simulator2DCanvas: React.FC = () => {
     compId?: string;
     compStartX?: number;
     compStartY?: number;
+    centerX?: number;
+    centerY?: number;
+    startAngleRad?: number;
+    compStartRotation?: number;
+    startCornerDist?: number;
+    compStartScale?: number;
+    handleId?: TransformHandleId;
     moved: boolean;
   }>({ mode: 'NONE', startScreenX: 0, startScreenY: 0, startPanX: 0, startPanY: 0, moved: false });
 
@@ -278,12 +298,78 @@ export const Simulator2DCanvas: React.FC = () => {
     }
   }, [selectedCompId, state.components]);
 
-  // Hit-testing helpers (respects rotation!)
+  const routedWirePaths = useMemo(
+    () =>
+      computeAllAutoWireRoutes(
+        state.wires,
+        selectedBoard,
+        state.components,
+        state.definitions
+      ),
+    [selectedBoard, state.components, state.definitions, state.wires]
+  );
+
+  const previewAutoRoute = useMemo(() => {
+    if (!autoConnectMode || !wiringFromRef || !hoveredRef || wiringFromRef === hoveredRef) {
+      return null;
+    }
+    return computeSingleAutoWireRoute(
+      wiringFromRef,
+      hoveredRef,
+      selectedBoard,
+      state.components,
+      state.definitions,
+      state.wires
+    );
+  }, [
+    autoConnectMode,
+    hoveredRef,
+    selectedBoard,
+    state.components,
+    state.definitions,
+    state.wires,
+    wiringFromRef,
+  ]);
+
+  // Hit-testing helpers (respects rotation & scale!)
+  const findSelectedHandleAtWorld = useCallback(
+    (wx: number, wy: number): TransformHandleId | null => {
+      if (!selectedComp || !selectedDef) return null;
+      const handles = getComponentTransformHandles(selectedComp, selectedDef, zoom);
+      const hitRadius = Math.max(9.5, Math.min(16, 12 / Math.max(0.5, zoom)));
+      if (Math.hypot(wx - handles.rotate.x, wy - handles.rotate.y) <= hitRadius) {
+        return 'rotate';
+      }
+      for (const c of handles.corners) {
+        if (Math.hypot(wx - c.x, wy - c.y) <= hitRadius) {
+          return c.id;
+        }
+      }
+      return null;
+    },
+    [selectedComp, selectedDef, zoom]
+  );
+
   const findPinAtWorld = useCallback(
     (wx: number, wy: number): string | null => {
       for (const bp of getBoardPins(selectedBoard)) {
         if (Math.hypot(bp.x - wx, bp.y - wy) <= 9) return bp.ref;
       }
+      // Prioritize direct clicks on component pins (<= 7.5px) so Auto-Connect between two component pins works cleanly
+      let closestCompPin: { ref: string; dist: number } | null = null;
+      for (const comp of state.components) {
+        const def = state.definitions.find((d) => d.id === comp.defId);
+        if (!def) continue;
+        for (const p of def.pins) {
+          const [px, py] = getRotatedComponentPinPos(comp, def, p.name);
+          const d = Math.hypot(px - wx, py - wy);
+          if (d <= 7.5 && (!closestCompPin || d < closestCompPin.dist)) {
+            closestCompPin = { ref: `${comp.instanceId}:${p.name}`, dist: d };
+          }
+        }
+      }
+      if (closestCompPin) return closestCompPin.ref;
+
       const hole = findNearestBreadboardHole(wx, wy, 9.5);
       if (hole) return hole.ref;
       for (const comp of state.components) {
@@ -305,19 +391,15 @@ export const Simulator2DCanvas: React.FC = () => {
         const comp = state.components[i];
         const def = state.definitions.find((d) => d.id === comp.defId);
         if (!def) continue;
+        const scale = comp.scale ?? 1;
         const cx = comp.x + def.width / 2;
         const cy = comp.y + def.height / 2;
         const rad = -((comp.rotation ?? 0) * Math.PI) / 180;
         const dx = wx - cx;
         const dy = wy - cy;
-        const lx = cx + dx * Math.cos(rad) - dy * Math.sin(rad);
-        const ly = cy + dx * Math.sin(rad) + dy * Math.cos(rad);
-        if (
-          lx >= comp.x - 4 &&
-          lx <= comp.x + def.width + 4 &&
-          ly >= comp.y - 4 &&
-          ly <= comp.y + def.height + 4
-        ) {
+        const lx = def.width / 2 + (dx * Math.cos(rad) - dy * Math.sin(rad)) / scale;
+        const ly = def.height / 2 + (dx * Math.sin(rad) + dy * Math.cos(rad)) / scale;
+        if (lx >= -4 && lx <= def.width + 4 && ly >= -4 && ly <= def.height + 4) {
           return comp.instanceId;
         }
       }
@@ -331,6 +413,17 @@ export const Simulator2DCanvas: React.FC = () => {
       let bestId: string | null = null;
       let bestDist = 11;
       for (const w of state.wires) {
+        const routedPts =
+          routedWirePaths.get(w.id) ??
+          (w.waypoints && w.waypoints.length >= 2 ? w.waypoints : null);
+        if (routedPts && routedPts.length >= 2) {
+          const d = distPointToPolyline(wx, wy, routedPts);
+          if (d < bestDist) {
+            bestDist = d;
+            bestId = w.id;
+          }
+          continue;
+        }
         const p1 = resolvePinWorldPos(w.fromRef, selectedBoard, state.components, state.definitions);
         const p2 = resolvePinWorldPos(w.toRef, selectedBoard, state.components, state.definitions);
         if (!p1 || !p2) continue;
@@ -343,7 +436,7 @@ export const Simulator2DCanvas: React.FC = () => {
       }
       return bestId;
     },
-    [selectedBoard, state.components, state.definitions, state.wires]
+    [routedWirePaths, selectedBoard, state.components, state.definitions, state.wires]
   );
 
   // Draw HiDPI canvas frame
@@ -416,35 +509,68 @@ export const Simulator2DCanvas: React.FC = () => {
       state.definitions,
       state.netlist,
       selectedWireId,
-      pulsePhase
+      pulsePhase,
+      routedWirePaths
     );
 
-    // Wiring preview rubberband
+    // Wiring preview rubberband (obstacle-avoiding path when Auto-Connect is active)
     if (wiringFromRef && hoveredRef && wiringFromRef !== hoveredRef) {
-      const p1 = resolvePinWorldPos(wiringFromRef, selectedBoard, state.components, state.definitions);
-      const p2 = resolvePinWorldPos(hoveredRef, selectedBoard, state.components, state.definitions);
-      if (p1 && p2) {
-        const [cx, cy] = getWireBezierControlPoint(p1[0], p1[1], p2[0], p2[1]);
+      if (autoConnectMode && previewAutoRoute && previewAutoRoute.length >= 2) {
         ctx.save();
         ctx.setLineDash([6, 4]);
         ctx.strokeStyle = selectedWireColor;
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.moveTo(p1[0], p1[1]);
-        ctx.quadraticCurveTo(cx, cy, p2[0], p2[1]);
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        traceRoundedPolyline(ctx, previewAutoRoute, 7.5);
         ctx.stroke();
         ctx.restore();
+      } else {
+        const p1 = resolvePinWorldPos(wiringFromRef, selectedBoard, state.components, state.definitions);
+        const p2 = resolvePinWorldPos(hoveredRef, selectedBoard, state.components, state.definitions);
+        if (p1 && p2) {
+          const [cx, cy] = getWireBezierControlPoint(p1[0], p1[1], p2[0], p2[1]);
+          ctx.save();
+          ctx.setLineDash([6, 4]);
+          ctx.strokeStyle = selectedWireColor;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(p1[0], p1[1]);
+          ctx.quadraticCurveTo(cx, cy, p2[0], p2[1]);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
+    }
+
+    // Selected component resize & rotate drag-handles (drawn last so always visible and accessible)
+    if (selectedComp && selectedDef) {
+      drawComponentTransformHandles(
+        ctx,
+        selectedComp,
+        selectedDef,
+        zoom,
+        hoveredHandle,
+        activeHandle,
+        isDark
+      );
     }
 
     ctx.restore();
   }, [
+    activeHandle,
+    autoConnectMode,
     canvasSize,
+    hoveredHandle,
     hoveredRef,
     pan,
+    previewAutoRoute,
     pulsePhase,
+    routedWirePaths,
     selectedBoard,
+    selectedComp,
     selectedCompId,
+    selectedDef,
     selectedWireColor,
     selectedWireId,
     state.components,
@@ -510,6 +636,49 @@ export const Simulator2DCanvas: React.FC = () => {
     const sy = e.clientY - rect.top;
     const [wx, wy] = screenToWorld(sx, sy);
 
+    const hitHandle = findSelectedHandleAtWorld(wx, wy);
+    if (hitHandle && selectedComp && selectedDef) {
+      const handles = getComponentTransformHandles(selectedComp, selectedDef, zoom);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if unsupported
+      }
+      setActiveHandle(hitHandle);
+      if (hitHandle === 'rotate') {
+        pointerDragRef.current = {
+          mode: 'ROTATE',
+          startScreenX: sx,
+          startScreenY: sy,
+          startPanX: pan.x,
+          startPanY: pan.y,
+          compId: selectedComp.instanceId,
+          centerX: handles.centerX,
+          centerY: handles.centerY,
+          startAngleRad: Math.atan2(wy - handles.centerY, wx - handles.centerX),
+          compStartRotation: selectedComp.rotation ?? 0,
+          handleId: 'rotate',
+          moved: false,
+        };
+      } else {
+        pointerDragRef.current = {
+          mode: 'RESIZE',
+          startScreenX: sx,
+          startScreenY: sy,
+          startPanX: pan.x,
+          startPanY: pan.y,
+          compId: selectedComp.instanceId,
+          centerX: handles.centerX,
+          centerY: handles.centerY,
+          startCornerDist: Math.max(8, Math.hypot(wx - handles.centerX, wy - handles.centerY)),
+          compStartScale: selectedComp.scale ?? 1,
+          handleId: hitHandle,
+          moved: false,
+        };
+      }
+      return;
+    }
+
     const compId = findComponentAtWorld(wx, wy);
     const pinRef = findPinAtWorld(wx, wy);
 
@@ -566,6 +735,40 @@ export const Simulator2DCanvas: React.FC = () => {
     const [wx, wy] = screenToWorld(sx, sy);
 
     const drag = pointerDragRef.current;
+    if (drag.mode === 'ROTATE' && drag.compId && drag.centerX !== undefined && drag.centerY !== undefined) {
+      if (Math.hypot(sx - drag.startScreenX, sy - drag.startScreenY) > 3) {
+        drag.moved = true;
+      }
+      const curAngle = Math.atan2(wy - drag.centerY, wx - drag.centerX);
+      const deltaDeg = ((curAngle - (drag.startAngleRad ?? 0)) * 180) / Math.PI;
+      let nextDeg = (((drag.compStartRotation ?? 0) + deltaDeg) % 360 + 360) % 360;
+      if (e.shiftKey) {
+        nextDeg = Math.round(nextDeg / 15) * 15;
+      } else if (!e.altKey) {
+        // Gentle magnetic snap near 45° / 90° angles for breadboard alignment
+        const nearest45 = Math.round(nextDeg / 45) * 45;
+        if (Math.abs(nextDeg - nearest45) <= 4) {
+          nextDeg = nearest45 % 360;
+        }
+      }
+      transformComponent(drag.compId, { rotation: nextDeg });
+      return;
+    }
+
+    if (drag.mode === 'RESIZE' && drag.compId && drag.centerX !== undefined && drag.centerY !== undefined) {
+      if (Math.hypot(sx - drag.startScreenX, sy - drag.startScreenY) > 2) {
+        drag.moved = true;
+      }
+      const curDist = Math.max(6, Math.hypot(wx - drag.centerX, wy - drag.centerY));
+      const ratio = curDist / Math.max(8, drag.startCornerDist ?? 20);
+      let nextScale = Math.max(0.55, Math.min(2.2, (drag.compStartScale ?? 1) * ratio));
+      if (!e.altKey && Math.abs(nextScale - 1) <= 0.04) {
+        nextScale = 1;
+      }
+      transformComponent(drag.compId, { scale: nextScale });
+      return;
+    }
+
     if (drag.mode === 'COMP' && drag.compId) {
       const dx = sx - drag.startScreenX;
       const dy = sy - drag.startScreenY;
@@ -598,7 +801,9 @@ export const Simulator2DCanvas: React.FC = () => {
       return;
     }
 
-    const pin = findPinAtWorld(wx, wy);
+    const handle = findSelectedHandleAtWorld(wx, wy);
+    setHoveredHandle(handle);
+    const pin = handle ? null : findPinAtWorld(wx, wy);
     setHoveredRef(pin);
   };
 
@@ -615,6 +820,7 @@ export const Simulator2DCanvas: React.FC = () => {
   const handlePointerCancel: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
     releaseActivePushbutton();
     releaseCaptureSafe(e.currentTarget, e.pointerId);
+    setActiveHandle(null);
     pointerDragRef.current = {
       mode: 'NONE',
       startScreenX: 0,
@@ -635,7 +841,24 @@ export const Simulator2DCanvas: React.FC = () => {
 
     const drag = pointerDragRef.current;
     pointerDragRef.current = { mode: 'NONE', startScreenX: 0, startScreenY: 0, startPanX: 0, startPanY: 0, moved: false };
+    setActiveHandle(null);
     if (pinchRef.current) return;
+
+    if (drag.mode === 'ROTATE' && drag.compId) {
+      if (!drag.moved) {
+        rotateComponent(drag.compId);
+      } else {
+        transformComponent(drag.compId, { snapIfAligned: true });
+      }
+      return;
+    }
+
+    if (drag.mode === 'RESIZE' && drag.compId) {
+      if (drag.moved) {
+        transformComponent(drag.compId, { snapIfAligned: true });
+      }
+      return;
+    }
 
     if (drag.mode === 'COMP' && drag.moved && drag.compId) {
       snapComponentToHole(drag.compId);
@@ -655,7 +878,7 @@ export const Simulator2DCanvas: React.FC = () => {
       } else if (wiringFromRef === pinRef) {
         setWiringFromRef(null);
       } else {
-        addWire(wiringFromRef, pinRef, selectedWireColor);
+        addWire(wiringFromRef, pinRef, selectedWireColor, { autoRoute: autoConnectMode });
         setWiringFromRef(null);
       }
       return;
@@ -684,6 +907,18 @@ export const Simulator2DCanvas: React.FC = () => {
     setSelectedCompId(null);
     setSelectedWireId(null);
     setShowCompMenu(false);
+  };
+
+  const handleDoubleClick: React.MouseEventHandler<HTMLCanvasElement> = (e) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const [wx, wy] = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+    const hitHandle = findSelectedHandleAtWorld(wx, wy);
+    if (!hitHandle || !selectedComp) return;
+    if (hitHandle === 'rotate') {
+      transformComponent(selectedComp.instanceId, { rotation: 0, snapIfAligned: true });
+    } else {
+      transformComponent(selectedComp.instanceId, { scale: 1, snapIfAligned: true });
+    }
   };
 
   const handleWheel: React.WheelEventHandler<HTMLCanvasElement> = (e) => {
@@ -768,17 +1003,6 @@ export const Simulator2DCanvas: React.FC = () => {
     setContextMenu({ x: sx, y: sy, compId: compId ?? undefined, wireId });
   };
 
-  const filteredDefs = useMemo(() => {
-    const q = paletteSearch.trim().toLowerCase();
-    if (!q) return state.definitions;
-    return state.definitions.filter(
-      (d) =>
-        d.name.toLowerCase().includes(q) ||
-        d.nameMs.toLowerCase().includes(q) ||
-        d.category.toLowerCase().includes(q)
-    );
-  }, [paletteSearch, state.definitions]);
-
   const isMs = state.lang === 'ms';
 
   return (
@@ -807,7 +1031,7 @@ export const Simulator2DCanvas: React.FC = () => {
           <span>{t.addComponent}</span>
         </button>
 
-        {/* Wire Colors */}
+        {/* Wire Colors & Auto-Connect Routing */}
         <div className="flex items-center gap-1 px-1.5 border-x border-[var(--ide-border-subtle)] shrink-0">
           <Cable className="w-3.5 h-3.5 text-slate-400 mr-0.5" />
           {WIRE_PALETTE.map((c) => {
@@ -825,6 +1049,40 @@ export const Simulator2DCanvas: React.FC = () => {
               />
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => setAutoConnectMode((v) => !v)}
+            aria-pressed={autoConnectMode}
+            title={
+              isMs
+                ? 'Auto-Connect: klik dua pin untuk melukis wayar laluan pintar mengelak komponen'
+                : 'Auto-Connect: click two pins to draw an obstacle-avoiding routed wire'
+            }
+            className={`ml-1.5 h-7 px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer border transition-colors ${
+              autoConnectMode
+                ? 'bg-teal-500/20 border-teal-500 text-teal-600 dark:text-teal-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+          >
+            <Route className="w-3.5 h-3.5" />
+            <span>{isMs ? 'Auto-Sambung' : 'Auto-Connect'}</span>
+          </button>
+
+          {state.wires.some((w) => !w.autoRoute) && (
+            <button
+              type="button"
+              onClick={autoRouteAllWires}
+              title={
+                isMs
+                  ? 'Susun semula semua wayar sedia ada mengelak komponen'
+                  : 'Re-route all existing wires around components'
+              }
+              className="h-7 px-2 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-teal-500 flex items-center gap-1 cursor-pointer"
+            >
+              <span>{isMs ? 'Laluan Pintar' : 'Tidy Wires'}</span>
+            </button>
+          )}
         </div>
 
         {/* Zoom 0.5x / 1x / 2x & Auto Fit / Center */}
@@ -994,7 +1252,12 @@ export const Simulator2DCanvas: React.FC = () => {
       {wiringFromRef && (
         <div className="shrink-0 px-3 py-1 bg-amber-500/20 border-b border-amber-500/40 text-amber-600 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
           <span>
-            {t.wiringActive}: <strong className="font-mono-code">{wiringFromRef}</strong>
+            {autoConnectMode
+              ? isMs
+                ? 'Auto-Sambung: klik pin kedua untuk laluan mengelak komponen'
+                : 'Auto-Connect: click destination pin to route wire cleanly'
+              : t.wiringActive}
+            : <strong className="font-mono-code">{wiringFromRef}</strong>
           </span>
           <button
             type="button"
@@ -1048,13 +1311,24 @@ export const Simulator2DCanvas: React.FC = () => {
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
+          onDoubleClick={handleDoubleClick}
           onWheel={handleWheel}
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
           onTouchCancel={handleTouchEnd}
           onContextMenu={handleContextMenu}
-          className="w-full h-full block touch-none cursor-crosshair"
+          className={`w-full h-full block touch-none ${
+            activeHandle === 'rotate' || hoveredHandle === 'rotate'
+              ? 'cursor-grab'
+              : activeHandle === 'nw' || activeHandle === 'se' || hoveredHandle === 'nw' || hoveredHandle === 'se'
+              ? 'cursor-nwse-resize'
+              : activeHandle === 'ne' || activeHandle === 'sw' || hoveredHandle === 'ne' || hoveredHandle === 'sw'
+              ? 'cursor-nesw-resize'
+              : hoveredRef
+              ? 'cursor-pointer'
+              : 'cursor-crosshair'
+          }`}
         />
 
         {/* Desktop Right-Click Context Menu */}
@@ -1145,54 +1419,9 @@ export const Simulator2DCanvas: React.FC = () => {
           </div>
         )}
 
-        {/* Searchable Component Palette Drawer */}
+        {/* Searchable Component Library Pane with Live Artwork Preview */}
         {showPalette && (
-          <div className="absolute top-2 left-2 bottom-2 w-64 max-w-[82vw] z-20 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-2xl flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)]">
-              <span className="text-xs font-bold">{t.paletteTitle}</span>
-              <button
-                type="button"
-                onClick={() => setShowPalette(false)}
-                className="p-1 rounded hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="p-2 border-b border-[var(--ide-border-subtle)]">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-                <input
-                  type="text"
-                  value={paletteSearch}
-                  onChange={(e) => setPaletteSearch(e.target.value)}
-                  placeholder={isMs ? 'Cari komponen...' : 'Search parts...'}
-                  className="w-full h-8 pl-8 pr-2 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs focus:outline-none focus:border-teal-500"
-                />
-              </div>
-            </div>
-            <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
-              {filteredDefs.map((def) => (
-                <button
-                  key={def.id}
-                  type="button"
-                  onClick={() => {
-                    addComponent(def.id);
-                  }}
-                  className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-teal-500/12 border border-transparent hover:border-teal-500/30 flex items-center justify-between gap-2 cursor-pointer transition-colors"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold truncate">
-                      {isMs ? def.nameMs : def.name}
-                    </div>
-                    <div className="text-[10px] text-slate-500 font-mono-code">
-                      {def.category} · {def.pins.length} pins
-                    </div>
-                  </div>
-                  <Plus className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-                </button>
-              ))}
-            </div>
-          </div>
+          <ComponentLibraryPane onClose={() => setShowPalette(false)} />
         )}
       </div>
 
@@ -1208,7 +1437,28 @@ export const Simulator2DCanvas: React.FC = () => {
                 ({selectedComp.runtimeState.currentMa.toFixed(1)} mA)
               </span>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="px-2 py-0.5 rounded bg-slate-200/60 dark:bg-slate-800/60 font-mono-code text-[10.5px] text-slate-600 dark:text-slate-300">
+                {Math.round(((selectedComp.rotation ?? 0) % 360 + 360) % 360)}° ·{' '}
+                {Math.round((selectedComp.scale ?? 1) * 100)}%
+              </span>
+              {((selectedComp.rotation ?? 0) % 360 !== 0 || Math.abs((selectedComp.scale ?? 1) - 1) > 0.01) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    transformComponent(selectedComp.instanceId, {
+                      rotation: 0,
+                      scale: 1,
+                      snapIfAligned: true,
+                    })
+                  }
+                  title={isMs ? 'Set semula saiz & sudut' : 'Reset size & rotation'}
+                  className="px-2 py-1 rounded bg-slate-200/70 dark:bg-slate-800/70 hover:bg-slate-300/70 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>{isMs ? 'Set Semula' : 'Reset'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => rotateComponent(selectedComp.instanceId)}
@@ -1350,8 +1600,8 @@ export const Simulator2DCanvas: React.FC = () => {
             </label>
           )}
 
-          {selectedDef.model === 'dht11' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {(selectedDef.model === 'dht11' || selectedDef.model === 'dht22' || selectedDef.model === 'bme280') && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <label className="flex items-center gap-2">
                 <span className="shrink-0">{t.temperatureC}: {selectedComp.runtimeState.temperatureC}°C</span>
                 <input
@@ -1384,7 +1634,70 @@ export const Simulator2DCanvas: React.FC = () => {
                   className="flex-1 accent-sky-500"
                 />
               </label>
+              {selectedDef.model === 'bme280' && (
+                <label className="flex items-center gap-2">
+                  <span className="shrink-0">
+                    {Math.round(selectedComp.runtimeState.pressureHpa ?? 1013)} hPa
+                  </span>
+                  <input
+                    type="range"
+                    min={850}
+                    max={1100}
+                    value={Math.round(selectedComp.runtimeState.pressureHpa ?? 1013)}
+                    onChange={(e) =>
+                      updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                        ...rt,
+                        pressureHpa: Number(e.target.value),
+                      }))
+                    }
+                    className="flex-1 accent-purple-500"
+                  />
+                </label>
+              )}
             </div>
+          )}
+
+          {selectedDef.model === 'soil_moisture' && (
+            <label className="flex items-center gap-3">
+              <span className="shrink-0">
+                {isMs ? 'Kelembapan Tanah' : 'Soil Moisture'}:{' '}
+                {Math.round(selectedComp.runtimeState.moisturePct ?? 45)}%
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(selectedComp.runtimeState.moisturePct ?? 45)}
+                onChange={(e) =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                    ...rt,
+                    moisturePct: Number(e.target.value),
+                  }))
+                }
+                className="flex-1 accent-emerald-500"
+              />
+            </label>
+          )}
+
+          {selectedDef.model === 'touch_ttp223' && (
+            <button
+              type="button"
+              onClick={() =>
+                updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                  ...rt,
+                  pressed: !rt.pressed,
+                }))
+              }
+              className={`px-3 py-1 rounded-md font-semibold cursor-pointer ${
+                selectedComp.runtimeState.pressed
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-200 dark:bg-slate-800'
+              }`}
+            >
+              {isMs
+                ? `Sentuh Pad TTP223: ${selectedComp.runtimeState.pressed ? 'TERTOUCH' : 'TIADA'}`
+                : `Touch Pad TTP223: ${selectedComp.runtimeState.pressed ? 'TOUCHED' : 'IDLE'}`}
+            </button>
           )}
 
           {selectedDef.model === 'pushbutton' && (

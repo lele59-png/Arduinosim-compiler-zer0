@@ -62,7 +62,13 @@ import {
   getRotatedComponentPinPos,
 } from '../sim/breadboardLayout';
 import { buzzerAudioEngine } from '../sim/buzzerAudioEngine';
-import { computeCircuitFingerprint, synthesizeCircuit } from '../sim/codeCircuitSync';
+import {
+  analyzeSketchHardware,
+  computeCircuitFingerprint,
+  detectBoardFromCode,
+  synthesizeCircuit,
+  type DetectedHardwareSummary,
+} from '../sim/codeCircuitSync';
 import { evaluateComponentBehavior } from '../sim/componentBehavior';
 import {
   solveCircuitNetlist,
@@ -103,6 +109,7 @@ import {
 
 const STORAGE_SKETCHES_KEY = 'arduinosim_saved_sketches_v1';
 const STORAGE_STARTERS_SEEDED_KEY = 'arduinosim_menu_starters_v1';
+const STORAGE_STARTERS_MIGRATED_KEY = 'arduinosim_menu_starters_v2';
 const STORAGE_LIBS_KEY = 'arduinosim_libraries_v1';
 const STORAGE_PLUGINS_KEY = 'arduinosim_custom_plugins_v1';
 const STORAGE_PREFS_KEY = 'arduinosim_prefs_v1';
@@ -275,14 +282,27 @@ function loadSavedSketches(): SavedSketch[] {
     const raw = localStorage.getItem(STORAGE_SKETCHES_KEY);
     const existing: SavedSketch[] = raw ? (JSON.parse(raw) as SavedSketch[]) : [];
     const alreadySeeded = localStorage.getItem(STORAGE_STARTERS_SEEDED_KEY) === '1';
+    const alreadyMigratedV2 = localStorage.getItem(STORAGE_STARTERS_MIGRATED_KEY) === '1';
+    const starters = buildDefaultMenuStarterSimulators();
 
     if (!alreadySeeded) {
-      const starters = buildDefaultMenuStarterSimulators();
       const existingIds = new Set(existing.map((sk) => sk.id));
       const merged = [...existing, ...starters.filter((st) => !existingIds.has(st.id))];
       localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(merged));
       localStorage.setItem(STORAGE_STARTERS_SEEDED_KEY, '1');
+      localStorage.setItem(STORAGE_STARTERS_MIGRATED_KEY, '1');
       return merged;
+    }
+
+    if (!alreadyMigratedV2) {
+      const starterById = new Map(starters.map((st) => [st.id, st]));
+      const refreshed = existing.map((sk) => {
+        const fresh = starterById.get(sk.id);
+        return fresh ? { ...sk, boardId: fresh.boardId, files: fresh.files, circuit: fresh.circuit } : sk;
+      });
+      localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(refreshed));
+      localStorage.setItem(STORAGE_STARTERS_MIGRATED_KEY, '1');
+      return refreshed;
     }
 
     return existing;
@@ -356,6 +376,7 @@ export interface IdeContextValue {
   selectedBoard: BoardDefinition;
   t: TranslationDictionary;
   examples: BuiltInExample[];
+  codeAnalysis: DetectedHardwareSummary;
 
   setActiveScreen: (screen: ActiveScreen) => void;
   setMainMenuSection: (section: MainMenuSection) => void;
@@ -368,6 +389,7 @@ export interface IdeContextValue {
   setSimViewMode: (mode: SimViewMode) => void;
   toggleFullscreenLandscape: () => void;
   toggleAutoSyncCircuit: () => void;
+  applyDetectedHardware: (switchBoard?: boolean) => void;
   selectBoard: (boardId: string) => void;
 
   selectFileTab: (index: number) => void;
@@ -392,6 +414,10 @@ export interface IdeContextValue {
   moveComponent: (instanceId: string, x: number, y: number) => void;
   snapComponentToHole: (instanceId: string) => void;
   rotateComponent: (instanceId: string) => void;
+  transformComponent: (
+    instanceId: string,
+    patch: { rotation?: number; scale?: number; snapIfAligned?: boolean }
+  ) => void;
   removeComponent: (instanceId: string) => void;
   updateComponentRuntime: (
     instanceId: string,
@@ -399,7 +425,13 @@ export interface IdeContextValue {
   ) => void;
   updateResistorValue: (instanceId: string, ohms: number) => void;
 
-  addWire: (fromRef: string, toRef: string, color: string) => void;
+  addWire: (
+    fromRef: string,
+    toRef: string,
+    color: string,
+    options?: { autoRoute?: boolean; waypoints?: Array<[number, number]> }
+  ) => void;
+  autoRouteAllWires: () => void;
   removeWire: (wireId: string) => void;
   clearWires: () => void;
 
@@ -430,7 +462,11 @@ export interface IdeContextValue {
   exportCurrentSketchZip: () => Promise<void>;
   importSketchZip: (file: File) => Promise<void>;
   importSimulatorFile: (file: File) => Promise<void>;
-  requestLoadExample: (example: BuiltInExample, targetBoardId?: string) => void;
+  requestLoadExample: (
+    example: BuiltInExample,
+    targetBoardId?: string,
+    customName?: string
+  ) => void;
   requestLoadRecent: (sketch: SavedSketch) => void;
   requestCreateNewSketch: (rawName: string) => void;
   resolvePendingUnsaved: (saveFirst: boolean, location?: SaveLocation) => void;
@@ -515,7 +551,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     paneView: 'SPLIT',
     simViewMode: 'VIEW_2D',
     isFullscreenLandscape: false,
-    autoSyncCircuit: false,
+    autoSyncCircuit: true,
     activeModal: null,
     showTeaching: false,
     showHardwareUpload: false,
@@ -601,10 +637,16 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const activeUsbPortRef = useRef<WebSerialPortLike | null>(null);
   const monitorPortRef = useRef<WebSerialPortLike | null>(null);
   const monitorCancelRef = useRef(false);
+  const lastAutoBoardCodeRef = useRef<string>('');
 
   const selectedBoard = useMemo(
     () => state.boards.find((b) => b.id === state.selectedBoardId) ?? state.boards[0],
     [state.boards, state.selectedBoardId]
+  );
+
+  const codeAnalysis = useMemo(
+    () => analyzeSketchHardware(state.files, state.boards, selectedBoard, state.definitions),
+    [state.files, state.boards, selectedBoard, state.definitions]
   );
 
   const t = useMemo(() => getTranslation(state.lang), [state.lang]);
@@ -773,6 +815,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : { lines: ['', ''] as [string, string], backlight: false },
         oledLines: vm ? vm.oledLines : [],
         buzzerStateByPin: vm ? vm.buzzerStateByPin : {},
+        neopixelRgb: vm ? vm.neopixelRgb : undefined,
         dtMs: 0,
       };
       const updatedComps = components.map((c) => {
@@ -798,16 +841,33 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.selectedBoardId, state.wires, state.components.length]);
 
-  // Auto-sync circuit from code when enabled
+  // Auto-sync board & circuit from newly written/pasted/imported code when enabled
   useEffect(() => {
     if (!state.autoSyncCircuit) return;
-    const fp = computeCircuitFingerprint(state.files, selectedBoard);
-    if (fp === lastFingerprintRef.current) return;
+    const rawKey = state.files.map((f) => f.content).join('\n');
+    let targetBoard = selectedBoard;
+    let boardChanged = false;
+    if (
+      rawKey !== lastAutoBoardCodeRef.current &&
+      codeAnalysis.recommendedBoard.confidence === 'high' &&
+      codeAnalysis.recommendedBoard.boardId !== selectedBoard.id
+    ) {
+      const nextBoard = state.boards.find((b) => b.id === codeAnalysis.recommendedBoard.boardId);
+      if (nextBoard) {
+        targetBoard = nextBoard;
+        boardChanged = true;
+      }
+    }
+    lastAutoBoardCodeRef.current = rawKey;
+
+    const fp = `${targetBoard.id}::${computeCircuitFingerprint(state.files, targetBoard)}`;
+    if (fp === lastFingerprintRef.current && !boardChanged) return;
     lastFingerprintRef.current = fp;
-    const synth = synthesizeCircuit(state.files, selectedBoard, state.definitions);
+
+    const synth = synthesizeCircuit(state.files, targetBoard, state.definitions);
     if (synth) {
       const { nl, updatedComps } = recomputeStaticNetlist(
-        selectedBoard,
+        targetBoard,
         synth.components,
         state.definitions,
         synth.wires,
@@ -815,12 +875,38 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       setState((s) => ({
         ...s,
+        selectedBoardId: targetBoard.id,
         components: updatedComps,
         wires: synth.wires,
         netlist: nl,
       }));
+    } else if (boardChanged) {
+      const { nl, updatedComps } = recomputeStaticNetlist(
+        targetBoard,
+        state.components,
+        state.definitions,
+        state.wires,
+        state.pinStates
+      );
+      setState((s) => ({
+        ...s,
+        selectedBoardId: targetBoard.id,
+        components: updatedComps,
+        netlist: nl,
+      }));
     }
-  }, [state.autoSyncCircuit, state.files, selectedBoard, state.definitions, state.pinStates, recomputeStaticNetlist]);
+  }, [
+    state.autoSyncCircuit,
+    state.files,
+    state.boards,
+    selectedBoard,
+    codeAnalysis,
+    state.definitions,
+    state.pinStates,
+    state.components,
+    state.wires,
+    recomputeStaticNetlist,
+  ]);
 
   // Simulation 60Hz animation tick loop
   useEffect(() => {
@@ -856,6 +942,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lcdParallelState: vm.lcdParallelState,
         oledLines: vm.oledLines,
         buzzerStateByPin: vm.buzzerStateByPin,
+        neopixelRgb: vm.neopixelRgb,
         dtMs: dt,
       };
       const updatedComps = cur.components.map((c) => {
@@ -1107,7 +1194,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const chosenBoardId = action.targetBoardId || ex.boardId;
         const board = stateRef.current.boards.find((b) => b.id === chosenBoardId) ?? stateRef.current.boards[0];
         const nextFiles = ex.files.map((f) => ({ ...f }));
-        lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
+        lastAutoBoardCodeRef.current = nextFiles.map((f) => f.content).join('\n');
+        lastFingerprintRef.current = `${board.id}::${computeCircuitFingerprint(nextFiles, board)}`;
         const nl = solveCircuitNetlist(
           board,
           ex.circuit.components,
@@ -1118,7 +1206,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState((s) => ({
           ...s,
           sketchId: `ex_${ex.id}_${board.id}_${Date.now()}`,
-          sketchName: `${s.lang === 'ms' ? ex.titleMs : ex.titleEn}`,
+          sketchName:
+            action.customName?.trim() || `${s.lang === 'ms' ? ex.titleMs : ex.titleEn}`,
           selectedBoardId: board.id,
           files: nextFiles,
           activeFileIndex: 0,
@@ -1140,7 +1229,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const sk = action.sketch;
         const board = stateRef.current.boards.find((b) => b.id === sk.boardId) ?? stateRef.current.boards[0];
         const nextFiles = sk.files.map((f) => ({ ...f }));
-        lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
+        lastAutoBoardCodeRef.current = nextFiles.map((f) => f.content).join('\n');
+        lastFingerprintRef.current = `${board.id}::${computeCircuitFingerprint(nextFiles, board)}`;
         const nl = solveCircuitNetlist(
           board,
           sk.circuit.components,
@@ -1173,7 +1263,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const cleanName = action.rawName.trim() || 'NewSketch';
         const template = `void setup() {\n  Serial.begin(9600);\n  pinMode(LED_BUILTIN, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, HIGH);\n  delay(500);\n  digitalWrite(LED_BUILTIN, LOW);\n  delay(500);\n}\n`;
         const nextFiles = [{ name: `${cleanName}.ino`, content: template }];
-        lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, selectedBoard);
+        lastAutoBoardCodeRef.current = '';
+        lastFingerprintRef.current = '';
         const nl = solveCircuitNetlist(selectedBoard, [], stateRef.current.definitions, [], {});
         setState((s) => ({
           ...s,
@@ -1206,6 +1297,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       selectedBoard,
       t,
       examples: BUILTIN_EXAMPLES,
+      codeAnalysis,
 
       setActiveScreen: (screen) => setState((s) => ({ ...s, activeScreen: screen })),
       setMainMenuSection: (section) => setState((s) => ({ ...s, mainMenuSection: section })),
@@ -1221,6 +1313,33 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState((s) => ({ ...s, isFullscreenLandscape: !s.isFullscreenLandscape })),
       toggleAutoSyncCircuit: () =>
         setState((s) => ({ ...s, autoSyncCircuit: !s.autoSyncCircuit })),
+      applyDetectedHardware: (switchBoard = true) => {
+        const cur = stateRef.current;
+        const analysis = analyzeSketchHardware(cur.files, cur.boards, selectedBoard, cur.definitions);
+        const targetBoard =
+          switchBoard && analysis.recommendedBoard.boardId
+            ? cur.boards.find((b) => b.id === analysis.recommendedBoard.boardId) ?? selectedBoard
+            : selectedBoard;
+        const synth = synthesizeCircuit(cur.files, targetBoard, cur.definitions);
+        const nextComps = synth ? synth.components : cur.components;
+        const nextWires = synth ? synth.wires : cur.wires;
+        const { nl, updatedComps } = recomputeStaticNetlist(
+          targetBoard,
+          nextComps,
+          cur.definitions,
+          nextWires,
+          cur.pinStates
+        );
+        lastAutoBoardCodeRef.current = cur.files.map((f) => f.content).join('\n');
+        lastFingerprintRef.current = `${targetBoard.id}::${computeCircuitFingerprint(cur.files, targetBoard)}`;
+        setState((s) => ({
+          ...s,
+          selectedBoardId: targetBoard.id,
+          components: updatedComps,
+          wires: nextWires,
+          netlist: nl,
+        }));
+      },
       selectBoard: (boardId) =>
         setState((s) => ({ ...s, selectedBoardId: boardId, hasUnsaved: true })),
 
@@ -1456,6 +1575,45 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
           return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
         }),
+      transformComponent: (instanceId, patch) =>
+        setState((s) => {
+          const nextComps = s.components.map((c) => {
+            if (c.instanceId !== instanceId) return c;
+            const nextRot =
+              patch.rotation !== undefined
+                ? ((patch.rotation % 360) + 360) % 360
+                : c.rotation;
+            const nextScale =
+              patch.scale !== undefined
+                ? Math.max(0.55, Math.min(2.2, Number(patch.scale.toFixed(3))))
+                : c.scale;
+            const updated: PlacedComponent = {
+              ...c,
+              rotation: nextRot,
+              scale: nextScale,
+            };
+            if (patch.snapIfAligned && Math.abs((nextRot % 90)) < 0.01 && Math.abs((nextScale ?? 1) - 1) < 0.02) {
+              const def = s.definitions.find((d) => d.id === updated.defId);
+              if (def) {
+                const snap = findBestBreadboardSnap(updated, def, 12);
+                if (snap) {
+                  return { ...updated, x: updated.x + snap.dx, y: updated.y + snap.dy };
+                }
+              }
+            }
+            return updated;
+          });
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
+        }),
       removeComponent: (instanceId) =>
         setState((s) => {
           const nextComps = s.components.filter((c) => c.instanceId !== instanceId);
@@ -1508,7 +1666,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
         }),
 
-      addWire: (fromRef, toRef, color) =>
+      addWire: (fromRef, toRef, color, options) =>
         setState((s) => {
           if (fromRef === toRef) return s;
           const dup = s.wires.some(
@@ -1522,6 +1680,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             fromRef,
             toRef,
             color,
+            ...(options?.autoRoute ? { autoRoute: true } : {}),
+            ...(options?.waypoints ? { waypoints: options.waypoints } : {}),
           };
           const nextWires = [...s.wires, wire];
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
@@ -1535,6 +1695,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
           return { ...s, wires: nextWires, components: updatedComps, netlist: nl, hasUnsaved: true };
         }),
+      autoRouteAllWires: () =>
+        setState((s) => ({
+          ...s,
+          wires: s.wires.map((w) => ({ ...w, autoRoute: true })),
+          hasUnsaved: true,
+        })),
       removeWire: (wireId) =>
         setState((s) => {
           const nextWires = s.wires.filter((w) => w.id !== wireId);
@@ -2080,19 +2246,27 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           showToast(stateRef.current.lang === 'ms' ? 'Format fail JSON simulator tidak sah.' : 'Invalid simulator JSON file.');
           return;
         }
-        // Raw .ino / .cpp / .py import
+        // Raw .ino / .cpp / .py import -> synthesize board & circuit immediately
         stopSimulation();
         setState((s) => {
-          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const detected = detectBoardFromCode(text, [{ name: file.name, content: text }], s.boards, selectedBoard);
+          const board =
+            detected.confidence !== 'fallback'
+              ? s.boards.find((b) => b.id === detected.boardId) ?? selectedBoard
+              : s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
           const cleanName = file.name.replace(/\.(ino|cpp|c|h|py)$/i, '');
           const nextFiles = [{ name: file.name, content: text }];
-          lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
+          const synth = synthesizeCircuit(nextFiles, board, s.definitions);
+          const comps = synth?.components ?? [];
+          const wires = synth?.wires ?? [];
+          lastAutoBoardCodeRef.current = text;
+          lastFingerprintRef.current = `${board.id}::${computeCircuitFingerprint(nextFiles, board)}`;
           const imported: SavedSketch = {
             id: `ino_${Date.now()}`,
             name: cleanName,
-            boardId: s.selectedBoardId,
+            boardId: board.id,
             files: nextFiles,
-            circuit: { components: [], wires: [] },
+            circuit: { components: comps, wires },
             updatedAt: Date.now(),
             saveLocation: 'STORAGE_ARDUINOSIM',
             storagePath: `${ANDROID_STORAGE_PATH}/${file.name}`,
@@ -2104,11 +2278,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             sketchId: imported.id,
             sketchName: imported.name,
+            selectedBoardId: board.id,
             files: imported.files,
             activeFileIndex: 0,
-            components: [],
-            wires: [],
-            netlist: solveCircuitNetlist(board, [], s.definitions, [], {}),
+            components: comps,
+            wires,
+            netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
             pinStates: {},
             compileResult: null,
             serialLines: [],
@@ -2122,14 +2297,24 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         });
       },
-      requestLoadExample: (example, targetBoardId) => {
+      requestLoadExample: (example, targetBoardId, customName) => {
         if (stateRef.current.hasUnsaved) {
           setState((s) => ({
             ...s,
-            pendingUnsavedAction: { type: 'LOAD_EXAMPLE', example, targetBoardId },
+            pendingUnsavedAction: {
+              type: 'LOAD_EXAMPLE',
+              example,
+              targetBoardId,
+              customName,
+            },
           }));
         } else {
-          applyPendingAction({ type: 'LOAD_EXAMPLE', example, targetBoardId });
+          applyPendingAction({
+            type: 'LOAD_EXAMPLE',
+            example,
+            targetBoardId,
+            customName,
+          });
         }
       },
       requestLoadRecent: (sketch) => {
@@ -2482,18 +2667,27 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const cleanName = baseName.replace(/\.(ino|cpp|c|h|py)$/i, '');
           stopSimulation();
           setState((s) => {
-            const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
             const nextFiles = [{ name: baseName, content }];
-            lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
+            const detected = detectBoardFromCode(content, nextFiles, s.boards, selectedBoard);
+            const board =
+              detected.confidence !== 'fallback'
+                ? s.boards.find((b) => b.id === detected.boardId) ?? selectedBoard
+                : s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+            const synth = synthesizeCircuit(nextFiles, board, s.definitions);
+            const comps = synth?.components ?? [];
+            const wires = synth?.wires ?? [];
+            lastAutoBoardCodeRef.current = content;
+            lastFingerprintRef.current = `${board.id}::${computeCircuitFingerprint(nextFiles, board)}`;
             return {
               ...s,
               sketchId: `gh_${Date.now()}`,
               sketchName: cleanName,
+              selectedBoardId: board.id,
               files: nextFiles,
               activeFileIndex: 0,
-              components: [],
-              wires: [],
-              netlist: solveCircuitNetlist(board, [], s.definitions, [], {}),
+              components: comps,
+              wires,
+              netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
               pinStates: {},
               compileResult: null,
               serialLines: [],
@@ -2785,6 +2979,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       exposedState,
       storageFolderLinked,
       selectedBoard,
+      codeAnalysis,
       t,
       verifyCode,
       runSimulator,
@@ -2798,6 +2993,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast,
       appendSerialLine,
       handleWirelessEvent,
+      recomputeStaticNetlist,
     ]
   );
 

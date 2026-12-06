@@ -47,8 +47,24 @@ import {
   type GithubRepoFileItem,
 } from '../data/githubClient';
 import { useIde } from '../state/useIdeStore';
-import type { BoardDefinition, MainMenuSection, SavedSketch } from '../types/models';
+import type {
+  BoardDefinition,
+  BuiltInExample,
+  MainMenuSection,
+  SavedSketch,
+} from '../types/models';
 import { CircuitThumbnailSvg } from './CircuitThumbnailSvg';
+
+const POPULAR_TEMPLATE_IDS = [
+  'blink',
+  'read_analog',
+  'fade',
+  'button_pullup',
+  'servo_sweep',
+  'dht11_reader',
+  'ultrasonic_distance',
+  'esp32_devkit_pwm_blink',
+];
 
 const DEFAULT_PLUGIN_JSON = `{
   "id": "custom_uv_sensor",
@@ -129,6 +145,16 @@ export const MainMenuScreen: React.FC = () => {
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newBoardId, setNewBoardId] = useState(state.selectedBoardId);
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('blink');
+  const [showTemplates, setShowTemplates] = useState(true);
+
+  const popularTemplates = useMemo(
+    () =>
+      POPULAR_TEMPLATE_IDS.map((id) => BUILTIN_EXAMPLES.find((ex) => ex.id === id)).filter(
+        (ex): ex is BuiltInExample => Boolean(ex)
+      ),
+    []
+  );
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const listMenuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -394,6 +420,15 @@ export const MainMenuScreen: React.FC = () => {
   };
 
   const handleCreateSimulator = () => {
+    if (selectedTemplateId !== 'BLANK') {
+      const tpl = popularTemplates.find((ex) => ex.id === selectedTemplateId);
+      if (tpl) {
+        requestLoadExample(tpl, newBoardId, newName.trim() || undefined);
+        setNewName('');
+        setCreateModalOpen(false);
+        return;
+      }
+    }
     if (newBoardId !== state.selectedBoardId) {
       selectBoard(newBoardId);
     }
@@ -711,6 +746,93 @@ export const MainMenuScreen: React.FC = () => {
                   </button>
                 </div>
               )}
+
+              {/* Project Templates Quick-Start Shelf */}
+              <section className="rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Sparkles className="w-4 h-4 text-[var(--ide-accent)] shrink-0" />
+                    <div className="min-w-0">
+                      <h2 className="text-xs sm:text-sm font-bold truncate">
+                        {isMs ? 'Templat Projek Pantas' : 'Project Templates'}
+                      </h2>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {isMs
+                          ? 'Mulakan projek baharu daripada contoh Arduino popular dengan litar siap.'
+                          : 'Quickly start a new sketch from popular Arduino examples with pre-wired circuits.'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setMainMenuSection('EXAMPLES')}
+                      className="px-2 py-1 rounded-md text-[11px] font-semibold text-teal-600 dark:text-teal-400 hover:bg-teal-500/10 cursor-pointer"
+                    >
+                      {isMs ? 'Semua Contoh' : 'All Examples'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowTemplates((v) => !v)}
+                      className="px-2 py-1 rounded-md border border-[var(--ide-border-subtle)] text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 cursor-pointer"
+                    >
+                      {showTemplates
+                        ? isMs
+                          ? 'Sembunyi'
+                          : 'Hide'
+                        : isMs
+                        ? 'Papar'
+                        : 'Show'}
+                    </button>
+                  </div>
+                </div>
+
+                {showTemplates && (
+                  <div className="flex gap-2.5 overflow-x-auto pb-1 no-scrollbar">
+                    {popularTemplates.map((tpl) => {
+                      const compCount = tpl.circuit.components.length;
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => requestLoadExample(tpl, tpl.boardId)}
+                          className="w-56 shrink-0 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-teal-500/60 overflow-hidden text-left flex flex-col transition-colors cursor-pointer group"
+                        >
+                          <div className="h-24 w-full bg-slate-900 border-b border-[var(--ide-border-subtle)] overflow-hidden">
+                            <CircuitThumbnailSvg
+                              boardId={tpl.boardId}
+                              components={tpl.circuit.components}
+                              wires={tpl.circuit.wires}
+                              sketchName={isMs ? tpl.titleMs : tpl.titleEn}
+                            />
+                          </div>
+                          <div className="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
+                            <div>
+                              <div className="text-xs font-bold truncate group-hover:text-teal-500">
+                                {isMs ? tpl.titleMs : tpl.titleEn}
+                              </div>
+                              <div className="text-[10.5px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5 leading-snug">
+                                {isMs ? tpl.descriptionMs : tpl.descriptionEn}
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between pt-1 border-t border-[var(--ide-border-subtle)]/60 text-[10px] font-mono-code text-slate-500">
+                              <span>
+                                {resolveBoardName(tpl.boardId)} · {compCount}{' '}
+                                {isMs ? 'part' : 'parts'}
+                              </span>
+                              <span className="text-teal-600 dark:text-teal-400 font-semibold flex items-center gap-0.5">
+                                <Play className="w-2.5 h-2.5 fill-current" />
+                                <span>{isMs ? 'Mula' : 'Use'}</span>
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
 
               {/* Sort Row: Date Modified ↑ / ↓ */}
               <div className="flex items-center justify-between gap-2 px-0.5 pt-0.5">
@@ -2222,6 +2344,56 @@ export const MainMenuScreen: React.FC = () => {
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold">
+                  {isMs ? 'Templat Permulaan' : 'Project Template'}
+                </label>
+                <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTemplateId('BLANK')}
+                    className={`p-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                      selectedTemplateId === 'BLANK'
+                        ? 'border-teal-500 bg-teal-500/15'
+                        : 'border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-slate-400'
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold">
+                      {isMs ? 'Projek Kosong' : 'Blank Sketch'}
+                    </div>
+                    <div className="text-[10px] text-slate-500 truncate">
+                      {isMs ? 'setup() & loop() asas' : 'Minimal setup() & loop()'}
+                    </div>
+                  </button>
+
+                  {popularTemplates.map((tpl) => {
+                    const active = selectedTemplateId === tpl.id;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedTemplateId(tpl.id);
+                          setNewBoardId(tpl.boardId);
+                        }}
+                        className={`p-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                          active
+                            ? 'border-teal-500 bg-teal-500/15'
+                            : 'border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-slate-400'
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold truncate">
+                          {isMs ? tpl.titleMs : tpl.titleEn}
+                        </div>
+                        <div className="text-[10px] text-slate-500 truncate font-mono-code">
+                          {tpl.circuit.components.length} {isMs ? 'komponen' : 'parts'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 

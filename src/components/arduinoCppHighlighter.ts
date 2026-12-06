@@ -1,3 +1,9 @@
+import { Prism } from './prismInit';
+import 'prismjs/components/prism-clike';
+import 'prismjs/components/prism-c';
+import 'prismjs/components/prism-cpp';
+import 'prismjs/components/prism-python';
+
 export type HighlightTokenType =
   | 'plain'
   | 'keyword'
@@ -8,6 +14,7 @@ export type HighlightTokenType =
   | 'string'
   | 'comment'
   | 'number'
+  | 'operator'
   | 'match';
 
 export interface HighlightSpan {
@@ -15,233 +22,103 @@ export interface HighlightSpan {
   type: HighlightTokenType;
 }
 
-const KEYWORDS = new Set([
-  'if',
-  'else',
-  'for',
-  'while',
-  'do',
-  'switch',
-  'case',
-  'default',
-  'break',
-  'continue',
-  'return',
-  'struct',
-  'class',
-  'enum',
-  'typedef',
-  'using',
-  'const',
-  'static',
-  'volatile',
-  'unsigned',
-  'signed',
-  'def',
-  'import',
-  'from',
-  'as',
-  'elif',
-  'in',
-  'and',
-  'or',
-  'not',
-  'pass',
-]);
+const ARDUINO_CPP_GRAMMAR = Prism.languages.extend('cpp', {
+  'class-name': [
+    ...(Array.isArray(Prism.languages.cpp['class-name'])
+      ? Prism.languages.cpp['class-name']
+      : Prism.languages.cpp['class-name']
+      ? [Prism.languages.cpp['class-name']]
+      : []),
+    /\b(?:String|byte|word|boolean|size_t|uint8_t|uint16_t|uint32_t|int8_t|int16_t|int32_t|Servo|LiquidCrystal|LiquidCrystal_I2C|Adafruit_SSD1306|Adafruit_NeoPixel|DHT|NewPing|MFRC522|Keypad|IRrecv|WiFiClient|PubSubClient|HTTPClient|BluetoothSerial|MPU6050|Adafruit_BME280)\b/,
+  ],
+  builtin:
+    /\b(?:setup|loop|pinMode|digitalWrite|digitalRead|analogRead|analogWrite|dacWrite|ledcSetup|ledcAttachPin|ledcWrite|tone|noTone|pulseIn|shiftOut|shiftIn|delay|delayMicroseconds|millis|micros|map|constrain|min|max|abs|sqrt|pow|sin|cos|random|randomSeed|Serial|Wire|SPI|WiFi|BLEDevice|ESP)\b/,
+  constant:
+    /\b(?:HIGH|LOW|INPUT|OUTPUT|INPUT_PULLUP|INPUT_PULLDOWN|LED_BUILTIN|NULL|nullptr|DHT11|DHT22|SSD1306_SWITCHCAPVCC|WHITE|BLACK|WIFI_STA|WIFI_AP|WIFI_AP_STA|WL_CONNECTED|A0|A1|A2|A3|A4|A5|A6|A7|SDA|SCL|MOSI|MISO|SCK|SS)\b/,
+});
 
-const TYPES = new Set([
-  'void',
-  'int',
-  'long',
-  'short',
-  'float',
-  'double',
-  'bool',
-  'boolean',
-  'char',
-  'byte',
-  'word',
-  'String',
-  'size_t',
-  'uint8_t',
-  'uint16_t',
-  'uint32_t',
-  'int8_t',
-  'int16_t',
-  'int32_t',
-  'Servo',
-  'LiquidCrystal',
-  'LiquidCrystal_I2C',
-  'Adafruit_SSD1306',
-  'DHT',
-  'NewPing',
-  'MFRC522',
-  'Keypad',
-  'IRrecv',
-  'WiFiClient',
-  'PubSubClient',
-  'HTTPClient',
-  'BluetoothSerial',
-  'Pin',
-  'PWM',
-  'ADC',
-]);
+const pyGrammar = Prism.languages.python as Record<
+  string,
+  Prism.GrammarValue | undefined
+>;
+const pyBuiltin = pyGrammar.builtin;
 
-const APIS = new Set([
-  'setup',
-  'loop',
-  'pinMode',
-  'digitalWrite',
-  'digitalRead',
-  'analogRead',
-  'analogWrite',
-  'dacWrite',
-  'tone',
-  'noTone',
-  'pulseIn',
-  'delay',
-  'delayMicroseconds',
-  'millis',
-  'micros',
-  'map',
-  'constrain',
-  'min',
-  'max',
-  'abs',
-  'sqrt',
-  'pow',
-  'sin',
-  'cos',
-  'random',
-  'Serial',
-  'Wire',
-  'SPI',
-  'WiFi',
-  'BLEDevice',
-  'print',
-  'println',
-  'sleep',
-  'sleep_ms',
-  'ticks_ms',
-  'range',
-  'len',
-]);
+const ARDUINO_PY_GRAMMAR = Prism.languages.extend('python', {
+  builtin: [
+    ...(Array.isArray(pyBuiltin) ? pyBuiltin : pyBuiltin ? [pyBuiltin] : []),
+    /\b(?:Pin|PWM|ADC|I2C|SPI|UART|sleep|sleep_ms|sleep_us|ticks_ms|ticks_us|NeoPixel)\b/,
+  ],
+});
 
-const CONSTANTS = new Set([
-  'HIGH',
-  'LOW',
-  'INPUT',
-  'OUTPUT',
-  'INPUT_PULLUP',
-  'LED_BUILTIN',
-  'true',
-  'false',
-  'True',
-  'False',
-  'None',
-  'NULL',
-  'nullptr',
-  'DHT11',
-  'DHT22',
-  'SSD1306_SWITCHCAPVCC',
-  'WHITE',
-  'WIFI_STA',
-  'WIFI_AP',
-  'WIFI_AP_STA',
-  'WL_CONNECTED',
-  'A0',
-  'A1',
-  'A2',
-  'A3',
-  'A4',
-  'A5',
-]);
-
-export function highlightArduinoLine(
-  line: string,
-  isPython: boolean,
-  findQuery = ''
-): HighlightSpan[] {
-  const spans: HighlightSpan[] = [];
-  const trimmed = line.trimStart();
-
-  if (!isPython && trimmed.startsWith('#')) {
-    spans.push({ text: line, type: 'preproc' });
-    return applyFindHighlight(spans, findQuery);
+function mapPrismType(prismType: string, fallback: HighlightTokenType): HighlightTokenType {
+  switch (prismType) {
+    case 'keyword':
+    case 'module':
+      return 'keyword';
+    case 'class-name':
+      return 'type';
+    case 'builtin':
+    case 'function':
+      return 'api';
+    case 'constant':
+    case 'boolean':
+      return 'constant';
+    case 'macro':
+    case 'directive':
+    case 'directive-hash':
+    case 'property':
+      return 'preproc';
+    case 'string':
+    case 'char':
+    case 'triple-quoted-string':
+    case 'string-interpolation':
+      return 'string';
+    case 'comment':
+    case 'prolog':
+    case 'doctype':
+      return 'comment';
+    case 'number':
+      return 'number';
+    case 'operator':
+    case 'punctuation':
+      return 'operator';
+    default:
+      return fallback;
   }
+}
 
-  let i = 0;
-  const pushPlain = (txt: string) => {
-    if (!txt) return;
-    const prev = spans[spans.length - 1];
-    if (prev && prev.type === 'plain') prev.text += txt;
-    else spans.push({ text: txt, type: 'plain' });
-  };
-
-  while (i < line.length) {
-    // Line comments
-    if ((isPython && line[i] === '#') || (!isPython && line[i] === '/' && line[i + 1] === '/')) {
-      spans.push({ text: line.slice(i), type: 'comment' });
-      break;
-    }
-    if (!isPython && line[i] === '/' && line[i + 1] === '*') {
-      const end = line.indexOf('*/', i + 2);
-      if (end >= 0) {
-        spans.push({ text: line.slice(i, end + 2), type: 'comment' });
-        i = end + 2;
-        continue;
+function flattenPrismTokens(
+  tokens: Array<string | Prism.Token>,
+  inheritedType: HighlightTokenType = 'plain',
+  out: HighlightSpan[] = []
+): HighlightSpan[] {
+  for (const tok of tokens) {
+    if (typeof tok === 'string') {
+      if (!tok) continue;
+      const prev = out[out.length - 1];
+      if (prev && prev.type === inheritedType) {
+        prev.text += tok;
+      } else {
+        out.push({ text: tok, type: inheritedType });
       }
-      spans.push({ text: line.slice(i), type: 'comment' });
-      break;
-    }
-    // Strings
-    if (line[i] === '"' || line[i] === "'") {
-      const q = line[i];
-      let j = i + 1;
-      while (j < line.length) {
-        if (line[j] === '\\') {
-          j += 2;
-          continue;
-        }
-        if (line[j] === q) {
-          j++;
-          break;
-        }
-        j++;
-      }
-      spans.push({ text: line.slice(i, j), type: 'string' });
-      i = j;
       continue;
     }
-    // Numbers
-    if (/[0-9]/.test(line[i])) {
-      const m = line.slice(i).match(/^(?:0x[0-9a-fA-F]+|0b[01]+|\d+(?:\.\d+)?)[uUlLfF]*/);
-      if (m) {
-        spans.push({ text: m[0], type: 'number' });
-        i += m[0].length;
-        continue;
-      }
-    }
-    // Identifiers
-    if (/[A-Za-z_]/.test(line[i])) {
-      const m = line.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/);
-      if (m) {
-        const word = m[0];
-        let type: HighlightTokenType = 'plain';
-        if (KEYWORDS.has(word)) type = 'keyword';
-        else if (TYPES.has(word)) type = 'type';
-        else if (APIS.has(word)) type = 'api';
-        else if (CONSTANTS.has(word)) type = 'constant';
-        spans.push({ text: word, type });
-        i += word.length;
-        continue;
-      }
-    }
-    pushPlain(line[i]);
-    i++;
-  }
 
-  return applyFindHighlight(spans, findQuery);
+    const mappedType = mapPrismType(tok.type, inheritedType);
+    if (typeof tok.content === 'string') {
+      const prev = out[out.length - 1];
+      if (prev && prev.type === mappedType) {
+        prev.text += tok.content;
+      } else {
+        out.push({ text: tok.content, type: mappedType });
+      }
+    } else if (Array.isArray(tok.content)) {
+      flattenPrismTokens(tok.content, mappedType, out);
+    } else {
+      flattenPrismTokens([tok.content], mappedType, out);
+    }
+  }
+  return out;
 }
 
 function applyFindHighlight(spans: HighlightSpan[], query: string): HighlightSpan[] {
@@ -269,4 +146,45 @@ function applyFindHighlight(spans: HighlightSpan[], query: string): HighlightSpa
     }
   }
   return out;
+}
+
+export function highlightCodeLinesWithPrism(
+  code: string,
+  isPython: boolean,
+  findQuery = ''
+): HighlightSpan[][] {
+  const grammar = isPython ? ARDUINO_PY_GRAMMAR : ARDUINO_CPP_GRAMMAR;
+  const tokens = Prism.tokenize(code, grammar);
+  const flatSpans = flattenPrismTokens(tokens);
+
+  const lines: HighlightSpan[][] = [[]];
+  for (const span of flatSpans) {
+    const parts = span.text.split('\n');
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) {
+        lines.push([]);
+      }
+      const chunk = parts[i];
+      if (chunk) {
+        const curLine = lines[lines.length - 1];
+        const prev = curLine[curLine.length - 1];
+        if (prev && prev.type === span.type) {
+          prev.text += chunk;
+        } else {
+          curLine.push({ text: chunk, type: span.type });
+        }
+      }
+    }
+  }
+
+  if (!findQuery) return lines;
+  return lines.map((lineSpans) => applyFindHighlight(lineSpans, findQuery));
+}
+
+export function highlightArduinoLine(
+  line: string,
+  isPython: boolean,
+  findQuery = ''
+): HighlightSpan[] {
+  return highlightCodeLinesWithPrism(line, isPython, findQuery)[0] ?? [];
 }

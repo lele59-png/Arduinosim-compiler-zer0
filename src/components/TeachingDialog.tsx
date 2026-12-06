@@ -20,6 +20,7 @@ export const TeachingDialog: React.FC = () => {
     selectedBoard,
     examples,
     setShowTeaching,
+    setShowHardwareUpload,
     requestLoadExample,
   } = useIde();
 
@@ -245,15 +246,45 @@ export const TeachingDialog: React.FC = () => {
                 </p>
               </div>
 
-              <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-1.5">
+              <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
                 <h3 className="font-bold text-sm text-emerald-500">
-                  3. {isMs ? 'Muat Naik Board Sebenar (Web Serial + Bridge)' : 'Real Hardware Flashing (Web Serial + Bridge)'}
+                  3. {isMs ? 'Cara Compile & Upload ke Board Asli (Arduino IDE / Web Serial)' : 'How to Compile & Upload to a Real Board'}
                 </h3>
-                <p className="text-slate-500">
-                  {isMs
-                    ? 'Dalam pelayar Chrome/Edge desktop, anda boleh terus mengesan papan AVR (STK500v1) atau ESP32/ESP8266 (SLIP) melalui Web Serial, membaca memori Flash/SRAM, dan memuat naik binari .hex/.bin daripada fail atau pelayan bridge arduino-cli.'
-                    : 'In desktop Chrome/Edge, connect directly to AVR (STK500v1) or ESP32/ESP8266 (SLIP) boards over Web Serial, read Flash/SRAM memory, and flash .hex/.bin firmware from local files or a local arduino-cli bridge.'}
-                </p>
+                <ol className="list-decimal pl-4 space-y-1 text-slate-500">
+                  <li>
+                    {isMs
+                      ? `Semak kod dahulu dengan butang Semak, dan sahkan board (${selectedBoard.name}) serta sambungan wayar pada panel kod.`
+                      : `Verify your sketch first and confirm the detected board (${selectedBoard.name}) and pin wiring shown below the code editor.`}
+                  </li>
+                  <li>
+                    {isMs
+                      ? 'Pilihan A (Bridge + Web Serial terus dalam app): Jalankan skrip arduino_bridge.py di PC/Termux, klik "Kompil Penuh (Bridge)", pilih port USB board anda, dan klik "Muat Naik ke Board".'
+                      : 'Option A (In-app Bridge + Web Serial): Run arduino_bridge.py on PC/Termux, click "Compile Full (Bridge)", select your USB port, and click "Flash to Board".'}
+                  </li>
+                  <li>
+                    {isMs
+                      ? 'Pilihan B (Fail .HEX/.BIN dari Arduino IDE): Di Arduino IDE pilih Sketch → Export Compiled Binary, kemudian muat fail .hex/.bin itu dalam dialog Muat Naik Perkakasan.'
+                      : 'Option B (Local .HEX/.BIN): In Arduino IDE choose Sketch → Export Compiled Binary, then load that .hex/.bin inside the Hardware Uploader dialog.'}
+                  </li>
+                  <li>
+                    {isMs
+                      ? 'Tip ESP32 asli: Jika proses flash tersekat pada "Connecting...", tekan dan tahan butang BOOT/IO0, tekan butang EN/RESET sekali, kemudian lepas BOOT.'
+                      : 'Real ESP32 tip: If flashing stalls at "Connecting...", hold the BOOT/IO0 button, tap EN/RESET once, then release BOOT.'}
+                  </li>
+                </ol>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTeaching(false);
+                    setShowHardwareUpload(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer"
+                >
+                  <Usb className="w-3.5 h-3.5" />
+                  <span>
+                    {isMs ? 'Buka Panduan & Muat Naik Board Asli' : 'Open Real Board Uploader & Guide'}
+                  </span>
+                </button>
               </div>
             </div>
           )}

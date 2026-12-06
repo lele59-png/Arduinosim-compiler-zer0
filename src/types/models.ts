@@ -158,6 +158,8 @@ export interface ComponentParams {
   protocol?: string | null;
   baudRate?: number | null;
   motionDetected?: boolean | null;
+  pressureHpa?: number | null;
+  moisturePct?: number | null;
   [key: string]: unknown;
 }
 
@@ -188,6 +190,8 @@ export interface ComponentRuntimeState {
   distanceCm: number;
   temperatureC: number;
   humidityPct: number;
+  pressureHpa?: number;
+  moisturePct?: number;
   motionDetected: boolean;
   rfidPresent: boolean;
   rfidUid: string;
@@ -215,6 +219,7 @@ export interface PlacedComponent {
   x: number;
   y: number;
   rotation: number;
+  scale?: number;
   params: ComponentParams;
   runtimeState: ComponentRuntimeState;
 }
@@ -224,6 +229,8 @@ export interface WireConnection {
   fromRef: string;
   toRef: string;
   color: string;
+  autoRoute?: boolean;
+  waypoints?: Array<[number, number]>;
 }
 
 export interface CircuitState {
@@ -339,7 +346,12 @@ export interface WirelessSimState {
 }
 
 export type PendingUnsavedAction =
-  | { type: 'LOAD_EXAMPLE'; example: BuiltInExample; targetBoardId?: string }
+  | {
+      type: 'LOAD_EXAMPLE';
+      example: BuiltInExample;
+      targetBoardId?: string;
+      customName?: string;
+    }
   | { type: 'LOAD_RECENT'; sketch: SavedSketch }
   | { type: 'CREATE_NEW'; rawName: string };
 

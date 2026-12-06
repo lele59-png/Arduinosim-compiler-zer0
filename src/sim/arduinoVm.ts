@@ -65,6 +65,7 @@ export class ArduinoVM {
   lcdI2cState: LcdDisplayState = { lines: ['', ''], backlight: false };
   lcdParallelState: LcdDisplayState = { lines: ['', ''], backlight: false };
   oledLines: string[] = [];
+  neopixelRgb: [number, number, number] = [0, 0, 0];
 
   private ast: Extract<ASTNode, { kind: 'Program' }>;
   private defines: Record<string, string>;
@@ -102,6 +103,7 @@ export class ArduinoVM {
     this.lcdI2cState = { lines: ['', ''], backlight: false };
     this.lcdParallelState = { lines: ['', ''], backlight: false };
     this.oledLines = [];
+    this.neopixelRgb = [0, 0, 0];
     this.globalEnv.clear();
     this.functions.clear();
 
@@ -319,6 +321,9 @@ export class ArduinoVM {
         'LiquidCrystal_I2C',
         'LiquidCrystal',
         'Adafruit_SSD1306',
+        'Adafruit_BME280',
+        'Adafruit_NeoPixel',
+        'Adafruit_MPU6050',
         'DHT',
         'MFRC522',
         'Keypad',
@@ -1119,9 +1124,62 @@ export class ArduinoVM {
         return 0;
       }
       case 'DHT': {
-        const dht = this.bridge.getComponents().find((c) => c.defId === 'dht11');
+        const dht = this.bridge
+          .getComponents()
+          .find((c) => c.defId === 'dht11' || c.defId === 'dht22');
         if (method === 'readTemperature') return dht?.runtimeState.temperatureC ?? dht?.params.temperatureC ?? 28;
         if (method === 'readHumidity') return dht?.runtimeState.humidityPct ?? dht?.params.humidityPct ?? 65;
+        return 0;
+      }
+      case 'Adafruit_BME280': {
+        const bme = this.bridge.getComponents().find((c) => c.defId === 'bme280');
+        if (method === 'begin') return Boolean(bme);
+        if (method === 'readTemperature') return bme?.runtimeState.temperatureC ?? bme?.params.temperatureC ?? 27.5;
+        if (method === 'readHumidity') return bme?.runtimeState.humidityPct ?? bme?.params.humidityPct ?? 58;
+        if (method === 'readPressure') {
+          return (bme?.runtimeState.pressureHpa ?? bme?.params.pressureHpa ?? 1013.2) * 100;
+        }
+        if (method === 'readAltitude') {
+          const p = bme?.runtimeState.pressureHpa ?? bme?.params.pressureHpa ?? 1013.2;
+          return Math.round(44330 * (1 - Math.pow(p / 1013.25, 0.1903)) * 10) / 10;
+        }
+        return 0;
+      }
+      case 'Adafruit_NeoPixel': {
+        if (method === 'Color') {
+          const r = Math.min(255, Math.max(0, Math.trunc(this.asNumber(args[0]))));
+          const g = Math.min(255, Math.max(0, Math.trunc(this.asNumber(args[1]))));
+          const b = Math.min(255, Math.max(0, Math.trunc(this.asNumber(args[2]))));
+          return (r << 16) | (g << 8) | b;
+        }
+        if (method === 'setPixelColor') {
+          if (args.length >= 4) {
+            const r = Math.min(255, Math.max(0, Math.trunc(this.asNumber(args[1]))));
+            const g = Math.min(255, Math.max(0, Math.trunc(this.asNumber(args[2]))));
+            const b = Math.min(255, Math.max(0, Math.trunc(this.asNumber(args[3]))));
+            inst.meta.pendingRgb = [r, g, b];
+          } else {
+            const c = Math.trunc(this.asNumber(args[1]));
+            inst.meta.pendingRgb = [(c >> 16) & 255, (c >> 8) & 255, c & 255];
+          }
+          return 0;
+        }
+        if (method === 'clear') {
+          inst.meta.pendingRgb = [0, 0, 0];
+          return 0;
+        }
+        if (method === 'show') {
+          const rgb = (inst.meta.pendingRgb as [number, number, number] | undefined) ?? [0, 0, 0];
+          this.neopixelRgb = rgb;
+          return 0;
+        }
+        if (method === 'begin') return 1;
+        return 0;
+      }
+      case 'Adafruit_MPU6050': {
+        if (method === 'begin') {
+          return Boolean(this.bridge.getComponents().find((c) => c.defId === 'mpu6050'));
+        }
         return 0;
       }
       case 'NewPing': {

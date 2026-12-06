@@ -1,5 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
+  BookOpen,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -37,6 +39,8 @@ export const HardwareUploadDialog: React.FC = () => {
     exportFirmwareDownload,
   } = useIde();
 
+  const [showGuide, setShowGuide] = useState(true);
+  const [copiedGuideCmd, setCopiedGuideCmd] = useState(false);
   const [showBridgeScript, setShowBridgeScript] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
   const fwInputRef = useRef<HTMLInputElement | null>(null);
@@ -45,7 +49,21 @@ export const HardwareUploadDialog: React.FC = () => {
 
   const hw = state.hardware;
   const isEsp = selectedBoard.family === 'esp32' || selectedBoard.id === 'esp8266';
+  const isRp = selectedBoard.family === 'rp2040' || selectedBoard.id.includes('pico');
   const isMs = state.lang === 'ms';
+
+  const coreInstallCmd =
+    selectedBoard.family === 'esp32'
+      ? 'arduino-cli core install esp32:esp32'
+      : selectedBoard.id === 'esp8266'
+      ? 'arduino-cli core install esp8266:esp8266'
+      : isRp
+      ? 'arduino-cli core install rp2040:rp2040'
+      : selectedBoard.id === 'uno_r4_wifi'
+      ? 'arduino-cli core install arduino:renesas_uno'
+      : 'arduino-cli core install arduino:avr';
+
+  const cliUploadCmd = `${coreInstallCmd}\narduino-cli compile --fqbn ${selectedBoard.fqbn} --output-dir ./build .\narduino-cli upload -p ${hw.bridgePort} --fqbn ${selectedBoard.fqbn} .`;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-2 sm:p-4">
@@ -90,6 +108,87 @@ export const HardwareUploadDialog: React.FC = () => {
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Step-by-Step Real Board Compile & Upload Guide */}
+          <div className="rounded-xl border border-teal-500/35 bg-teal-500/5 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowGuide((v) => !v)}
+              className="w-full px-3 py-2 bg-teal-500/12 flex items-center justify-between gap-2 font-bold text-teal-600 dark:text-teal-300 cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <BookOpen className="w-4 h-4" />
+                <span>
+                  {isMs
+                    ? `Panduan Compile & Upload ke ${selectedBoard.name} Asli`
+                    : `Real Board Compile & Upload Guide (${selectedBoard.name})`}
+                </span>
+              </span>
+              {showGuide ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+
+            {showGuide && (
+              <div className="p-3 space-y-2.5 text-[11.5px] leading-relaxed">
+                <ol className="list-decimal pl-4 space-y-1.5 text-slate-700 dark:text-slate-300">
+                  <li>
+                    <strong>{isMs ? 'Semak Kod & Pasang Core:' : 'Verify Code & Install Core:'}</strong>{' '}
+                    {isMs
+                      ? `Tekan "Verify Kod" dahulu. Jika menggunakan komputer/Termux, pastikan core (${selectedBoard.fqbn}) dipasang melalui Arduino IDE atau arduino-cli.`
+                      : `Click "Verify Code" first. On PC/Termux, install the board core (${selectedBoard.fqbn}) via Arduino IDE Boards Manager or arduino-cli.`}
+                  </li>
+                  <li>
+                    <strong>{isMs ? 'Sambung Kabel USB Data:' : 'Connect USB Data Cable:'}</strong>{' '}
+                    {isMs
+                      ? 'Palamkan board asli ke PC/telefon (OTG). Pastikan pemacu CP2102/CH340 dipasang, kemudian tekan "Pilih Port USB" (Chrome/Edge) atau tetapkan port Bridge.'
+                      : 'Connect the real board using a data USB/OTG cable (with CP2102/CH340 driver if needed), then click "Select USB Port" or set your Bridge port.'}
+                  </li>
+                  <li>
+                    <strong>{isMs ? 'Compile Firmware (.hex / .bin):' : 'Compile Firmware (.hex / .bin):'}</strong>{' '}
+                    {isMs
+                      ? 'Jalankan arduino_bridge.py pada PC/Termux dan tekan "Kompil Penuh (Bridge)", ATAU di Arduino IDE pilih Sketch → Export Compiled Binary dan muatkan fail .hex/.bin di sini.'
+                      : 'Run arduino_bridge.py locally and click "Compile Full (Bridge)", OR export .hex/.bin from Arduino IDE (Sketch → Export Compiled Binary) and load it below.'}
+                  </li>
+                  <li>
+                    <strong>{isMs ? 'Mod Bootloader & Muat Naik:' : 'Bootloader Mode & Flash:'}</strong>{' '}
+                    {selectedBoard.id === 'esp32_cam'
+                      ? isMs
+                        ? 'Sambung GPIO 0 ke GND pada ESP32-CAM, tekan butang RST/EN, kemudian tekan "Muat Naik ke Board". Tanggalkan wayar GPIO 0 selepas selesai.'
+                        : 'Bridge GPIO 0 to GND on ESP32-CAM, press RST/EN, click "Flash to Board", then remove the GPIO 0 jumper after flashing.'
+                      : isEsp
+                      ? isMs
+                        ? 'Jika status sangkut di "Connecting...", tekan & tahan butang BOOT (IO0), ketik EN/RESET sekali, kemudian lepas BOOT. Offset flash ESP32 ialah 0x10000 (0x0 untuk merged bin).'
+                        : 'If stuck at "Connecting...", hold BOOT (IO0), tap EN/RESET once, then release BOOT. Standard app flash offset is 0x10000 (0x0 for merged binary).'
+                      : isRp
+                      ? isMs
+                        ? 'Tahan butang BOOTSEL semasa mencucuk USB supaya pemacu RPI-RP2 muncul, kemudian klik "Muat Turun Firmware" (.uf2) dan salin ke RPI-RP2.'
+                        : 'Hold BOOTSEL while plugging USB to mount RPI-RP2, then click "Download Firmware" (.uf2) and copy it onto RPI-RP2.'
+                      : isMs
+                      ? 'Pilih baud 115200 (Uno/Mega) atau 57600 (Nano lama), pastikan Serial Monitor lain ditutup, dan klik "Muat Naik ke Board".'
+                      : 'Use 115200 baud (Uno/Mega) or 57600 (old Nano bootloader), close other Serial Monitors, and click "Flash to Board".'}
+                  </li>
+                </ol>
+
+                <div className="p-2 rounded-lg bg-slate-950 text-emerald-300 font-mono-code text-[10.5px] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-slate-400">
+                    <span>arduino-cli ({selectedBoard.fqbn})</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(cliUploadCmd);
+                        setCopiedGuideCmd(true);
+                        window.setTimeout(() => setCopiedGuideCmd(false), 1500);
+                      }}
+                      className="px-2 py-0.5 rounded bg-teal-600/80 hover:bg-teal-500 text-white text-[10px] font-sans font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      {copiedGuideCmd ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedGuideCmd ? (isMs ? 'Disalin' : 'Copied') : isMs ? 'Salin Arahan' : 'Copy CLI'}</span>
+                    </button>
+                  </div>
+                  <pre className="overflow-x-auto whitespace-pre-wrap">{cliUploadCmd}</pre>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Web Serial Connection & Flash/SRAM Readout */}

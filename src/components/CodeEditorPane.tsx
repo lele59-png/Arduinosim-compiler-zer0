@@ -1,16 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlignLeft,
+  Cable,
   ChevronDown,
   ChevronRight,
+  Cpu,
+  ListOrdered,
   Plus,
   Redo2,
   Search,
   Undo2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
-import { highlightArduinoLine, type HighlightTokenType } from './arduinoCppHighlighter';
+import { formatArduinoCode } from './arduinoCodeFormatter';
+import {
+  highlightCodeLinesWithPrism,
+  type HighlightTokenType,
+} from './arduinoCppHighlighter';
 
 const AUTOCOMPLETE_WORDS = [
   'setup()',
@@ -47,21 +56,23 @@ const AUTOCOMPLETE_WORDS = [
 function tokenClassName(type: HighlightTokenType): string {
   switch (type) {
     case 'keyword':
-      return 'text-purple-500 dark:text-purple-400 font-semibold';
+      return 'text-[var(--prism-keyword)] font-semibold';
     case 'type':
-      return 'text-cyan-600 dark:text-cyan-300';
+      return 'text-[var(--prism-type)]';
     case 'api':
-      return 'text-sky-600 dark:text-sky-400';
+      return 'text-[var(--prism-function)]';
     case 'constant':
-      return 'text-amber-600 dark:text-amber-300';
+      return 'text-[var(--prism-constant)]';
     case 'preproc':
-      return 'text-rose-500 dark:text-rose-400';
+      return 'text-[var(--prism-macro)]';
     case 'string':
-      return 'text-emerald-600 dark:text-emerald-400';
+      return 'text-[var(--prism-string)]';
     case 'comment':
-      return 'text-slate-400 dark:text-slate-500 italic';
+      return 'text-[var(--prism-comment)] italic';
     case 'number':
-      return 'text-orange-500 dark:text-orange-300';
+      return 'text-[var(--prism-number)]';
+    case 'operator':
+      return 'text-[var(--prism-operator)]';
     case 'match':
       return 'bg-amber-400/40 text-amber-950 dark:text-amber-100 rounded-xs';
     default:
@@ -73,11 +84,13 @@ export const CodeEditorPane: React.FC = () => {
   const {
     state,
     t,
+    codeAnalysis,
     selectFileTab,
     addSketchFile,
     deleteSketchFile,
     updateFileCode,
     jumpToCodeLine,
+    applyDetectedHardware,
   } = useIde();
 
   const activeFile = state.files[state.activeFileIndex] ?? state.files[0];
@@ -91,9 +104,19 @@ export const CodeEditorPane: React.FC = () => {
   const [replaceQuery, setReplaceQuery] = useState('');
   const [cursorPos, setCursorPos] = useState(0);
   const [foldedStarts, setFoldedStarts] = useState<number[]>([]);
+  const [showHardwareInspector, setShowHardwareInspector] = useState(false);
+  const [formatBadge, setFormatBadge] = useState(false);
+  const [showLineNumbers, setShowLineNumbers] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('arduinosim_line_numbers') !== 'false';
+    } catch {
+      return true;
+    }
+  });
 
   const undoStackRef = useRef<string[]>([]);
   const redoStackRef = useRef<string[]>([]);
+  const formatTimerRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
@@ -105,6 +128,10 @@ export const CodeEditorPane: React.FC = () => {
   }, [state.activeFileIndex, state.sketchId]);
 
   const lines = useMemo(() => code.split('\n'), [code]);
+  const highlightedLines = useMemo(
+    () => highlightCodeLinesWithPrism(code, isPython, showFindBar ? findQuery : ''),
+    [code, isPython, showFindBar, findQuery]
+  );
   const lineHeightPx = Math.round(state.fontSize * 1.5);
 
   // Jump to line on compiler diagnostic click
@@ -163,6 +190,67 @@ export const CodeEditorPane: React.FC = () => {
     undoStackRef.current = [...undoStackRef.current, code];
     updateFileCode(state.activeFileIndex, next);
   };
+
+  const handleFormatCode = () => {
+    const formatted = formatArduinoCode(code, isPython);
+    const nextCursor = Math.min(cursorPos, formatted.length);
+    applyCodeUpdate(formatted, nextCursor);
+    setFormatBadge(true);
+    if (formatTimerRef.current !== null) {
+      window.clearTimeout(formatTimerRef.current);
+    }
+    formatTimerRef.current = window.setTimeout(() => {
+      setFormatBadge(false);
+      formatTimerRef.current = null;
+    }, 1400);
+  };
+
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.shiftKey &&
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        e.key.toLowerCase() === 'f'
+      ) {
+        e.preventDefault();
+        const formatted = formatArduinoCode(code, isPython);
+        const nextCursor = Math.min(cursorPos, formatted.length);
+        if (formatted !== code) {
+          undoStackRef.current = [...undoStackRef.current.slice(-49), code];
+          redoStackRef.current = [];
+          updateFileCode(state.activeFileIndex, formatted);
+        }
+        if (textareaRef.current) {
+          requestAnimationFrame(() => {
+            textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
+            setCursorPos(nextCursor);
+          });
+        }
+        setFormatBadge(true);
+        if (formatTimerRef.current !== null) {
+          window.clearTimeout(formatTimerRef.current);
+        }
+        formatTimerRef.current = window.setTimeout(() => {
+          setFormatBadge(false);
+          formatTimerRef.current = null;
+        }, 1400);
+      }
+    };
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onWindowKeyDown);
+    };
+  }, [code, isPython, cursorPos, state.activeFileIndex, updateFileCode]);
+
+  useEffect(() => {
+    return () => {
+      if (formatTimerRef.current !== null) {
+        window.clearTimeout(formatTimerRef.current);
+      }
+    };
+  }, []);
 
   const { cursorLine, cursorCol, wordPrefix } = useMemo(() => {
     const pos = Math.max(0, Math.min(code.length, cursorPos));
@@ -284,6 +372,67 @@ export const CodeEditorPane: React.FC = () => {
 
         <button
           type="button"
+          onClick={handleFormatCode}
+          title={
+            state.lang === 'ms'
+              ? 'Format Kod Gaya C++ (Shift+Alt+F)'
+              : 'Format Code (Shift+Alt+F)'
+          }
+          className={`h-7 px-2 rounded-md flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
+            formatBadge
+              ? 'bg-emerald-500/20 text-emerald-500'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+          }`}
+        >
+          <AlignLeft className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">
+            {formatBadge
+              ? state.lang === 'ms'
+                ? 'Diformat'
+                : 'Formatted'
+              : state.lang === 'ms'
+              ? 'Format'
+              : 'Format Code'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setShowLineNumbers((prev) => {
+              const next = !prev;
+              try {
+                localStorage.setItem('arduinosim_line_numbers', String(next));
+              } catch {
+                // ignore storage errors
+              }
+              return next;
+            });
+          }}
+          title={
+            state.lang === 'ms'
+              ? showLineNumbers
+                ? 'Sembunyikan Nombor Baris'
+                : 'Paparkan Nombor Baris'
+              : showLineNumbers
+              ? 'Hide Line Numbers'
+              : 'Show Line Numbers'
+          }
+          aria-pressed={showLineNumbers}
+          className={`h-7 px-2 rounded-md flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
+            showLineNumbers
+              ? 'bg-teal-500/15 text-teal-600 dark:text-teal-400'
+              : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+          }`}
+        >
+          <ListOrdered className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">
+            {state.lang === 'ms' ? 'Baris' : 'Lines'}
+          </span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setShowFindBar((v) => !v)}
           title={t.findReplace}
           className={`h-7 w-7 rounded-md flex items-center justify-center cursor-pointer ${
@@ -399,58 +548,60 @@ export const CodeEditorPane: React.FC = () => {
       {/* Editor Surface: Line Gutter + Highlight Overlay + Textarea */}
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
         {/* Gutter */}
-        <div
-          ref={gutterRef}
-          className="w-12 shrink-0 bg-[var(--ide-gutter-bg)] border-r border-[var(--ide-border-subtle)] py-2 select-none overflow-hidden font-mono-code"
-          style={{ fontSize: `${Math.max(10, state.fontSize - 1)}px` }}
-        >
-          {lines.map((_, idx) => {
-            const ln = idx + 1;
-            const isHiddenBody = hiddenLinesSet.has(ln);
-            const isSim = state.activeSimLine === ln;
-            const isErr = errorLineSet.has(ln);
-            const hasFold = foldableEnds.has(ln);
-            const isFolded = foldedStarts.includes(ln);
+        {showLineNumbers && (
+          <div
+            ref={gutterRef}
+            className="w-12 shrink-0 bg-[var(--ide-gutter-bg)] border-r border-[var(--ide-border-subtle)] py-2 select-none overflow-hidden font-mono-code"
+            style={{ fontSize: `${Math.max(10, state.fontSize - 1)}px` }}
+          >
+            {lines.map((_, idx) => {
+              const ln = idx + 1;
+              const isHiddenBody = hiddenLinesSet.has(ln);
+              const isSim = state.activeSimLine === ln;
+              const isErr = errorLineSet.has(ln);
+              const hasFold = foldableEnds.has(ln);
+              const isFolded = foldedStarts.includes(ln);
 
-            return (
-              <div
-                key={ln}
-                style={{ height: `${lineHeightPx}px` }}
-                className={`px-1 flex items-center justify-between ${
-                  isSim
-                    ? 'bg-teal-500/25 text-teal-400 font-bold'
-                    : isErr
-                    ? 'bg-rose-500/20 text-rose-500 font-bold'
-                    : isHiddenBody
-                    ? 'text-slate-400/40 dark:text-slate-500/40'
-                    : 'text-slate-400 dark:text-slate-500'
-                }`}
-              >
-                <span className="w-6 text-right">{ln}</span>
-                {hasFold ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFoldedStarts((prev) =>
-                        prev.includes(ln) ? prev.filter((x) => x !== ln) : [...prev, ln]
-                      )
-                    }
-                    title={isFolded ? t.unfoldBlock : t.foldBlock}
-                    className="p-0.5 hover:text-teal-400 cursor-pointer"
-                  >
-                    {isFolded ? (
-                      <ChevronRight className="w-3 h-3" />
-                    ) : (
-                      <ChevronDown className="w-3 h-3" />
-                    )}
-                  </button>
-                ) : (
-                  <span className="w-3" />
-                )}
-              </div>
-            );
-          })}
-        </div>
+              return (
+                <div
+                  key={ln}
+                  style={{ height: `${lineHeightPx}px` }}
+                  className={`px-1 flex items-center justify-between ${
+                    isSim
+                      ? 'bg-teal-500/25 text-teal-400 font-bold'
+                      : isErr
+                      ? 'bg-rose-500/20 text-rose-500 font-bold'
+                      : isHiddenBody
+                      ? 'text-slate-400/40 dark:text-slate-500/40'
+                      : 'text-slate-400 dark:text-slate-500'
+                  }`}
+                >
+                  <span className="w-6 text-right">{ln}</span>
+                  {hasFold ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFoldedStarts((prev) =>
+                          prev.includes(ln) ? prev.filter((x) => x !== ln) : [...prev, ln]
+                        )
+                      }
+                      title={isFolded ? t.unfoldBlock : t.foldBlock}
+                      className="p-0.5 hover:text-teal-400 cursor-pointer"
+                    >
+                      {isFolded ? (
+                        <ChevronRight className="w-3 h-3" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3" />
+                      )}
+                    </button>
+                  ) : (
+                    <span className="w-3" />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         {/* Highlight Backdrop + Editable Textarea */}
         <div className="relative flex-1 min-w-0 h-full overflow-hidden">
@@ -463,16 +614,12 @@ export const CodeEditorPane: React.FC = () => {
               lineHeight: `${lineHeightPx}px`,
             }}
           >
-            {lines.map((lnText, idx) => {
+            {lines.map((_, idx) => {
               const ln = idx + 1;
               const isHiddenBody = hiddenLinesSet.has(ln);
               const isSim = state.activeSimLine === ln;
               const isErr = errorLineSet.has(ln);
-              const spans = highlightArduinoLine(
-                lnText,
-                isPython,
-                showFindBar ? findQuery : ''
-              );
+              const spans = highlightedLines[idx] ?? [];
               return (
                 <div
                   key={ln}
@@ -547,6 +694,111 @@ export const CodeEditorPane: React.FC = () => {
           ))}
         </div>
       )}
+
+      {/* Instant Hardware & Wiring Detection Strip */}
+      <div className="shrink-0 bg-[var(--ide-panel-surface)] border-t border-[var(--ide-border-subtle)] text-xs">
+        <div className="px-2.5 py-1 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowHardwareInspector((v) => !v)}
+            className="flex items-center gap-1.5 min-w-0 text-left hover:text-teal-500 cursor-pointer"
+          >
+            <Cpu className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+            <span className="font-semibold truncate text-[11px]">
+              {codeAnalysis.recommendedBoard.boardName}
+            </span>
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-500/15 text-slate-600 dark:text-slate-300 shrink-0">
+              {codeAnalysis.components.length}{' '}
+              {state.lang === 'ms' ? 'komponen' : 'parts'} · {codeAnalysis.wiringSteps.length}{' '}
+              {state.lang === 'ms' ? 'wayar' : 'wires'}
+            </span>
+            {showHardwareInspector ? (
+              <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
+            ) : (
+              <ChevronRight className="w-3 h-3 shrink-0 opacity-70" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => applyDetectedHardware(true)}
+            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10px] font-semibold cursor-pointer"
+            title={
+              state.lang === 'ms'
+                ? 'Tukar board & bina litar automatik mengikut kod'
+                : 'Switch board & build circuit automatically from code'
+            }
+          >
+            <Wand2 className="w-3 h-3" />
+            <span>{state.lang === 'ms' ? 'Bina Litar' : 'Build Circuit'}</span>
+          </button>
+        </div>
+
+        {showHardwareInspector && (
+          <div className="px-3 pb-2 pt-1.5 border-t border-[var(--ide-border-subtle)] max-h-44 overflow-y-auto space-y-2 bg-slate-950/30">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+              <span className="text-slate-500 dark:text-slate-400">
+                {state.lang === 'ms' ? 'Board Dikesan:' : 'Detected Board:'}{' '}
+                <strong className="text-teal-500">{codeAnalysis.recommendedBoard.boardName}</strong>
+              </span>
+              <span className="text-[10px] text-slate-400">
+                {state.lang === 'ms'
+                  ? codeAnalysis.recommendedBoard.reasonMs
+                  : codeAnalysis.recommendedBoard.reasonEn}
+              </span>
+            </div>
+
+            {codeAnalysis.components.length === 0 ? (
+              <div className="text-[11px] text-slate-400">
+                {state.lang === 'ms'
+                  ? 'Taip atau tampal kod baru (contoh: DHT, OLED, Servo, LED, pinMode) untuk mengesan komponen & sambungan secara automatik.'
+                  : 'Type or paste code (e.g., DHT, OLED, Servo, LED, pinMode) to detect components and wiring automatically.'}
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-1.5">
+                  {codeAnalysis.components.map((c) => (
+                    <span
+                      key={c.defId}
+                      className="px-2 py-0.5 rounded bg-teal-500/15 border border-teal-500/30 text-teal-600 dark:text-teal-300 text-[10px] font-semibold"
+                    >
+                      {c.name}
+                      {c.count > 1 ? ` ×${c.count}` : ''}
+                    </span>
+                  ))}
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    <Cable className="w-3 h-3" />
+                    <span>{state.lang === 'ms' ? 'Panduan Sambungan Wayar' : 'Pin Wiring Guide'}</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                    {codeAnalysis.wiringSteps.map((w, idx) => (
+                      <div
+                        key={`${w.componentDefId}-${w.componentPin}-${idx}`}
+                        className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-900/50 border border-slate-800/70 text-[10px] font-mono-code"
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: w.wireColor }}
+                          />
+                          <span className="truncate text-slate-200">
+                            {w.componentName.split(' ')[0]}.{w.componentPin}
+                          </span>
+                        </span>
+                        <span className="text-teal-400 shrink-0 font-semibold">
+                          → {w.boardPin}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Status Footer */}
       <div className="shrink-0 px-3 py-1 bg-[var(--ide-header-surface)] border-t border-[var(--ide-border-subtle)] flex items-center justify-between text-[11px] font-mono-code text-slate-500">

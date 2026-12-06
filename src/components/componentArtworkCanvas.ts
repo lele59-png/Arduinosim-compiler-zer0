@@ -15,6 +15,7 @@ import {
   getRotatedComponentPinPos,
 } from '../sim/breadboardLayout';
 import type { BoardPinElectricalState, NetlistResult } from '../sim/netlistSolver';
+import { samplePointAlongPolyline, type Point2D } from '../sim/wireRouter';
 import type {
   BoardDefinition,
   ComponentDefinition,
@@ -433,6 +434,14 @@ export function getWireBezierControlPoint(
     return [mx + side, my];
   }
 
+  // Wires between MCU board and lower breadboard rows sweep cleanly around the bottom-left gap
+  const oneOnBoard = Math.min(x1, x2) < BB_ORIGIN_X - 10;
+  const maxY = Math.max(y1, y2);
+  if (oneOnBoard && maxY >= BB_ORIGIN_Y + 140) {
+    const gapX = Math.max(BOARD_X + BOARD_W + 14, Math.min(x1, x2) + 84);
+    return [gapX, maxY + 26];
+  }
+
   // Wires fully in the lower breadboard half bow downward to avoid crossing upper components
   if (y1 > BB_ORIGIN_Y + 132 && y2 > BB_ORIGIN_Y + 132) {
     const archDown = Math.min(44, Math.max(14, dist * 0.2));
@@ -443,6 +452,40 @@ export function getWireBezierControlPoint(
   return [mx, my - arch];
 }
 
+export function traceRoundedPolyline(
+  ctx: CanvasRenderingContext2D,
+  pts: Point2D[],
+  cornerRadius = 7
+): void {
+  if (pts.length === 0) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  if (pts.length === 2) {
+    ctx.lineTo(pts[1][0], pts[1][1]);
+    return;
+  }
+  for (let i = 1; i < pts.length - 1; i++) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const next = pts[i + 1];
+    const d1 = Math.hypot(curr[0] - prev[0], curr[1] - prev[1]);
+    const d2 = Math.hypot(next[0] - curr[0], next[1] - curr[1]);
+    const r = Math.min(cornerRadius, d1 * 0.45, d2 * 0.45);
+    if (r < 0.8) {
+      ctx.lineTo(curr[0], curr[1]);
+      continue;
+    }
+    const t1x = curr[0] - ((curr[0] - prev[0]) / d1) * r;
+    const t1y = curr[1] - ((curr[1] - prev[1]) / d1) * r;
+    const t2x = curr[0] + ((next[0] - curr[0]) / d2) * r;
+    const t2y = curr[1] + ((next[1] - curr[1]) / d2) * r;
+    ctx.lineTo(t1x, t1y);
+    ctx.quadraticCurveTo(curr[0], curr[1], t2x, t2y);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(last[0], last[1]);
+}
+
 export function drawBezierWires(
   ctx: CanvasRenderingContext2D,
   wires: WireConnection[],
@@ -451,13 +494,15 @@ export function drawBezierWires(
   definitions: ComponentDefinition[],
   netlist: NetlistResult,
   selectedWireId: string | null,
-  pulsePhase: number
+  pulsePhase: number,
+  routedPaths?: Map<string, Point2D[]>
 ): void {
   for (const w of wires) {
     const p1 = resolvePinWorldPos(w.fromRef, board, components, definitions);
     const p2 = resolvePinWorldPos(w.toRef, board, components, definitions);
     if (!p1 || !p2) continue;
 
+    const routedPts = routedPaths?.get(w.id) ?? (w.waypoints && w.waypoints.length >= 2 ? w.waypoints : null);
     const [cx, cy] = getWireBezierControlPoint(p1[0], p1[1], p2[0], p2[1]);
     const color = parseHexColor(w.color, '#22c55e');
     const isSelected = w.id === selectedWireId;
@@ -466,9 +511,13 @@ export function drawBezierWires(
 
     ctx.save();
     // Outer shadow / selection halo
-    ctx.beginPath();
-    ctx.moveTo(p1[0], p1[1]);
-    ctx.quadraticCurveTo(cx, cy, p2[0], p2[1]);
+    if (routedPts && routedPts.length >= 2) {
+      traceRoundedPolyline(ctx, routedPts, 7.5);
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(p1[0], p1[1]);
+      ctx.quadraticCurveTo(cx, cy, p2[0], p2[1]);
+    }
     ctx.strokeStyle = isSelected
       ? 'rgba(250, 204, 21, 0.7)'
       : fromInfo.shortCircuit
@@ -476,23 +525,37 @@ export function drawBezierWires(
       : 'rgba(0, 0, 0, 0.35)';
     ctx.lineWidth = isSelected ? 7.5 : 5;
     ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.stroke();
 
     // Main wire body
-    ctx.beginPath();
-    ctx.moveTo(p1[0], p1[1]);
-    ctx.quadraticCurveTo(cx, cy, p2[0], p2[1]);
+    if (routedPts && routedPts.length >= 2) {
+      traceRoundedPolyline(ctx, routedPts, 7.5);
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(p1[0], p1[1]);
+      ctx.quadraticCurveTo(cx, cy, p2[0], p2[1]);
+    }
     ctx.strokeStyle = color;
     ctx.lineWidth = 3;
     ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
     ctx.stroke();
 
     // Animated signal flow dot on energized wire
     if (energized) {
       const t = (pulsePhase % 1 + 1) % 1;
-      const omt = 1 - t;
-      const px = omt * omt * p1[0] + 2 * omt * t * cx + t * t * p2[0];
-      const py = omt * omt * p1[1] + 2 * omt * t * cy + t * t * p2[1];
+      let px: number;
+      let py: number;
+      if (routedPts && routedPts.length >= 2) {
+        const pt = samplePointAlongPolyline(routedPts, t) ?? p1;
+        px = pt[0];
+        py = pt[1];
+      } else {
+        const omt = 1 - t;
+        px = omt * omt * p1[0] + 2 * omt * t * cx + t * t * p2[0];
+        py = omt * omt * p1[1] + 2 * omt * t * cy + t * t * p2[1];
+      }
       ctx.fillStyle = '#fef08a';
       ctx.beginPath();
       ctx.arc(px, py, 3.2, 0, Math.PI * 2);
@@ -500,7 +563,9 @@ export function drawBezierWires(
     }
 
     // Endpoint insulation boots
-    for (const [ex, ey] of [p1, p2]) {
+    const endA = routedPts && routedPts.length >= 2 ? routedPts[0] : p1;
+    const endB = routedPts && routedPts.length >= 2 ? routedPts[routedPts.length - 1] : p2;
+    for (const [ex, ey] of [endA, endB]) {
       ctx.fillStyle = '#0f172a';
       ctx.beginPath();
       ctx.arc(ex, ey, 3.6, 0, Math.PI * 2);
@@ -512,6 +577,174 @@ export function drawBezierWires(
     }
     ctx.restore();
   }
+}
+
+export type TransformHandleId = 'nw' | 'ne' | 'se' | 'sw' | 'rotate';
+
+export interface ComponentTransformHandleSet {
+  centerX: number;
+  centerY: number;
+  rotDeg: number;
+  scale: number;
+  halfW: number;
+  halfH: number;
+  corners: Array<{ id: 'nw' | 'ne' | 'se' | 'sw'; x: number; y: number }>;
+  rotate: { x: number; y: number; stemX: number; stemY: number };
+}
+
+export function getComponentTransformHandles(
+  comp: PlacedComponent,
+  def: ComponentDefinition,
+  zoom = 1
+): ComponentTransformHandleSet {
+  const scale = comp.scale ?? 1;
+  const rotDeg = comp.rotation ?? 0;
+  const rad = (rotDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const centerX = comp.x + def.width / 2;
+  const centerY = comp.y + def.height / 2;
+  const pad = Math.max(5, Math.min(9, 6 / Math.max(0.5, zoom)));
+  const halfW = (def.width * scale) / 2 + pad;
+  const halfH = (def.height * scale) / 2 + pad;
+  const stemLen = Math.max(16, Math.min(26, 20 / Math.max(0.65, zoom)));
+
+  const toWorld = (lx: number, ly: number): [number, number] => [
+    centerX + lx * cos - ly * sin,
+    centerY + lx * sin + ly * cos,
+  ];
+
+  const nw = toWorld(-halfW, -halfH);
+  const ne = toWorld(halfW, -halfH);
+  const se = toWorld(halfW, halfH);
+  const sw = toWorld(-halfW, halfH);
+  const stem = toWorld(0, -halfH);
+  const rotPt = toWorld(0, -halfH - stemLen);
+
+  return {
+    centerX,
+    centerY,
+    rotDeg,
+    scale,
+    halfW,
+    halfH,
+    corners: [
+      { id: 'nw', x: nw[0], y: nw[1] },
+      { id: 'ne', x: ne[0], y: ne[1] },
+      { id: 'se', x: se[0], y: se[1] },
+      { id: 'sw', x: sw[0], y: sw[1] },
+    ],
+    rotate: {
+      x: rotPt[0],
+      y: rotPt[1],
+      stemX: stem[0],
+      stemY: stem[1],
+    },
+  };
+}
+
+export function drawComponentTransformHandles(
+  ctx: CanvasRenderingContext2D,
+  comp: PlacedComponent,
+  def: ComponentDefinition,
+  zoom: number,
+  hoveredHandle: TransformHandleId | null,
+  activeHandle: TransformHandleId | null,
+  isDark: boolean
+): void {
+  const h = getComponentTransformHandles(comp, def, zoom);
+  const invZ = 1 / Math.max(0.5, zoom);
+  const boxSize = Math.max(6.5, Math.min(10.5, 8.2 * invZ));
+  const rotRadius = Math.max(7.5, Math.min(11.5, 9 * invZ));
+
+  ctx.save();
+  // Selection bounding frame in rotated space
+  ctx.save();
+  ctx.translate(h.centerX, h.centerY);
+  ctx.rotate((h.rotDeg * Math.PI) / 180);
+  ctx.strokeStyle = '#2dd4bf';
+  ctx.lineWidth = Math.max(1.2, 1.8 * invZ);
+  ctx.setLineDash([4 * invZ, 3 * invZ]);
+  roundRect(ctx, -h.halfW, -h.halfH, h.halfW * 2, h.halfH * 2, 5);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  // Rotate handle stem
+  ctx.strokeStyle = '#2dd4bf';
+  ctx.lineWidth = Math.max(1.2, 1.7 * invZ);
+  ctx.beginPath();
+  ctx.moveTo(h.rotate.stemX, h.rotate.stemY);
+  ctx.lineTo(h.rotate.x, h.rotate.y);
+  ctx.stroke();
+
+  // Rotate knob
+  const rotHot = hoveredHandle === 'rotate' || activeHandle === 'rotate';
+  ctx.fillStyle = rotHot ? '#14b8a6' : isDark ? '#0f172a' : '#ffffff';
+  ctx.strokeStyle = rotHot ? '#f8fafc' : '#2dd4bf';
+  ctx.lineWidth = Math.max(1.4, 1.8 * invZ);
+  ctx.beginPath();
+  ctx.arc(h.rotate.x, h.rotate.y, rotRadius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Curved rotation arrow glyph inside rotate knob
+  ctx.strokeStyle = rotHot ? '#ffffff' : '#2dd4bf';
+  ctx.lineWidth = Math.max(1.2, 1.4 * invZ);
+  ctx.beginPath();
+  ctx.arc(h.rotate.x, h.rotate.y, rotRadius * 0.5, -Math.PI * 0.75, Math.PI * 0.55);
+  ctx.stroke();
+  const arrowAngle = Math.PI * 0.55;
+  const ax = h.rotate.x + Math.cos(arrowAngle) * rotRadius * 0.5;
+  const ay = h.rotate.y + Math.sin(arrowAngle) * rotRadius * 0.5;
+  ctx.fillStyle = rotHot ? '#ffffff' : '#2dd4bf';
+  ctx.beginPath();
+  ctx.arc(ax, ay, Math.max(1.3, 1.6 * invZ), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Corner resize square handles
+  for (const c of h.corners) {
+    const hot = hoveredHandle === c.id || activeHandle === c.id;
+    ctx.fillStyle = hot ? '#f59e0b' : '#ffffff';
+    ctx.strokeStyle = hot ? '#0f172a' : '#0d9488';
+    ctx.lineWidth = Math.max(1.3, 1.6 * invZ);
+    roundRect(ctx, c.x - boxSize / 2, c.y - boxSize / 2, boxSize, boxSize, 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Live feedback pill during active rotate/resize drag
+  if (activeHandle) {
+    const badgeText =
+      activeHandle === 'rotate'
+        ? `${Math.round(((h.rotDeg % 360) + 360) % 360)}°`
+        : `${Math.round(h.scale * 100)}%`;
+    const anchorX =
+      activeHandle === 'rotate'
+        ? h.rotate.x
+        : h.corners.find((c) => c.id === activeHandle)?.x ?? h.centerX;
+    const anchorY =
+      activeHandle === 'rotate'
+        ? h.rotate.y - rotRadius - 8 * invZ
+        : (h.corners.find((c) => c.id === activeHandle)?.y ?? h.centerY) - boxSize - 6 * invZ;
+
+    ctx.font = `bold ${Math.round(10 * invZ)}px "JetBrains Mono", monospace`;
+    const tw = ctx.measureText(badgeText).width;
+    const pw = tw + 10 * invZ;
+    const ph = 15 * invZ;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.strokeStyle = '#2dd4bf';
+    ctx.lineWidth = 1 * invZ;
+    roundRect(ctx, anchorX - pw / 2, anchorY - ph / 2, pw, ph, 4 * invZ);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#5eead4';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(badgeText, anchorX, anchorY);
+  }
+
+  ctx.restore();
 }
 
 export function drawPlacedComponent(
@@ -526,21 +759,14 @@ export function drawPlacedComponent(
 ): void {
   const cx = def.width / 2;
   const cy = def.height / 2;
+  const scale = comp.scale ?? 1;
   const rt = comp.runtimeState;
 
   ctx.save();
   ctx.translate(comp.x + cx, comp.y + cy);
   ctx.rotate(((comp.rotation ?? 0) * Math.PI) / 180);
+  ctx.scale(scale, scale);
   ctx.translate(-cx, -cy);
-
-  if (selected) {
-    ctx.strokeStyle = '#2dd4bf';
-    ctx.lineWidth = 1.8;
-    ctx.setLineDash([4, 3]);
-    roundRect(ctx, -5, -5, def.width + 10, def.height + 10, 6);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
 
   // Custom plugin SVG support
   if (def.isCustomPlugin && def.svg) {
@@ -1035,4 +1261,76 @@ function drawComponentBody(
     ctx.textBaseline = 'middle';
     ctx.fillText(def.name.slice(0, 12), w / 2, (h - 10) / 2);
   }
+}
+
+export function drawComponentPreview(
+  ctx: CanvasRenderingContext2D,
+  def: ComponentDefinition,
+  canvasWidth: number,
+  canvasHeight: number,
+  onPluginImageLoaded?: () => void
+): void {
+  ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+  const pad = 6;
+  const availW = Math.max(16, canvasWidth - pad * 2);
+  const availH = Math.max(16, canvasHeight - pad * 2);
+  const scale = Math.min(availW / Math.max(1, def.width), availH / Math.max(1, def.height));
+  const drawW = def.width * scale;
+  const drawH = def.height * scale;
+  const offsetX = (canvasWidth - drawW) / 2;
+  const offsetY = (canvasHeight - drawH) / 2;
+
+  const previewComp: PlacedComponent = {
+    instanceId: '_preview',
+    defId: def.id,
+    x: 0,
+    y: 0,
+    rotation: 0,
+    params: { ...def.params },
+    runtimeState: {
+      brightness: def.model === 'led' ? 0.65 : 0,
+      rgb: def.model === 'led_rgb' ? [45, 212, 191] : [0, 0, 0],
+      pressed: false,
+      toggled: false,
+      knobPct: 50,
+      lightPct: 60,
+      distanceCm: 25,
+      temperatureC: 28,
+      humidityPct: 60,
+      motionDetected: false,
+      rfidPresent: false,
+      rfidUid: 'A3 B4 19 0F',
+      irCode: null,
+      activeKey: null,
+      angleDeg: 45,
+      rpm: 0,
+      relayClosed: false,
+      buzzerOn: false,
+      buzzerFreq: 0,
+      lcdLines: ['ArduinoSim 16x2', 'I2C Ready!'],
+      lcdBacklight: true,
+      oledLines: ['SSD1306', '128x64 I2C'],
+      tftLines: ['ILI9341 TFT'],
+      sevenSegBits: 0b0111111,
+      currentMa: 0,
+      voltageDrop: 0,
+    },
+  };
+
+  ctx.save();
+  ctx.translate(offsetX, offsetY);
+  ctx.scale(scale, scale);
+  if (def.isCustomPlugin && def.svg) {
+    const img = getSvgPluginImage(def.id, def.svg, def.width, def.height, onPluginImageLoaded);
+    if (img) {
+      ctx.drawImage(img, 0, 0, def.width, def.height);
+    } else {
+      ctx.fillStyle = '#1e293b';
+      roundRect(ctx, 2, 2, def.width - 4, def.height - 4, 6);
+      ctx.fill();
+    }
+  } else {
+    drawComponentBody(ctx, previewComp, def, previewComp.runtimeState);
+  }
+  ctx.restore();
 }
