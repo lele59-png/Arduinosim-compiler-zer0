@@ -182,6 +182,7 @@ export interface IdeState {
   jumpToLine: { line: number; token: number } | null;
 
   serialCollapsed: boolean;
+  serialHidden: boolean;
   serialTab: SerialTab;
   serialLines: SerialLogLine[];
   baudRate: number;
@@ -404,6 +405,8 @@ export interface IdeContextValue {
 
   setSerialTab: (tab: SerialTab) => void;
   toggleSerialCollapsed: () => void;
+  toggleSerialHidden: () => void;
+  setSerialHidden: (hidden: boolean) => void;
   setBaudRate: (baud: number) => void;
   toggleUsbSerialMonitor: () => void;
   clearSerial: () => void;
@@ -548,6 +551,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     jumpToLine: null,
 
     serialCollapsed: false,
+    serialHidden: false,
     serialTab: 'COMPILE',
     serialLines: [],
     baudRate: 9600,
@@ -920,6 +924,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       compileResult: res,
       serialTab: !res.success || res.missingLibraries.length > 0 ? 'COMPILE' : s.serialTab,
       serialCollapsed: !res.success ? false : s.serialCollapsed,
+      serialHidden: !res.success ? false : s.serialHidden,
     }));
     return res;
   }, []);
@@ -1558,8 +1563,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return { ...s, wires: [], components: updatedComps, netlist: nl, hasUnsaved: true };
         }),
 
-      setSerialTab: (tab) => setState((s) => ({ ...s, serialTab: tab, serialCollapsed: false })),
+      setSerialTab: (tab) =>
+        setState((s) => ({ ...s, serialTab: tab, serialCollapsed: false, serialHidden: false })),
       toggleSerialCollapsed: () => setState((s) => ({ ...s, serialCollapsed: !s.serialCollapsed })),
+      toggleSerialHidden: () => setState((s) => ({ ...s, serialHidden: !s.serialHidden })),
+      setSerialHidden: (hidden) => setState((s) => ({ ...s, serialHidden: hidden })),
       setBaudRate: (baud) => setState((s) => ({ ...s, baudRate: baud })),
       toggleUsbSerialMonitor: async () => {
         if (stateRef.current.usbMonitorConnected) {

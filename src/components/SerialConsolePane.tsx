@@ -8,7 +8,11 @@ import {
   ChevronDown,
   ChevronUp,
   Eraser,
+  EyeOff,
   GripHorizontal,
+  Maximize2,
+  Minimize2,
+  PanelBottomOpen,
   Radio,
   Send,
   Terminal,
@@ -36,6 +40,8 @@ export const SerialConsolePane: React.FC = () => {
     t,
     setSerialTab,
     toggleSerialCollapsed,
+    toggleSerialHidden,
+    setSerialHidden,
     setBaudRate,
     toggleUsbSerialMonitor,
     setShowHardwareUpload,
@@ -49,7 +55,8 @@ export const SerialConsolePane: React.FC = () => {
     toggleVirtualWifi,
   } = useIde();
 
-  const [panelHeight, setPanelHeight] = useState(220);
+  const [panelHeight, setPanelHeight] = useState(190);
+  const [isMaximized, setIsMaximized] = useState(false);
   const [lineEndingIdx, setLineEndingIdx] = useState(0);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showTimestamp, setShowTimestamp] = useState(false);
@@ -60,6 +67,8 @@ export const SerialConsolePane: React.FC = () => {
   const [rxTopic, setRxTopic] = useState('sensors/cmd');
   const [rxPayload, setRxPayload] = useState('{"led":1}');
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const logScrollRef = useRef<HTMLDivElement | null>(null);
   const plotterCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -68,26 +77,44 @@ export const SerialConsolePane: React.FC = () => {
   const isMs = state.lang === 'ms';
 
   useEffect(() => {
-    if (autoScroll && logScrollRef.current && !state.serialCollapsed && state.serialTab === 'MONITOR') {
+    if (
+      autoScroll &&
+      logScrollRef.current &&
+      !state.serialHidden &&
+      !state.serialCollapsed &&
+      state.serialTab === 'MONITOR'
+    ) {
       logScrollRef.current.scrollTop = logScrollRef.current.scrollHeight;
     }
-  }, [state.serialLines, autoScroll, state.serialCollapsed, state.serialTab]);
+  }, [state.serialLines, autoScroll, state.serialHidden, state.serialCollapsed, state.serialTab]);
 
-  // Drag resize handle
+  // Drag resize handle (supports touch + mouse via pointer capture)
   const startResizeDrag = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    const handleEl = e.currentTarget;
+    handleEl.setPointerCapture(e.pointerId);
     const startY = e.clientY;
-    const startH = panelHeight;
+    const startH = bodyRef.current ? bodyRef.current.getBoundingClientRect().height : panelHeight;
+    const parentH = rootRef.current?.parentElement?.clientHeight ?? 640;
+    const maxH = Math.max(200, parentH - 96);
+    const minH = 72;
+    setIsMaximized(false);
+
     const onMove = (mv: PointerEvent) => {
-      const next = Math.min(460, Math.max(120, startH - (mv.clientY - startY)));
+      const next = Math.round(Math.min(maxH, Math.max(minH, startH - (mv.clientY - startY))));
       setPanelHeight(next);
     };
     const onUp = () => {
+      if (handleEl.hasPointerCapture(e.pointerId)) {
+        handleEl.releasePointerCapture(e.pointerId);
+      }
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   // Parsed samples for Serial Plotter
@@ -119,7 +146,13 @@ export const SerialConsolePane: React.FC = () => {
   // Draw Plotter canvas
   useEffect(() => {
     const canvas = plotterCanvasRef.current;
-    if (!canvas || state.serialCollapsed || state.serialTab !== 'PLOTTER' || parsedSamples.length === 0) {
+    if (
+      !canvas ||
+      state.serialHidden ||
+      state.serialCollapsed ||
+      state.serialTab !== 'PLOTTER' ||
+      parsedSamples.length === 0
+    ) {
       return;
     }
     const rect = canvas.getBoundingClientRect();
@@ -172,11 +205,11 @@ export const SerialConsolePane: React.FC = () => {
       });
       if (started) ctx.stroke();
     }
-  }, [parsedSamples, state.serialCollapsed, state.serialTab, panelHeight]);
+  }, [parsedSamples, state.serialHidden, state.serialCollapsed, state.serialTab, panelHeight, isMaximized]);
 
   // Draw Simulation-Driven Virtual Oscilloscope & Logic Analyzer
   useEffect(() => {
-    if (state.serialCollapsed || state.serialTab !== 'OSCILLOSCOPE') return;
+    if (state.serialHidden || state.serialCollapsed || state.serialTab !== 'OSCILLOSCOPE') return;
     const samples = state.oscilloscopeSamples;
     const maxV = Math.max(3.3, selectedBoard.voltage);
 
@@ -295,7 +328,7 @@ export const SerialConsolePane: React.FC = () => {
         }
       }
     }
-  }, [state.oscilloscopeSamples, state.serialCollapsed, state.serialTab, scopePins, selectedBoard.voltage, panelHeight]);
+  }, [state.oscilloscopeSamples, state.serialHidden, state.serialCollapsed, state.serialTab, scopePins, selectedBoard.voltage, panelHeight, isMaximized]);
 
   // Live Pin & Component Multimeter Summary
   const totalCurrentMa = useMemo(
@@ -306,22 +339,55 @@ export const SerialConsolePane: React.FC = () => {
   const errCount = state.compileResult?.errors.length ?? 0;
   const diagCount = state.netlist.diagnostics.length;
 
+  if (state.serialHidden) {
+    return (
+      <button
+        type="button"
+        onClick={() => setSerialHidden(false)}
+        title={isMs ? 'Tunjuk panel bawah (Serial Monitor & Konsol)' : 'Show bottom console & Serial Monitor'}
+        className="absolute bottom-2.5 right-3 z-30 h-8 px-3 rounded-lg bg-[var(--ide-header-surface)]/95 hover:bg-teal-600 hover:text-white border border-[var(--ide-border-subtle)] text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 shadow-lg backdrop-blur-sm transition-colors cursor-pointer"
+      >
+        <PanelBottomOpen className="w-3.5 h-3.5 text-teal-500" />
+        <span>{isMs ? 'Konsol / Serial' : 'Show Console'}</span>
+        {errCount > 0 && (
+          <span className="px-1.5 py-0.2 rounded bg-rose-500 text-white text-[10px] font-bold">
+            {errCount}
+          </span>
+        )}
+      </button>
+    );
+  }
+
   return (
-    <div className="w-full shrink-0 border-t border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] flex flex-col">
+    <div
+      ref={rootRef}
+      style={
+        !state.serialCollapsed
+          ? { height: isMaximized ? '78%' : `min(${panelHeight + 44}px, 84%)` }
+          : undefined
+      }
+      className="w-full shrink-0 border-t border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] flex flex-col min-h-0"
+    >
       {/* Resize handle */}
       {!state.serialCollapsed && (
         <div
           onPointerDown={startResizeDrag}
-          title="Drag to resize console"
-          className="h-2 w-full flex items-center justify-center bg-[var(--ide-header-surface)] hover:bg-teal-500/20 cursor-ns-resize transition-colors"
+          onDoubleClick={() => setIsMaximized((v) => !v)}
+          title={
+            isMs
+              ? 'Seret untuk besarkan/kecilkan (Klik dua kali untuk besarkan)'
+              : 'Drag to resize (Double-click to enlarge)'
+          }
+          className="h-2.5 w-full flex items-center justify-center bg-[var(--ide-header-surface)] hover:bg-teal-500/20 cursor-ns-resize touch-none select-none transition-colors shrink-0"
         >
           <GripHorizontal className="w-4 h-3 text-slate-400" />
         </div>
       )}
 
       {/* Header Tabs & Controls */}
-      <div className="flex items-center gap-1.5 px-2 py-1 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] overflow-x-auto no-scrollbar">
-        <button
+      <div className="flex items-center gap-1 px-2 py-1 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] shrink-0">
+        <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <button
           type="button"
           onClick={() => setSerialTab('COMPILE')}
           className={`h-7 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer ${
@@ -425,8 +491,9 @@ export const SerialConsolePane: React.FC = () => {
         >
           {t.uploadBoard}
         </button>
+        </div>
 
-        <div className="ml-auto flex items-center gap-0.5 shrink-0">
+        <div className="shrink-0 flex items-center gap-0.5 pl-1 border-l border-[var(--ide-border-subtle)]">
           <button
             type="button"
             onClick={clearSerial}
@@ -437,8 +504,46 @@ export const SerialConsolePane: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={toggleSerialCollapsed}
-            title={state.serialCollapsed ? 'Expand' : 'Collapse'}
+            onClick={() => {
+              if (state.serialCollapsed) {
+                toggleSerialCollapsed();
+                setIsMaximized(true);
+              } else {
+                setIsMaximized((v) => !v);
+              }
+            }}
+            title={
+              isMaximized && !state.serialCollapsed
+                ? isMs
+                  ? 'Kecilkan semula'
+                  : 'Restore size'
+                : isMs
+                ? 'Besarkan panel'
+                : 'Enlarge panel'
+            }
+            className="h-7 w-7 rounded-md flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+          >
+            {isMaximized && !state.serialCollapsed ? (
+              <Minimize2 className="w-3.5 h-3.5 text-teal-500" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!state.serialCollapsed && isMaximized) setIsMaximized(false);
+              toggleSerialCollapsed();
+            }}
+            title={
+              state.serialCollapsed
+                ? isMs
+                  ? 'Kembangkan panel'
+                  : 'Expand panel'
+                : isMs
+                ? 'Kecilkan ke bar'
+                : 'Minimize to bar'
+            }
             className="h-7 w-7 rounded-md flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
           >
             {state.serialCollapsed ? (
@@ -447,12 +552,23 @@ export const SerialConsolePane: React.FC = () => {
               <ChevronDown className="w-4 h-4" />
             )}
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsMaximized(false);
+              toggleSerialHidden();
+            }}
+            title={isMs ? 'Sembunyikan konsol bawah' : 'Hide bottom console'}
+            className="h-7 w-7 rounded-md flex items-center justify-center text-slate-500 hover:text-rose-500 cursor-pointer"
+          >
+            <EyeOff className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
       {state.usbMonitorStatus && (
         <div
-          className={`px-3 py-0.5 text-[11px] font-mono-code border-b border-[var(--ide-border-subtle)] ${
+          className={`px-3 py-0.5 text-[11px] font-mono-code border-b border-[var(--ide-border-subtle)] shrink-0 ${
             state.usbMonitorConnected ? 'text-emerald-500' : 'text-amber-500'
           }`}
         >
@@ -462,7 +578,10 @@ export const SerialConsolePane: React.FC = () => {
 
       {/* Body */}
       {!state.serialCollapsed && (
-        <div style={{ height: `min(${panelHeight}px, 34dvh)` }} className="w-full bg-[var(--ide-editor-bg)] overflow-hidden flex flex-col">
+        <div
+          ref={bodyRef}
+          className="flex-1 min-h-0 w-full bg-[var(--ide-editor-bg)] overflow-hidden flex flex-col"
+        >
           {state.serialTab === 'COMPILE' && (
             <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
               {!state.compileResult ? (

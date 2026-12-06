@@ -145,7 +145,7 @@ export const App: React.FC = () => {
                 </div>
               </div>
             ) : state.paneView === 'CODE' ? (
-              <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+              <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
                 <CodeEditorPane />
                 <SerialConsolePane />
               </div>
@@ -162,7 +162,7 @@ export const App: React.FC = () => {
                       ? { width: `calc(${splitRatio * 100}% - 5px)` }
                       : { height: `calc(${splitRatio * 100}% - 5px)` }
                   }
-                  className="min-w-0 min-h-0 flex flex-col overflow-hidden shrink-0"
+                  className="relative min-w-0 min-h-0 flex flex-col overflow-hidden shrink-0"
                 >
                   <CodeEditorPane />
                   <SerialConsolePane />
