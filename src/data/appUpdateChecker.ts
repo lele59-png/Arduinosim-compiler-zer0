@@ -1,8 +1,8 @@
 import type { ReleaseUpdateInfo } from '../types/models';
 
 export const DEFAULT_GITHUB_REPO = 'lele59-png/Arduinosim-compiler-zer0';
-export const INSTALLED_VERSION_NAME = '1.0.2';
-export const INSTALLED_VERSION_CODE = 3;
+export const INSTALLED_VERSION_NAME = '1.0.3';
+export const INSTALLED_VERSION_CODE = 4;
 
 export interface VersionChangelogItem {
   version: string;
@@ -14,6 +14,22 @@ export interface VersionChangelogItem {
 }
 
 export const VERSION_CHANGELOG: VersionChangelogItem[] = [
+  {
+    version: '1.0.3',
+    date: '2026-12-06',
+    titleMs: 'Penjajaran Pin Breadboard Tepat & Auto-Versi Kemas Kini',
+    titleEn: 'Exact Breadboard Pin Alignment & Auto-Increment Updates',
+    highlightsMs: [
+      'Semua komponen dan wayar dalam paparan 2D, 3D, auto-sync, dan litar contoh kini melekat tepat pada lubang breadboard tanpa tersambung terus pada objek komponen.',
+      'Pembaikan pengesan sambungan netlist supaya pin tidak bersambung tidak menunjukkan status sambungan palsu serta laluan wayar 3D/2D tidak menembusi badan komponen.',
+      'Sistem versi baharu automatik menaikkan nombor versi dan build setiap kali ada kemas kini baharu serta menyemak kemas kini secara automatik pada permulaan.',
+    ],
+    highlightsEn: [
+      'All components and wires in 2D, 3D, auto-sync, and built-in examples snap accurately onto breadboard holes without attaching directly onto component bodies.',
+      'Fixed netlist connectivity checks to prevent false-positive pin connections and routed 2D/3D wires cleanly out of breadboard sockets.',
+      'Automatic version increment system bumps the release version and build code on every new update with background startup update detection.',
+    ],
+  },
   {
     version: '1.0.2',
     date: '2026-12-06',
@@ -123,13 +139,37 @@ export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpda
     assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
   const exeAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
 
+  let remoteBuildCode: number | null = null;
+  for (const a of assets) {
+    const m = a.name?.match(/-build(\d+)/i);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n)) {
+        remoteBuildCode = remoteBuildCode === null ? n : Math.max(remoteBuildCode, n);
+      }
+    }
+  }
+  if (remoteBuildCode === null && dto.body) {
+    const bodyMatch = dto.body.match(/Build\s*#?\s*(\d+)/i);
+    if (bodyMatch) {
+      const n = Number(bodyMatch[1]);
+      if (Number.isFinite(n)) remoteBuildCode = n;
+    }
+  }
+
+  const semverCmp = compareSemVer(remoteVer, INSTALLED_VERSION_NAME);
+  const hasUpdate =
+    semverCmp > 0 ||
+    (semverCmp === 0 && remoteBuildCode !== null && remoteBuildCode > INSTALLED_VERSION_CODE);
+
   return {
     repoSlug,
     installedVersionName: INSTALLED_VERSION_NAME,
     installedVersionCode: INSTALLED_VERSION_CODE,
     latestTag: remoteTag,
     latestVersionName: remoteVer,
-    hasUpdate: compareSemVer(remoteVer, INSTALLED_VERSION_NAME) > 0,
+    latestVersionCode: remoteBuildCode,
+    hasUpdate,
     releaseUrl: dto.html_url || `https://github.com/${repoSlug}/releases/latest`,
     apkDownloadUrl: apkAsset?.browser_download_url || null,
     exeDownloadUrl: exeAsset?.browser_download_url || null,

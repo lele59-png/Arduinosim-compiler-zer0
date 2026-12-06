@@ -926,8 +926,8 @@ export const ManagersSheet: React.FC = () => {
                   <div className="p-2.5 rounded-lg bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] space-y-1.5 text-xs">
                     <div className="font-semibold">
                       {state.updateInfo.hasUpdate
-                        ? `${isMs ? 'Versi baharu tersedia' : 'Update available'}: ${state.updateInfo.latestTag}`
-                        : `${isMs ? 'Anda menggunakan versi terkini' : 'You are on the latest version'} (${state.updateInfo.latestTag})`}
+                        ? `${isMs ? 'Versi baharu tersedia' : 'Update available'}: ${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''}`
+                        : `${isMs ? 'Anda menggunakan versi terkini' : 'You are on the latest version'} (${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''})`}
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <a
@@ -948,6 +948,17 @@ export const ManagersSheet: React.FC = () => {
                         >
                           <Download className="w-3.5 h-3.5" />
                           <span>APK</span>
+                        </a>
+                      )}
+                      {state.updateInfo.exeDownloadUrl && (
+                        <a
+                          href={state.updateInfo.exeDownloadUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 text-white font-semibold"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>EXE</span>
                         </a>
                       )}
                     </div>

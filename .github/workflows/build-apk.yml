@@ -13,7 +13,107 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version_name: ${{ steps.ver.outputs.version_name }}
+      version_code: ${{ steps.ver.outputs.version_code }}
+      apk_name: ${{ steps.ver.outputs.apk_name }}
+      exe_name: ${{ steps.ver.outputs.exe_name }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Kira versi baharu automatik
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          node -e '
+          const fs = require("fs");
+          const { execSync } = require("child_process");
+
+          const parseSemVer = (s) => {
+            const nums = String(s || "").trim().replace(/^[vV]/, "").split("-")[0].split("+")[0].match(/\d+/g);
+            return [Number(nums?.[0] || 0), Number(nums?.[1] || 0), Number(nums?.[2] || 0)];
+          };
+          const cmpSemVer = (a, b) => {
+            const pa = parseSemVer(a), pb = parseSemVer(b);
+            for (let i = 0; i < 3; i++) {
+              if (pa[i] !== pb[i]) return pa[i] - pb[i];
+            }
+            return 0;
+          };
+
+          const pkgVer = JSON.parse(fs.readFileSync("package.json", "utf8")).version || "1.0.0";
+          const checkerSrc = fs.readFileSync("src/data/appUpdateChecker.ts", "utf8");
+          const baseCodeMatch = checkerSrc.match(/INSTALLED_VERSION_CODE\s*=\s*(\d+)/);
+          const baseCode = baseCodeMatch ? Number(baseCodeMatch[1]) : 1;
+
+          const tagSet = new Set();
+          try {
+            const gitTags = execSync("git tag -l \"v*\"", { encoding: "utf8" }).split(/\r?\n/).filter(Boolean);
+            for (const t of gitTags) tagSet.add(t.replace(/^[vV]/, ""));
+          } catch {}
+
+          let maxRemoteBuild = 0;
+          try {
+            const raw = execSync(`gh api "repos/${process.env.GH_REPO}/releases?per_page=30"`, { encoding: "utf8" });
+            const releases = JSON.parse(raw);
+            if (Array.isArray(releases)) {
+              for (const r of releases) {
+                if (r.tag_name) tagSet.add(String(r.tag_name).replace(/^[vV]/, ""));
+                if (r.body) {
+                  const bm = String(r.body).match(/Build\s*#?\s*(\d+)/i);
+                  if (bm) maxRemoteBuild = Math.max(maxRemoteBuild, Number(bm[1]));
+                }
+                for (const a of (r.assets || [])) {
+                  const am = String(a.name || "").match(/-build(\d+)/i);
+                  if (am) maxRemoteBuild = Math.max(maxRemoteBuild, Number(am[1]));
+                }
+              }
+            }
+          } catch {}
+
+          let maxExisting = null;
+          for (const v of tagSet) {
+            if (!maxExisting || cmpSemVer(v, maxExisting) > 0) {
+              maxExisting = v;
+            }
+          }
+
+          let nextVer = pkgVer;
+          if (maxExisting && cmpSemVer(pkgVer, maxExisting) <= 0) {
+            const p = parseSemVer(maxExisting);
+            p[2] += 1;
+            nextVer = `${p[0]}.${p[1]}.${p[2]}`;
+            while (tagSet.has(nextVer)) {
+              p[2] += 1;
+              nextVer = `${p[0]}.${p[1]}.${p[2]}`;
+            }
+          }
+
+          const runNum = Number(process.env.GITHUB_RUN_NUMBER || 1);
+          const nextCode = Math.max(runNum, baseCode, maxRemoteBuild + 1);
+
+          const out = [
+            `version_name=${nextVer}`,
+            `version_code=${nextCode}`,
+            `apk_name=ArduinoSim-Droid-${nextVer}-build${nextCode}.apk`,
+            `exe_name=ArduinoSim-Droid-Setup-${nextVer}-build${nextCode}.exe`,
+          ].join("\n") + "\n";
+
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
+          console.log("Resolved Release Version:", { pkgVer, maxExisting, nextVer, nextCode });
+          '
+
   build-apk:
+    needs: resolve-version
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -37,11 +137,18 @@ jobs:
 
       - name: Tetapkan versi & nama APK
         run: |
-          VERSION_NAME=$(node -p "require('./package.json').version")
-          VERSION_CODE=$GITHUB_RUN_NUMBER
+          VERSION_NAME="${{ needs.resolve-version.outputs.version_name }}"
+          VERSION_CODE="${{ needs.resolve-version.outputs.version_code }}"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
           echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
-          echo "APK_NAME=ArduinoSim-Droid-${VERSION_NAME}-build${VERSION_CODE}.apk" >> "$GITHUB_ENV"
+          echo "APK_NAME=${{ needs.resolve-version.outputs.apk_name }}" >> "$GITHUB_ENV"
+
+          node -e "
+          const fs = require('fs');
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          pkg.version = '$VERSION_NAME';
+          fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+          "
 
           CHECKER=src/data/appUpdateChecker.ts
           sed -i -E "s/INSTALLED_VERSION_NAME = '[^']*'/INSTALLED_VERSION_NAME = '$VERSION_NAME'/" "$CHECKER"
@@ -134,6 +241,7 @@ jobs:
           path: ${{ env.APK_NAME }}
 
   build-windows:
+    needs: resolve-version
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -154,10 +262,18 @@ jobs:
 
       - name: Tetapkan versi & nama installer
         run: |
-          VERSION_NAME=$(node -p "require('./package.json').version")
-          VERSION_CODE=$GITHUB_RUN_NUMBER
+          VERSION_NAME="${{ needs.resolve-version.outputs.version_name }}"
+          VERSION_CODE="${{ needs.resolve-version.outputs.version_code }}"
           echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-          echo "EXE_NAME=ArduinoSim-Droid-Setup-${VERSION_NAME}-build${VERSION_CODE}.exe" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "EXE_NAME=${{ needs.resolve-version.outputs.exe_name }}" >> "$GITHUB_ENV"
+
+          node -e "
+          const fs = require('fs');
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          pkg.version = '$VERSION_NAME';
+          fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
+          "
 
           CHECKER=src/data/appUpdateChecker.ts
           sed -i -E "s/INSTALLED_VERSION_NAME = '[^']*'/INSTALLED_VERSION_NAME = '$VERSION_NAME'/" "$CHECKER"
@@ -261,7 +377,7 @@ jobs:
           path: ${{ env.EXE_NAME }}
 
   publish-release:
-    needs: [build-apk, build-windows]
+    needs: [resolve-version, build-apk, build-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -271,8 +387,8 @@ jobs:
 
       - name: Tetapkan versi
         run: |
-          VERSION_NAME=$(node -p "require('./package.json').version")
-          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=${{ needs.resolve-version.outputs.version_name }}" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=${{ needs.resolve-version.outputs.version_code }}" >> "$GITHUB_ENV"
 
       - name: Muat turun APK & EXE
         uses: actions/download-artifact@v4
@@ -283,7 +399,7 @@ jobs:
       - name: Semak fail untuk release
         run: ls -l *.apk *.exe
 
-      - name: Buang asset lama untuk versi ini
+      - name: Buang asset lama untuk versi ini (jika wujud)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -302,6 +418,6 @@ jobs:
             *.exe
           make_latest: true
           body: |
-            Build #${{ github.run_number }} dari commit ${{ github.sha }}.
+            Versi v${{ env.VERSION_NAME }} (Build #${{ env.VERSION_CODE }}) dari commit ${{ github.sha }}.
             Muat turun APK untuk Android, atau installer .exe untuk Windows.
             Untuk kemas kini Android, pasang APK ini terus atas versi lama (tak perlu uninstall).

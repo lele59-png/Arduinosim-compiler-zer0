@@ -619,10 +619,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [storageFolderLinked, setStorageFolderLinked] = useState(false);
 
-  // Provision `Android/ArduinoSim Droid` storage folder on startup
+  // Provision `Android/ArduinoSim Droid` storage folder on startup & silently check for updates
   useEffect(() => {
     void ensureOpfsArduinoSimFolder();
     void hasConnectedPhoneFolder().then((ok) => setStorageFolderLinked(ok));
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      void checkLatestRelease(stateRef.current.githubRepo)
+        .then((info) => {
+          setState((s) => ({ ...s, updateInfo: info }));
+        })
+        .catch(() => {
+          // ignore offline / unpublished release errors on startup
+        });
+    }
   }, []);
 
   // Apply root theme class cleanly

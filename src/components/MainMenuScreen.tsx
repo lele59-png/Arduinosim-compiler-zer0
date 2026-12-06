@@ -1783,8 +1783,8 @@ export const MainMenuScreen: React.FC = () => {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold">
                         {state.updateInfo.hasUpdate
-                          ? `${isMs ? 'Versi Baharu Tersedia' : 'New Version Available'}: ${state.updateInfo.latestTag}`
-                          : `${isMs ? 'Anda menggunakan versi terbaru' : 'Up to date'} (${state.updateInfo.latestTag})`}
+                          ? `${isMs ? 'Versi Baharu Tersedia' : 'New Version Available'}: ${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''}`
+                          : `${isMs ? 'Anda menggunakan versi terbaru' : 'Up to date'} (${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''})`}
                       </span>
                       {state.updateInfo.publishedAt && (
                         <span className="font-mono-code text-slate-500 tabular-nums">

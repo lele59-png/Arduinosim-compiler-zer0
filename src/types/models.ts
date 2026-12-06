@@ -349,6 +349,7 @@ export interface ReleaseUpdateInfo {
   installedVersionCode: number;
   latestTag: string;
   latestVersionName: string;
+  latestVersionCode?: number | null;
   hasUpdate: boolean;
   releaseUrl: string;
   apkDownloadUrl: string | null;
