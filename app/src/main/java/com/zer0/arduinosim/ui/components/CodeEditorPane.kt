@@ -22,13 +22,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,8 +52,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -61,33 +59,16 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zer0.arduinosim.compiler.CompileError
 import com.zer0.arduinosim.model.SketchFileTab
 import com.zer0.arduinosim.model.TranslationDictionary
-import com.zer0.arduinosim.ui.theme.IdeSemanticColors
 import com.zer0.arduinosim.ui.theme.LocalIdeColors
 import com.zer0.arduinosim.ui.theme.MonoFamily
 import com.zer0.arduinosim.viewmodel.JumpToLineEvent
 import kotlin.math.roundToInt
-
-private val ARDUINO_KEYWORDS = setOf(
-    "void", "int", "long", "unsigned", "float", "double", "char", "byte", "boolean", "bool",
-    "String", "const", "static", "if", "else", "for", "while", "do", "switch", "case",
-    "default", "break", "continue", "return", "true", "false", "HIGH", "LOW", "INPUT",
-    "OUTPUT", "INPUT_PULLUP", "LED_BUILTIN", "struct", "class", "sizeof"
-)
-
-private val ARDUINO_API = setOf(
-    "setup", "loop", "pinMode", "digitalWrite", "digitalRead", "analogWrite", "analogRead",
-    "dacWrite", "delay", "delayMicroseconds", "millis", "micros", "tone", "noTone", "map",
-    "constrain", "min", "max", "abs", "Serial", "print", "println", "begin", "available",
-    "read", "Wire", "Servo", "attach", "write", "LiquidCrystal_I2C", "LiquidCrystal",
-    "Adafruit_SSD1306", "DHT", "readTemperature", "readHumidity", "pulseIn", "shiftOut"
-)
 
 private val AUTOCOMPLETE_WORDS = listOf(
     "setup()", "loop()", "pinMode(", "digitalWrite(", "digitalRead(",
@@ -96,11 +77,6 @@ private val AUTOCOMPLETE_WORDS = listOf(
     "Wire.begin();", "Servo", "LiquidCrystal_I2C",
     "HIGH", "LOW", "OUTPUT", "INPUT", "INPUT_PULLUP", "LED_BUILTIN",
     "map(", "constrain(", "tone(", "noTone("
-)
-
-private val TOKEN_REGEX = Regex(
-    """//[^\n]*|/\*[\s\S]*?\*/|^#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b""",
-    RegexOption.MULTILINE
 )
 
 @Composable
@@ -212,43 +188,18 @@ fun CodeEditorPane(
         map
     }
 
-    val highlightTransformation = remember(ideColors, errorLines, code) {
+    val activeSearchQuery = if (showFindBar) findQuery else ""
+    val activeCursorPos = tfValue.selection.start
+    val highlightTransformation = remember(ideColors, errorLines, activeSearchQuery, activeCursorPos) {
         VisualTransformation { text ->
-            val builder = AnnotatedString.Builder(text.text)
-            TOKEN_REGEX.findAll(text.text).forEach { match ->
-                val tok = match.value
-                val style = when {
-                    tok.startsWith("//") || tok.startsWith("/*") -> SpanStyle(color = ideColors.syntaxComment)
-                    tok.startsWith("#") -> SpanStyle(color = ideColors.syntaxPreproc, fontWeight = FontWeight.Medium)
-                    tok.startsWith("\"") || tok.startsWith("'") -> SpanStyle(color = ideColors.syntaxString)
-                    tok.first().isDigit() -> SpanStyle(color = ideColors.syntaxNumber)
-                    tok in ARDUINO_KEYWORDS -> SpanStyle(color = ideColors.syntaxKeyword, fontWeight = FontWeight.SemiBold)
-                    tok in ARDUINO_API -> SpanStyle(color = ideColors.syntaxApi, fontWeight = FontWeight.Medium)
-                    else -> null
-                }
-                if (style != null) {
-                    builder.addStyle(style, match.range.first, match.range.last + 1)
-                }
-            }
-            if (errorLines.isNotEmpty()) {
-                var start = 0
-                text.text.split('\n').forEachIndexed { idx, lineStr ->
-                    val ln = idx + 1
-                    val end = start + lineStr.length
-                    if (ln in errorLines && end > start) {
-                        builder.addStyle(
-                            SpanStyle(
-                                textDecoration = TextDecoration.Underline,
-                                background = ideColors.danger.copy(alpha = 0.16f)
-                            ),
-                            start,
-                            end
-                        )
-                    }
-                    start = end + 1
-                }
-            }
-            TransformedText(builder.toAnnotatedString(), OffsetMapping.Identity)
+            val highlighted = ArduinoCppHighlighter.highlight(
+                code = text.text,
+                colors = ideColors,
+                errorLines = errorLines,
+                findQuery = activeSearchQuery,
+                cursorPos = activeCursorPos
+            )
+            TransformedText(highlighted, OffsetMapping.Identity)
         }
     }
 
@@ -589,7 +540,7 @@ fun CodeEditorPane(
                                 )
                                 if (hasFold) {
                                     Icon(
-                                        imageVector = if (isFolded) Icons.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
+                                        imageVector = if (isFolded) Icons.AutoMirrored.Filled.KeyboardArrowRight else Icons.Filled.KeyboardArrowDown,
                                         contentDescription = if (isFolded) t.unfoldBlock else t.foldBlock,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                         modifier = Modifier
@@ -613,7 +564,13 @@ fun CodeEditorPane(
                         BasicTextField(
                             value = tfValue,
                             onValueChange = { next ->
-                                applyCodeUpdate(next.text, next.selection.start)
+                                if (next.text != code) {
+                                    undoStack.add(code)
+                                    if (undoStack.size > 50) undoStack.removeAt(0)
+                                    redoStack.clear()
+                                    onCodeChange(activeFileIndex, next.text)
+                                }
+                                tfValue = next
                             },
                             textStyle = TextStyle(
                                 fontFamily = MonoFamily,
