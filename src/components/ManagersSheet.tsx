@@ -1,0 +1,884 @@
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  Cpu,
+  Download,
+  ExternalLink,
+  Folder,
+  FolderOpen,
+  Plus,
+  Puzzle,
+  RefreshCw,
+  Search,
+  Settings,
+  Smartphone,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { detectIncludesInCode } from '../data/defaultLibraries';
+import { useIde } from '../state/useIdeStore';
+
+const DEFAULT_PLUGIN_JSON = `{
+  "id": "custom_uv_sensor",
+  "name": "UV Light Sensor",
+  "nameMs": "Sensor UV Cahaya",
+  "category": "Sensors",
+  "model": "ldr",
+  "width": 52,
+  "height": 42,
+  "pins": [
+    { "name": "VCC", "type": "power", "x": 10, "y": 38 },
+    { "name": "SIG", "type": "analog", "x": 26, "y": 38 },
+    { "name": "GND", "type": "ground", "x": 42, "y": 38 }
+  ]
+}`;
+
+const DEFAULT_PLUGIN_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 52 42" width="52" height="42">
+  <rect x="2" y="2" width="48" height="30" rx="6" fill="#6d28d9"/>
+  <circle cx="26" cy="17" r="9" fill="#c4b5fd"/>
+</svg>`;
+
+export const ManagersSheet: React.FC = () => {
+  const {
+    state,
+    selectedBoard,
+    t,
+    examples,
+    setActiveModal,
+    selectBoard,
+    requestLoadExample,
+    requestLoadRecent,
+    requestCreateNewSketch,
+    saveSimulatorToApk,
+    saveSimulatorToStorageFolder,
+    deleteSavedSketch,
+    exportCurrentSketchZip,
+    toggleInstallLibrary,
+    updateLibrary,
+    importLibraryZip,
+    registerCustomPlugin,
+    setLang,
+    setTheme,
+    setFontSize,
+    setLayoutMode,
+    setBuzzerAudio,
+    setGithubRepo,
+    checkForAppUpdates,
+  } = useIde();
+
+  const [boardSearch, setBoardSearch] = useState('');
+  const [boardFamily, setBoardFamily] = useState('ALL');
+  const [inspectBoardId, setInspectBoardId] = useState<string | null>(null);
+
+  const [libSearch, setLibSearch] = useState('');
+  const [libFilter, setLibFilter] = useState<'ALL' | 'SIMULATED' | 'STUB' | 'UNSUPPORTED'>('ALL');
+  const [libMessage, setLibMessage] = useState<string | null>(null);
+  const zipInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [newProjectName, setNewProjectName] = useState('');
+  const [exampleFilterBoard, setExampleFilterBoard] = useState('ALL');
+
+  const [pluginJson, setPluginJson] = useState(DEFAULT_PLUGIN_JSON);
+  const [pluginSvg, setPluginSvg] = useState(DEFAULT_PLUGIN_SVG);
+  const [pluginFeedback, setPluginFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  const [repoInput, setRepoInput] = useState(state.githubRepo);
+
+  const isMs = state.lang === 'ms';
+
+  const detectedHeaders = useMemo(() => {
+    const combined = state.files.map((f) => f.content).join('\n');
+    return detectIncludesInCode(combined);
+  }, [state.files]);
+
+  if (!state.activeModal) return null;
+
+  const modalTitle =
+    state.activeModal === 'BOARDS'
+      ? t.boardsTitle
+      : state.activeModal === 'LIBRARIES'
+      ? t.libsTitle
+      : state.activeModal === 'SKETCHES'
+      ? t.sketchesTitle
+      : state.activeModal === 'PLUGINS'
+      ? t.pluginsTitle
+      : t.settingsTitle;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+      <div className="w-full max-w-4xl max-h-[90vh] rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-2xl flex flex-col overflow-hidden">
+        {/* Modal Header */}
+        <div className="shrink-0 px-4 py-3 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {state.activeModal === 'BOARDS' && <Cpu className="w-5 h-5 text-teal-500 shrink-0" />}
+            {state.activeModal === 'LIBRARIES' && <BookOpen className="w-5 h-5 text-teal-500 shrink-0" />}
+            {state.activeModal === 'SKETCHES' && <FolderOpen className="w-5 h-5 text-teal-500 shrink-0" />}
+            {state.activeModal === 'PLUGINS' && <Puzzle className="w-5 h-5 text-teal-500 shrink-0" />}
+            {state.activeModal === 'SETTINGS' && <Settings className="w-5 h-5 text-teal-500 shrink-0" />}
+            <h2 className="font-bold text-base truncate">{modalTitle}</h2>
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {(['BOARDS', 'LIBRARIES', 'SKETCHES', 'PLUGINS', 'SETTINGS'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setActiveModal(tab)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer hidden md:inline-flex ${
+                  state.activeModal === tab
+                    ? 'bg-teal-600 text-white'
+                    : 'text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+                }`}
+              >
+                {tab === 'BOARDS'
+                  ? t.navBoards
+                  : tab === 'LIBRARIES'
+                  ? t.navLibraries
+                  : tab === 'SKETCHES'
+                  ? t.navSketches
+                  : tab === 'PLUGINS'
+                  ? t.navPlugins
+                  : t.navSettings}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => setActiveModal(null)}
+              className="p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800/70 cursor-pointer"
+              aria-label={t.close}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Modal Body */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-sm">
+          {/* ================= BOARDS ================= */}
+          {state.activeModal === 'BOARDS' && (
+            <>
+              <p className="text-xs text-slate-500">{t.boardsSubtitle}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={boardSearch}
+                    onChange={(e) => setBoardSearch(e.target.value)}
+                    placeholder={isMs ? 'Cari board, MCU, FQBN...' : 'Search boards, MCU, FQBN...'}
+                    className="w-full h-9 pl-9 pr-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
+                  />
+                </div>
+                {['ALL', 'avr', 'esp32', 'esp8266', 'arm', 'rp2040'].map((fam) => (
+                  <button
+                    key={fam}
+                    type="button"
+                    onClick={() => setBoardFamily(fam)}
+                    className={`h-8 px-2.5 rounded-lg text-xs font-mono-code cursor-pointer ${
+                      boardFamily === fam
+                        ? 'bg-teal-600 text-white font-semibold'
+                        : 'bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]'
+                    }`}
+                  >
+                    {fam.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {state.boards
+                  .filter((b) => {
+                    if (boardFamily !== 'ALL' && b.family !== boardFamily && b.id !== boardFamily) {
+                      return false;
+                    }
+                    const q = boardSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      b.name.toLowerCase().includes(q) ||
+                      b.mcu.toLowerCase().includes(q) ||
+                      b.fqbn.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((b) => {
+                    const active = b.id === selectedBoard.id;
+                    const inspected = inspectBoardId === b.id;
+                    return (
+                      <div
+                        key={b.id}
+                        className={`p-3 rounded-xl border transition-colors ${
+                          active
+                            ? 'border-teal-500 bg-teal-500/8'
+                            : 'border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)]'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-sm flex items-center gap-2">
+                              <span>{b.name}</span>
+                              {active && (
+                                <span className="px-1.5 py-0.5 rounded bg-teal-600 text-white text-[10px]">
+                                  {t.boardSelected}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] font-mono-code text-slate-500 mt-0.5">
+                              {b.mcu} · {b.fqbn}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              selectBoard(b.id);
+                              setActiveModal(null);
+                            }}
+                            className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                              active
+                                ? 'bg-teal-600 text-white'
+                                : 'bg-teal-500/15 text-teal-600 dark:text-teal-300 hover:bg-teal-500/25'
+                            }`}
+                          >
+                            {active ? <Check className="w-3.5 h-3.5 inline mr-1" /> : null}
+                            {active ? t.boardSelected : t.selectBoard}
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2 mt-2.5 text-[11px] font-mono-code text-slate-600 dark:text-slate-300">
+                          <div>Flash: {b.flashKB}KB</div>
+                          <div>SRAM: {b.sramKB}KB</div>
+                          <div>{b.voltage}V · {Math.round(b.clockHz / 1e6)}MHz</div>
+                        </div>
+
+                        <div className="mt-2 flex items-center justify-between">
+                          <button
+                            type="button"
+                            onClick={() => setInspectBoardId(inspected ? null : b.id)}
+                            className="text-[11px] text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                          >
+                            {inspected ? t.close : t.jsonSpec}
+                          </button>
+                          <span className="text-[10.5px] text-slate-500">
+                            D:{b.digitalPins.length} · A:{b.analogPins.length} · PWM:{b.pwmPins.length}
+                          </span>
+                        </div>
+
+                        {inspected && (
+                          <pre className="mt-2 p-2 rounded-lg bg-slate-950 text-emerald-300 text-[10.5px] font-mono-code overflow-x-auto max-h-40">
+                            {JSON.stringify(b, null, 2)}
+                          </pre>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </>
+          )}
+
+          {/* ================= LIBRARIES ================= */}
+          {state.activeModal === 'LIBRARIES' && (
+            <>
+              <p className="text-xs text-slate-500">{t.libsSubtitle}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-[180px]">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={libSearch}
+                    onChange={(e) => setLibSearch(e.target.value)}
+                    placeholder={t.libsSearchPlaceholder}
+                    className="w-full h-9 pl-9 pr-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
+                  />
+                </div>
+                <input
+                  ref={zipInputRef}
+                  type="file"
+                  accept=".zip"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const res = await importLibraryZip(file);
+                    setLibMessage(res.ok ? `${t.zipInstalled} (${res.lib.name})` : `${t.zipInvalid} ${res.error}`);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => zipInputRef.current?.click()}
+                  className="h-9 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{t.uploadZip}</span>
+                </button>
+              </div>
+
+              {libMessage && (
+                <div className="px-3 py-2 rounded-lg bg-teal-500/15 text-teal-600 dark:text-teal-300 text-xs font-medium">
+                  {libMessage}
+                </div>
+              )}
+
+              {detectedHeaders.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="text-slate-500">{t.detectedIncludes}:</span>
+                  {detectedHeaders.map((h) => (
+                    <span
+                      key={h}
+                      className="px-2 py-0.5 rounded bg-teal-500/15 text-teal-600 dark:text-teal-300 font-mono-code text-[11px]"
+                    >
+                      #{h}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ['ALL', t.filterAll],
+                    ['SIMULATED', t.filterSimulated],
+                    ['STUB', t.filterStub],
+                    ['UNSUPPORTED', t.filterUnsupported],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setLibFilter(id)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                      libFilter === id
+                        ? 'bg-teal-600 text-white'
+                        : 'bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-2">
+                {state.libraries
+                  .filter((lib) => {
+                    if (libFilter !== 'ALL' && lib.simStatus !== libFilter) return false;
+                    const q = libSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      lib.name.toLowerCase().includes(q) ||
+                      lib.headers.some((h) => h.toLowerCase().includes(q))
+                    );
+                  })
+                  .map((lib) => {
+                    const inUse = lib.headers.some((h) =>
+                      detectedHeaders.some((dh) => dh.toLowerCase() === h.toLowerCase())
+                    );
+                    const hasUpdate = Boolean(lib.availableVersion && lib.availableVersion !== lib.version);
+                    return (
+                      <div
+                        key={lib.id}
+                        className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-sm">{lib.name}</span>
+                            <span className="text-[11px] font-mono-code text-slate-500">v{lib.version}</span>
+                            {inUse && (
+                              <span className="px-1.5 py-0.5 rounded bg-teal-600 text-white text-[10px] font-mono-code">
+                                IN USE
+                              </span>
+                            )}
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                lib.simStatus === 'SIMULATED'
+                                  ? 'bg-emerald-500/15 text-emerald-500'
+                                  : lib.simStatus === 'STUB'
+                                  ? 'bg-amber-500/15 text-amber-500'
+                                  : 'bg-rose-500/15 text-rose-500'
+                              }`}
+                            >
+                              {lib.simStatus === 'SIMULATED'
+                                ? t.statusSimulated
+                                : lib.simStatus === 'STUB'
+                                ? t.statusStub
+                                : t.statusUnsupported}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500">
+                            {isMs ? lib.descriptionMs : lib.descriptionEn}
+                          </p>
+                          <div className="text-[11px] font-mono-code text-slate-400">
+                            {lib.headers.join(', ')} · {lib.author}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {hasUpdate && lib.installed && (
+                            <button
+                              type="button"
+                              onClick={() => updateLibrary(lib.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              {t.update} ({lib.availableVersion})
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleInstallLibrary(lib.id)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                              lib.installed
+                                ? 'bg-rose-500/15 text-rose-500 hover:bg-rose-500/25'
+                                : 'bg-teal-600 hover:bg-teal-500 text-white'
+                            }`}
+                          >
+                            {lib.installed ? t.remove : t.install}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </>
+          )}
+
+          {/* ================= SKETCHES & EXAMPLES ================= */}
+          {state.activeModal === 'SKETCHES' && (
+            <>
+              <p className="text-xs text-slate-500">{t.sketchesSubtitle}</p>
+
+              {/* Action Bar: New + Save Targets + Export ZIP */}
+              <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2.5">
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="text"
+                    value={newProjectName}
+                    onChange={(e) => setNewProjectName(e.target.value)}
+                    placeholder={t.newSketchName}
+                    className="flex-1 min-w-[160px] h-8 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs font-mono-code"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      requestCreateNewSketch(newProjectName || t.newSketchName);
+                      setNewProjectName('');
+                      setActiveModal(null);
+                    }}
+                    className="h-8 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{t.newSketch}</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => saveSimulatorToApk()}
+                    className="h-8 px-3 rounded-lg bg-teal-500/15 text-teal-600 dark:text-teal-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>{isMs ? 'Simpan di APK' : 'Save in APK'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => saveSimulatorToStorageFolder()}
+                    className="h-8 px-3 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Folder className="w-3.5 h-3.5" />
+                    <span>{isMs ? 'Simpan di arduinosim/' : 'Save in arduinosim/'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void exportCurrentSketchZip()}
+                    className="h-8 px-3 rounded-lg bg-slate-200/70 dark:bg-slate-800/70 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{t.exportZip}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Saved & Unsaved Projects */}
+              {state.discardedUnsavedSketches.length > 0 && (
+                <div className="space-y-1.5">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-amber-500">
+                    {isMs ? 'Sesi Belum Disimpan' : 'Unsaved / Discarded Sessions'}
+                  </h3>
+                  {state.discardedUnsavedSketches.map((sk) => (
+                    <div
+                      key={sk.id}
+                      className="p-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-xs truncate">{sk.name}</div>
+                        <div className="text-[10.5px] font-mono-code text-slate-500">
+                          {new Date(sk.updatedAt).toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            requestLoadRecent(sk);
+                            setActiveModal(null);
+                          }}
+                          className="px-2.5 py-1 rounded bg-teal-600 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          {t.openRecent}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteSavedSketch(sk)}
+                          className="p-1.5 rounded text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(state.recentSketches.length > 0 || state.storageSketches.length > 0) && (
+                <div className="space-y-1.5">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">{t.recent}</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {[...state.storageSketches, ...state.recentSketches].map((sk) => (
+                      <div
+                        key={sk.id}
+                        className="p-2.5 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-xs truncate">{sk.name}</div>
+                          <div className="text-[10.5px] font-mono-code text-slate-500 truncate">
+                            {sk.storagePath ?? 'APK'} · {sk.boardId}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              requestLoadRecent(sk);
+                              setActiveModal(null);
+                            }}
+                            className="px-2.5 py-1 rounded bg-teal-600 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            {t.openRecent}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteSavedSketch(sk)}
+                            className="p-1.5 rounded text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Built-in Examples */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">{t.examples}</h3>
+                  <div className="flex gap-1">
+                    {['ALL', 'uno', 'esp32', 'mega2560'].map((bf) => (
+                      <button
+                        key={bf}
+                        type="button"
+                        onClick={() => setExampleFilterBoard(bf)}
+                        className={`px-2 py-0.5 rounded text-[11px] font-mono-code cursor-pointer ${
+                          exampleFilterBoard === bf
+                            ? 'bg-teal-600 text-white'
+                            : 'bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]'
+                        }`}
+                      >
+                        {bf.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {examples
+                    .filter(
+                      (ex) =>
+                        exampleFilterBoard === 'ALL' ||
+                        ex.boardId === exampleFilterBoard ||
+                        ex.boardIds.includes(exampleFilterBoard)
+                    )
+                    .map((ex) => (
+                      <div
+                        key={ex.id}
+                        className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex flex-col justify-between gap-2"
+                      >
+                        <div>
+                          <div className="font-bold text-xs">{isMs ? ex.titleMs : ex.titleEn}</div>
+                          <p className="text-[11.5px] text-slate-500 mt-0.5">
+                            {isMs ? ex.descriptionMs : ex.descriptionEn}
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-between pt-1">
+                          <span className="text-[10.5px] font-mono-code text-slate-400">
+                            {ex.boardId} · {ex.circuit.components.length} parts
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              requestLoadExample(ex);
+                              setActiveModal(null);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            {t.loadExample}
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* ================= CUSTOM COMPONENT PLUGINS ================= */}
+          {state.activeModal === 'PLUGINS' && (
+            <>
+              <p className="text-xs text-slate-500">{t.pluginsSubtitle}</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold">{t.jsonLabel}</label>
+                  <textarea
+                    value={pluginJson}
+                    onChange={(e) => setPluginJson(e.target.value)}
+                    rows={12}
+                    spellCheck={false}
+                    className="w-full p-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold">{t.svgLabel}</label>
+                  <textarea
+                    value={pluginSvg}
+                    onChange={(e) => setPluginSvg(e.target.value)}
+                    rows={12}
+                    spellCheck={false}
+                    className="w-full p-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs"
+                  />
+                </div>
+              </div>
+
+              {pluginFeedback && (
+                <div
+                  className={`px-3 py-2 rounded-lg text-xs flex items-center gap-2 ${
+                    pluginFeedback.ok
+                      ? 'bg-emerald-500/15 text-emerald-500'
+                      : 'bg-rose-500/15 text-rose-500'
+                  }`}
+                >
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{pluginFeedback.msg}</span>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const res = registerCustomPlugin(pluginJson, pluginSvg);
+                  if (res.ok) {
+                    setPluginFeedback({ ok: true, msg: `${t.pluginAdded} (${res.def.name})` });
+                  } else {
+                    setPluginFeedback({ ok: false, msg: `${t.pluginError} ${res.error}` });
+                  }
+                }}
+                className="px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                {t.registerPlugin}
+              </button>
+            </>
+          )}
+
+          {/* ================= SETTINGS & UPDATES ================= */}
+          {state.activeModal === 'SETTINGS' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+                  <div className="text-xs font-semibold">{t.language}</div>
+                  <div className="flex gap-2">
+                    {(
+                      [
+                        ['ms', 'Bahasa Melayu'],
+                        ['en', 'English'],
+                      ] as const
+                    ).map(([code, label]) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => setLang(code)}
+                        className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          state.lang === code
+                            ? 'bg-teal-600 text-white'
+                            : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+                  <div className="text-xs font-semibold">{t.theme}</div>
+                  <div className="flex gap-2">
+                    {(
+                      [
+                        ['DARK', t.dark],
+                        ['LIGHT', t.light],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setTheme(mode)}
+                        className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          state.theme === mode
+                            ? 'bg-teal-600 text-white'
+                            : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+                  <div className="text-xs font-semibold">
+                    {t.fontSize}: {state.fontSize}px
+                  </div>
+                  <input
+                    type="range"
+                    min={11}
+                    max={20}
+                    value={state.fontSize}
+                    onChange={(e) => setFontSize(Number(e.target.value))}
+                    className="w-full accent-teal-500"
+                  />
+                </div>
+
+                <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+                  <div className="text-xs font-semibold">{t.layoutMode}</div>
+                  <div className="flex gap-2">
+                    {(
+                      [
+                        ['TABLET', t.tabletMode],
+                        ['PHONE', t.phoneMode],
+                      ] as const
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setLayoutMode(mode)}
+                        className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          state.layoutMode === mode
+                            ? 'bg-teal-600 text-white'
+                            : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <label className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between cursor-pointer">
+                <span className="text-xs font-semibold">{t.buzzerSound}</span>
+                <input
+                  type="checkbox"
+                  checked={state.buzzerAudio}
+                  onChange={(e) => setBuzzerAudio(e.target.checked)}
+                  className="w-4 h-4 accent-teal-500"
+                />
+              </label>
+
+              {/* GitHub Update Checker */}
+              <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold">
+                    {isMs ? 'Kemas Kini GitHub Releases' : 'GitHub Releases Update'}
+                  </span>
+                  <span className="text-[11px] font-mono-code text-slate-500">
+                    v{state.installedVersionName}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={repoInput}
+                    onChange={(e) => setRepoInput(e.target.value)}
+                    onBlur={() => setGithubRepo(repoInput)}
+                    className="flex-1 h-8 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={state.updateChecking}
+                    onClick={() => {
+                      setGithubRepo(repoInput);
+                      void checkForAppUpdates(repoInput);
+                    }}
+                    className="h-8 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${state.updateChecking ? 'animate-spin' : ''}`} />
+                    <span>{isMs ? 'Semak' : 'Check'}</span>
+                  </button>
+                </div>
+
+                {state.updateError && (
+                  <p className="text-xs text-rose-500">{state.updateError}</p>
+                )}
+
+                {state.updateInfo && (
+                  <div className="p-2.5 rounded-lg bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] space-y-1.5 text-xs">
+                    <div className="font-semibold">
+                      {state.updateInfo.hasUpdate
+                        ? `${isMs ? 'Versi baharu tersedia' : 'Update available'}: ${state.updateInfo.latestTag}`
+                        : `${isMs ? 'Anda menggunakan versi terkini' : 'You are on the latest version'} (${state.updateInfo.latestTag})`}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href={state.updateInfo.releaseUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-600 text-white font-semibold"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>GitHub Releases</span>
+                      </a>
+                      {state.updateInfo.apkDownloadUrl && (
+                        <a
+                          href={state.updateInfo.apkDownloadUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 text-white font-semibold"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>APK</span>
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Engine Architecture Info */}
+              <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-1">
+                <div className="text-xs font-bold">{t.archTitle}</div>
+                <p className="text-xs text-slate-500 leading-relaxed">{t.archSummary}</p>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
