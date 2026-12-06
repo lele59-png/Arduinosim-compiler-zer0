@@ -8,7 +8,13 @@ import {
   type SketchFileTab,
   type WireConnection,
 } from '../types/models';
-import { findFreeBreadboardPlacement, getBoardPins } from './breadboardLayout';
+import {
+  findFreeBreadboardPlacement,
+  findNearestBreadboardHole,
+  findOpenHoleOnStrip,
+  getBoardPins,
+  getRotatedComponentPinPos,
+} from './breadboardLayout';
 
 interface PlannedPart {
   key: string;
@@ -404,6 +410,7 @@ export function synthesizeCircuit(
 
   const placed: PlacedComponent[] = [];
   const wires: WireConnection[] = [];
+  const occupiedHoleRefs = new Set<string>();
   const boardPins = getBoardPins(board);
   const hasBoardPin = (name: string) =>
     boardPins.some(
@@ -417,24 +424,60 @@ export function synthesizeCircuit(
       : '3.3V';
 
   let wireIdx = 1;
-  const connect = (fromRef: string, boardPinName: string, color: string) => {
-    let targetPin: string | undefined;
-    if (boardPinName === 'GND') {
-      targetPin = 'GND';
-    } else if (boardPinName === '5V' || boardPinName === 'VCC') {
-      targetPin = powerPin;
-    } else {
-      targetPin = boardPins.find(
-        (p) => p.pinName.toUpperCase() === boardPinName.toUpperCase()
-      )?.pinName;
-    }
-    if (!targetPin) return;
+  const addWireSafe = (fromRef: string, toRef: string, color: string) => {
+    if (fromRef === toRef) return;
     wires.push({
       id: `autosync_w_${wireIdx++}`,
       fromRef,
-      toRef: `board:${targetPin}`,
+      toRef,
       color,
     });
+  };
+
+  let topGndFed = false;
+  let topVccFed = false;
+  let botGndBridged = false;
+  let botVccBridged = false;
+  const botRows = new Set(['F', 'G', 'H', 'I', 'J']);
+
+  const ensureTopGndRail = () => {
+    if (topGndFed) return;
+    topGndFed = true;
+    occupiedHoleRefs.add('bb:TN_1');
+    addWireSafe('board:GND', 'bb:TN_1', '#1e293b');
+  };
+
+  const ensureTopVccRail = () => {
+    if (topVccFed) return;
+    topVccFed = true;
+    occupiedHoleRefs.add('bb:TP_1');
+    addWireSafe(`board:${powerPin}`, 'bb:TP_1', '#ef4444');
+  };
+
+  const ensureBotGndRail = () => {
+    ensureTopGndRail();
+    if (botGndBridged) return;
+    botGndBridged = true;
+    occupiedHoleRefs.add('bb:TN_29');
+    occupiedHoleRefs.add('bb:BN_29');
+    addWireSafe('bb:TN_29', 'bb:BN_29', '#1e293b');
+  };
+
+  const ensureBotVccRail = () => {
+    ensureTopVccRail();
+    if (botVccBridged) return;
+    botVccBridged = true;
+    occupiedHoleRefs.add('bb:TP_30');
+    occupiedHoleRefs.add('bb:BP_30');
+    addWireSafe('bb:TP_30', 'bb:BP_30', '#ef4444');
+  };
+
+  const resolveBoardPinName = (boardPinName: string): string | undefined => {
+    if (boardPinName === 'GND') return 'GND';
+    if (boardPinName === '5V' || boardPinName === 'VCC') return powerPin;
+    return boardPins.find(
+      (p) => p.pinName.toUpperCase() === boardPinName.toUpperCase()
+    )?.pinName;
   };
 
   plan.forEach((part, idx) => {
@@ -443,7 +486,7 @@ export function synthesizeCircuit(
     const [x, y] = findFreeBreadboardPlacement(def, placed, definitions);
     const instanceId = `autosync_${part.defId}_${idx + 1}`;
     const params = part.extraParams ?? def.params;
-    placed.push({
+    const comp: PlacedComponent = {
       instanceId,
       defId: def.id,
       x,
@@ -451,9 +494,20 @@ export function synthesizeCircuit(
       rotation: 0,
       params,
       runtimeState: defaultRuntimeState(params),
-    });
+    };
+    placed.push(comp);
+
+    // Reserve holes directly occupied by component pins
+    for (const p of def.pins) {
+      const [px, py] = getRotatedComponentPinPos(comp, def, p.name);
+      const hole = findNearestBreadboardHole(px, py, 2.0);
+      if (hole) occupiedHoleRefs.add(hole.ref);
+    }
 
     for (const [compPin, bPin] of part.pinBindings) {
+      const targetPin = resolveBoardPinName(bPin);
+      if (!targetPin) continue;
+
       const color =
         bPin === 'GND'
           ? '#1e293b'
@@ -464,7 +518,44 @@ export function synthesizeCircuit(
           : compPin === 'SCL' || compPin === 'SCK'
           ? '#eab308'
           : '#22c55e';
-      connect(`${instanceId}:${compPin}`, bPin, color);
+
+      const [px, py] = getRotatedComponentPinPos(comp, def, compPin);
+      const pinHole = findNearestBreadboardHole(px, py, 2.0);
+
+      if (pinHole) {
+        const openHole = findOpenHoleOnStrip(pinHole.ref, occupiedHoleRefs, true) ?? pinHole;
+        occupiedHoleRefs.add(openHole.ref);
+
+        if (bPin === 'GND') {
+          if (botRows.has(pinHole.rowLabel)) {
+            ensureBotGndRail();
+            const railRef = `bb:BN_${pinHole.col}`;
+            occupiedHoleRefs.add(railRef);
+            addWireSafe(openHole.ref, railRef, color);
+          } else {
+            ensureTopGndRail();
+            const railRef = `bb:TN_${pinHole.col}`;
+            occupiedHoleRefs.add(railRef);
+            addWireSafe(openHole.ref, railRef, color);
+          }
+        } else if (bPin === '5V' || bPin === '3.3V' || bPin === 'VCC') {
+          if (botRows.has(pinHole.rowLabel)) {
+            ensureBotVccRail();
+            const railRef = `bb:BP_${pinHole.col}`;
+            occupiedHoleRefs.add(railRef);
+            addWireSafe(openHole.ref, railRef, color);
+          } else {
+            ensureTopVccRail();
+            const railRef = `bb:TP_${pinHole.col}`;
+            occupiedHoleRefs.add(railRef);
+            addWireSafe(openHole.ref, railRef, color);
+          }
+        } else {
+          addWireSafe(openHole.ref, `board:${targetPin}`, color);
+        }
+      } else {
+        addWireSafe(`${instanceId}:${compPin}`, `board:${targetPin}`, color);
+      }
     }
   });
 

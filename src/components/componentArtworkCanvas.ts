@@ -423,8 +423,23 @@ export function getWireBezierControlPoint(
 ): [number, number] {
   const mx = (x1 + x2) / 2;
   const my = (y1 + y2) / 2;
-  const dist = Math.hypot(x2 - x1, y2 - y1);
-  const arch = Math.min(72, Math.max(18, dist * 0.24));
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const dist = Math.hypot(dx, dy);
+
+  // Short vertical jumpers (column to power rail, or across ravine) bow cleanly sideways
+  if (Math.abs(dx) < 12) {
+    const side = dy >= 0 ? 11 : -11;
+    return [mx + side, my];
+  }
+
+  // Wires fully in the lower breadboard half bow downward to avoid crossing upper components
+  if (y1 > BB_ORIGIN_Y + 132 && y2 > BB_ORIGIN_Y + 132) {
+    const archDown = Math.min(44, Math.max(14, dist * 0.2));
+    return [mx, my + archDown];
+  }
+
+  const arch = Math.min(68, Math.max(18, dist * 0.22));
   return [mx, my - arch];
 }
 
@@ -548,24 +563,26 @@ export function drawPlacedComponent(
     const [px, py] = getRotatedComponentPinPos(comp, def, p.name);
     const ref = `${comp.instanceId}:${p.name}`;
     const info = netlist.getRefInfo(ref);
-    const isStart = activeWireFromRef === ref;
-    const isHover = hoveredPinRef === ref;
     const hole = findHoleUnderPin(px, py);
+    const isStart = activeWireFromRef === ref || (hole ? activeWireFromRef === hole.ref : false);
+    const isHover = hoveredPinRef === ref || (hole ? hoveredPinRef === hole.ref : false);
 
-    // Pin lead pad
+    // Pin lead pad (compact metal pin tip when seated in breadboard hole; full pad when floating off-breadboard)
     ctx.save();
     ctx.fillStyle = info.shortCircuit
       ? '#f43f5e'
       : info.voltage !== null && info.voltage > 0.5
       ? '#fbbf24'
-      : info.connected || hole
+      : info.connected
       ? '#2dd4bf'
+      : hole
+      ? '#cbd5e1'
       : '#64748b';
     ctx.beginPath();
-    ctx.arc(px, py, selected ? 4 : 3.2, 0, Math.PI * 2);
+    ctx.arc(px, py, hole ? (selected ? 3.1 : 2.3) : selected ? 4 : 3.2, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 1;
+    ctx.lineWidth = hole ? 0.8 : 1;
     ctx.stroke();
 
     if (isStart || isHover) {
@@ -592,8 +609,8 @@ export function drawPlacedComponent(
   }
 }
 
-function findHoleUnderPin(px: number, py: number): boolean {
-  return BREADBOARD_HOLES.some((h) => Math.hypot(h.x - px, h.y - py) <= 9.5);
+function findHoleUnderPin(px: number, py: number) {
+  return BREADBOARD_HOLES.find((h) => Math.hypot(h.x - px, h.y - py) <= 3.5);
 }
 
 function drawComponentBody(
@@ -605,6 +622,20 @@ function drawComponentBody(
   const w = def.width;
   const h = def.height;
   const model = def.model;
+
+  const drawBottomLeads = (fromY: number, strokeWidth = 2.2) => {
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = strokeWidth;
+    ctx.lineCap = 'round';
+    for (const p of def.pins) {
+      if (p.y >= fromY) {
+        ctx.beginPath();
+        ctx.moveTo(p.x, fromY);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+      }
+    }
+  };
 
   if (model === 'led') {
     const colorHex = parseHexColor(comp.params.color ?? def.params.color, '#ef4444');
@@ -700,9 +731,27 @@ function drawComponentBody(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     ctx.fillText(ohms >= 1000 ? `${(ohms / 1000).toFixed(ohms % 1000 === 0 ? 0 : 1)}k` : `${ohms}Ω`, w / 2, h + 1);
+  } else if (model === 'diode') {
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(def.pins[0].x, def.pins[0].y);
+    ctx.lineTo(def.pins[1].x, def.pins[1].y);
+    ctx.stroke();
+
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 14, 5, w - 28, h - 10, 3);
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // Cathode silver band toward pin K
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(w - 20, 5.5, 4.5, h - 11);
   } else if (model === 'potentiometer') {
+    drawBottomLeads(h - 10, 2.4);
     ctx.fillStyle = '#0284c7';
-    roundRect(ctx, 2, 2, w - 4, h - 10, 6);
+    roundRect(ctx, 2, 2, w - 4, h - 12, 6);
     ctx.fill();
     ctx.fillStyle = '#1e293b';
     ctx.beginPath();
@@ -716,8 +765,9 @@ function drawComponentBody(
     ctx.lineTo(w / 2 + Math.sin(ang) * 12, h / 2 - 4 - Math.cos(ang) * 12);
     ctx.stroke();
   } else if (model === 'ldr') {
+    drawBottomLeads(h - 10, 2);
     ctx.fillStyle = '#d97706';
-    roundRect(ctx, 4, 2, w - 8, h - 10, 12);
+    roundRect(ctx, 4, 2, w - 8, h - 12, 12);
     ctx.fill();
     ctx.strokeStyle = '#fde68a';
     ctx.lineWidth = 1.6;
@@ -728,8 +778,16 @@ function drawComponentBody(
     ctx.lineTo(w - 12, 20);
     ctx.stroke();
   } else if (model === 'pushbutton') {
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 2.2;
+    for (const p of def.pins) {
+      ctx.beginPath();
+      ctx.moveTo(w / 2, h / 2);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    }
     ctx.fillStyle = '#334155';
-    roundRect(ctx, 2, 4, w - 4, h - 8, 4);
+    roundRect(ctx, 4, 6, w - 8, h - 12, 4);
     ctx.fill();
     ctx.fillStyle = rt.pressed ? '#0f172a' : '#1e293b';
     ctx.beginPath();
@@ -739,30 +797,33 @@ function drawComponentBody(
     ctx.lineWidth = 1.5;
     ctx.stroke();
   } else if (model === 'toggleswitch') {
+    drawBottomLeads(h - 10, 2.2);
     ctx.fillStyle = '#1e293b';
-    roundRect(ctx, 2, 4, w - 4, h - 10, 4);
+    roundRect(ctx, 2, 4, w - 4, h - 14, 4);
     ctx.fill();
     ctx.fillStyle = rt.toggled ? '#2dd4bf' : '#94a3b8';
-    roundRect(ctx, rt.toggled ? w / 2 : 8, 8, w / 2 - 8, h - 18, 3);
+    roundRect(ctx, rt.toggled ? w / 2 : 8, 8, w / 2 - 8, h - 22, 3);
     ctx.fill();
   } else if (model === 'buzzer') {
+    drawBottomLeads(h - 10, 2.2);
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
-    ctx.arc(w / 2, h / 2 - 2, 17, 0, Math.PI * 2);
+    ctx.arc(w / 2, h / 2 - 4, 17, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = rt.buzzerOn ? '#fbbf24' : '#475569';
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.fillStyle = '#334155';
     ctx.beginPath();
-    ctx.arc(w / 2, h / 2 - 2, 4, 0, Math.PI * 2);
+    ctx.arc(w / 2, h / 2 - 4, 4, 0, Math.PI * 2);
     ctx.fill();
   } else if (model === 'servo') {
+    drawBottomLeads(h - 12, 2.2);
     ctx.fillStyle = '#0284c7';
-    roundRect(ctx, 2, 6, w - 4, h - 14, 5);
+    roundRect(ctx, 2, 6, w - 4, h - 18, 5);
     ctx.fill();
     const hx = w / 2;
-    const hy = h / 2 - 4;
+    const hy = h / 2 - 6;
     ctx.fillStyle = '#e2e8f0';
     ctx.beginPath();
     ctx.arc(hx, hy, 8, 0, Math.PI * 2);
@@ -776,23 +837,25 @@ function drawComponentBody(
     ctx.lineTo(hx + Math.cos(rad) * 20, hy + Math.sin(rad) * 20);
     ctx.stroke();
   } else if (model === 'dc_motor' || model === 'stepper') {
+    drawBottomLeads(h - 12, 2.2);
     ctx.fillStyle = model === 'stepper' ? '#334155' : '#cbd5e1';
-    roundRect(ctx, 4, 4, w - 8, h - 12, 8);
+    roundRect(ctx, 4, 4, w - 8, h - 16, 8);
     ctx.fill();
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
-    ctx.arc(w / 2, h / 2 - 2, 10, 0, Math.PI * 2);
+    ctx.arc(w / 2, h / 2 - 4, 10, 0, Math.PI * 2);
     ctx.fill();
     const ang = ((rt.angleDeg || 0) * Math.PI) / 180;
     ctx.strokeStyle = rt.rpm > 0 ? '#34d399' : '#94a3b8';
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.moveTo(w / 2, h / 2 - 2);
-    ctx.lineTo(w / 2 + Math.cos(ang) * 14, h / 2 - 2 + Math.sin(ang) * 14);
+    ctx.moveTo(w / 2, h / 2 - 4);
+    ctx.lineTo(w / 2 + Math.cos(ang) * 14, h / 2 - 4 + Math.sin(ang) * 14);
     ctx.stroke();
   } else if (model === 'relay') {
+    drawBottomLeads(h - 10, 2.2);
     ctx.fillStyle = '#0284c7';
-    roundRect(ctx, 2, 2, w - 4, h - 8, 4);
+    roundRect(ctx, 2, 2, w - 4, h - 12, 4);
     ctx.fill();
     ctx.fillStyle = rt.relayClosed ? '#34d399' : '#ef4444';
     ctx.beginPath();
@@ -801,24 +864,26 @@ function drawComponentBody(
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 8px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(rt.relayClosed ? 'RELAY ON' : 'RELAY 5V', w / 2, h / 2);
+    ctx.fillText(rt.relayClosed ? 'RELAY ON' : 'RELAY 5V', w / 2, (h - 10) / 2);
   } else if (model === 'ultrasonic') {
+    drawBottomLeads(h - 12, 2.2);
     ctx.fillStyle = '#0369a1';
-    roundRect(ctx, 2, 2, w - 4, h - 10, 5);
+    roundRect(ctx, 2, 2, w - 4, h - 14, 5);
     ctx.fill();
     for (const tx of [w * 0.27, w * 0.73]) {
       ctx.fillStyle = '#cbd5e1';
       ctx.beginPath();
-      ctx.arc(tx, h / 2 - 3, 13, 0, Math.PI * 2);
+      ctx.arc(tx, (h - 12) / 2, 13, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#1e293b';
       ctx.beginPath();
-      ctx.arc(tx, h / 2 - 3, 9, 0, Math.PI * 2);
+      ctx.arc(tx, (h - 12) / 2, 9, 0, Math.PI * 2);
       ctx.fill();
     }
   } else if (model === 'dht11') {
+    drawBottomLeads(h - 12, 2.2);
     ctx.fillStyle = '#0284c7';
-    roundRect(ctx, 3, 2, w - 6, h - 10, 4);
+    roundRect(ctx, 3, 2, w - 6, h - 14, 4);
     ctx.fill();
     ctx.strokeStyle = '#bae6fd';
     ctx.lineWidth = 1;
@@ -826,19 +891,21 @@ function drawComponentBody(
       ctx.strokeRect(gx, 7, 4, 16);
     }
   } else if (model === 'pir') {
+    drawBottomLeads(h - 12, 2.2);
     ctx.fillStyle = '#15803d';
-    roundRect(ctx, 2, 2, w - 4, h - 10, 5);
+    roundRect(ctx, 2, 2, w - 4, h - 14, 5);
     ctx.fill();
     ctx.fillStyle = rt.motionDetected ? '#fef08a' : '#f8fafc';
     ctx.beginPath();
-    ctx.arc(w / 2, h / 2 - 3, 15, 0, Math.PI * 2);
+    ctx.arc(w / 2, (h - 12) / 2, 15, 0, Math.PI * 2);
     ctx.fill();
   } else if (model === 'lcd_i2c' || model === 'lcd_parallel') {
+    drawBottomLeads(h - 10, 2.2);
     ctx.fillStyle = '#065f46';
-    roundRect(ctx, 0, 0, w, h - 6, 5);
+    roundRect(ctx, 0, 0, w, h - 10, 5);
     ctx.fill();
     ctx.fillStyle = rt.lcdBacklight ? '#65a30d' : '#1e293b';
-    roundRect(ctx, 8, 8, w - 16, h - 22, 3);
+    roundRect(ctx, 8, 8, w - 16, h - 26, 3);
     ctx.fill();
     ctx.fillStyle = rt.lcdBacklight ? '#0f172a' : '#94a3b8';
     ctx.font = 'bold 10px "JetBrains Mono", monospace';
@@ -847,11 +914,12 @@ function drawComponentBody(
     ctx.fillText((rt.lcdLines[0] || '').slice(0, 16), 13, 13);
     ctx.fillText((rt.lcdLines[1] || '').slice(0, 16), 13, 28);
   } else if (model === 'oled_ssd1306') {
+    drawBottomLeads(h - 10, 2.2);
     ctx.fillStyle = '#0284c7';
-    roundRect(ctx, 0, 0, w, h - 6, 5);
+    roundRect(ctx, 0, 0, w, h - 10, 5);
     ctx.fill();
     ctx.fillStyle = '#020617';
-    roundRect(ctx, 6, 9, w - 12, h - 22, 3);
+    roundRect(ctx, 6, 9, w - 12, h - 26, 3);
     ctx.fill();
     ctx.fillStyle = '#38bdf8';
     ctx.font = '8.5px "JetBrains Mono", monospace';
@@ -862,11 +930,12 @@ function drawComponentBody(
       ctx.fillText(ln.slice(0, 18), 10, 12 + idx * 10);
     });
   } else if (model === 'tft_ili9341') {
+    drawBottomLeads(h - 10, 2.2);
     ctx.fillStyle = '#be123c';
-    roundRect(ctx, 0, 0, w, h - 6, 6);
+    roundRect(ctx, 0, 0, w, h - 10, 6);
     ctx.fill();
     ctx.fillStyle = '#0f172a';
-    roundRect(ctx, 7, 8, w - 14, h - 22, 3);
+    roundRect(ctx, 7, 8, w - 14, h - 26, 3);
     ctx.fill();
     ctx.fillStyle = '#34d399';
     ctx.font = '9px "JetBrains Mono", monospace';
@@ -875,8 +944,16 @@ function drawComponentBody(
       ctx.fillText(ln.slice(0, 18), 11, 14 + idx * 12);
     });
   } else if (model === 'seven_seg') {
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 2;
+    for (const p of def.pins) {
+      ctx.beginPath();
+      ctx.moveTo(p.x, h / 2);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    }
     ctx.fillStyle = '#0f172a';
-    roundRect(ctx, 2, 2, w - 4, h - 4, 4);
+    roundRect(ctx, 2, 10, w - 4, h - 20, 4);
     ctx.fill();
     const bits = rt.sevenSegBits;
     const segColor = (bit: number) => ((bits & (1 << bit)) !== 0 ? '#ef4444' : '#334155');
@@ -887,12 +964,12 @@ function drawComponentBody(
     const midY = h / 2;
     // a,b,c,d,e,f,g
     const segs: Array<[number, number, number, number, number]> = [
-      [0, sx, 10, ex, 10],
-      [1, ex, 12, ex, midY - 2],
-      [2, ex, midY + 2, ex, h - 12],
-      [3, sx, h - 10, ex, h - 10],
-      [4, sx, midY + 2, sx, h - 12],
-      [5, sx, 12, sx, midY - 2],
+      [0, sx, 16, ex, 16],
+      [1, ex, 18, ex, midY - 2],
+      [2, ex, midY + 2, ex, h - 18],
+      [3, sx, h - 16, ex, h - 16],
+      [4, sx, midY + 2, sx, h - 18],
+      [5, sx, 18, sx, midY - 2],
       [6, sx, midY, ex, midY],
     ];
     for (const [b, x1, y1, x2, y2] of segs) {
@@ -903,8 +980,9 @@ function drawComponentBody(
       ctx.stroke();
     }
   } else if (model === 'keypad_4x4') {
+    drawBottomLeads(h - 10, 2);
     ctx.fillStyle = '#1e293b';
-    roundRect(ctx, 0, 0, w, h - 6, 6);
+    roundRect(ctx, 0, 0, w, h - 10, 6);
     ctx.fill();
     const keys = [
       ['1', '2', '3', 'A'],
@@ -913,7 +991,7 @@ function drawComponentBody(
       ['*', '0', '#', 'D'],
     ];
     const cw = (w - 16) / 4;
-    const ch = (h - 20) / 4;
+    const ch = (h - 24) / 4;
     keys.forEach((row, r) =>
       row.forEach((k, c) => {
         const kx = 8 + c * cw;
@@ -930,7 +1008,8 @@ function drawComponentBody(
       })
     );
   } else {
-    // Generic module box (rfid, ir_receiver, capacitor, diode, transistor, mosfet, battery, power_supply, bt, wifi)
+    // Generic module box (rfid, ir_receiver, capacitor, transistor, mosfet, battery, power_supply, bt, wifi)
+    drawBottomLeads(h - 10, 2.2);
     const palette: Record<string, string> = {
       rfid_rc522: '#1d4ed8',
       ir_receiver: '#1e293b',
@@ -944,7 +1023,7 @@ function drawComponentBody(
       wifi_esp01: '#0f172a',
     };
     ctx.fillStyle = palette[model] || '#334155';
-    roundRect(ctx, 2, 2, w - 4, h - 8, 5);
+    roundRect(ctx, 2, 2, w - 4, h - 12, 5);
     ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,0.25)';
     ctx.lineWidth = 1;
@@ -954,6 +1033,6 @@ function drawComponentBody(
     ctx.font = 'bold 8px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(def.name.slice(0, 12), w / 2, (h - 6) / 2);
+    ctx.fillText(def.name.slice(0, 12), w / 2, (h - 10) / 2);
   }
 }

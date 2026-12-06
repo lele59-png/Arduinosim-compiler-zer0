@@ -441,6 +441,7 @@ export const Simulator3DCanvas: React.FC = () => {
       if (wantDrag && hit) {
         const entry = ctxObj.compMap.get(hit.compId);
         if (entry && updateNdc(e.clientX, e.clientY)) {
+          _dragPlane.constant = -entry.surfaceY;
           raycaster.setFromCamera(pointerNdc, camera);
           if (raycaster.ray.intersectPlane(_dragPlane, _dragIntersect)) {
             dragCompId = hit.compId;
@@ -888,7 +889,7 @@ export const Simulator3DCanvas: React.FC = () => {
   const compLayoutSignature = useMemo(
     () =>
       state.components
-        .map((c) => `${c.instanceId}:${Math.round(c.x)}:${Math.round(c.y)}:${c.rotation ?? 0}`)
+        .map((c) => `${c.instanceId}:${c.x.toFixed(1)}:${c.y.toFixed(1)}:${c.rotation ?? 0}`)
         .join('|'),
     [state.components]
   );

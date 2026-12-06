@@ -160,13 +160,14 @@ function makeBentLeadTube(
   exitDx: number,
   exitDz: number,
   radius = 0.032,
-  mat: THREE.Material
+  mat: THREE.Material,
+  sinkDepth = 0.05
 ): THREE.Mesh {
   const curve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(exitDx, bodyY, exitDz),
-    new THREE.Vector3(lx * 0.85, bodyY * 0.92, lz * 0.85),
-    new THREE.Vector3(lx, bodyY * 0.55, lz),
-    new THREE.Vector3(lx, -0.05, lz),
+    new THREE.Vector3(THREE.MathUtils.lerp(exitDx, lx, 0.72), bodyY * 0.88, THREE.MathUtils.lerp(exitDz, lz, 0.72)),
+    new THREE.Vector3(lx, bodyY * 0.52, lz),
+    new THREE.Vector3(lx, -sinkDepth, lz),
   ]);
   const geo = new THREE.TubeGeometry(curve, 12, radius, 8, false);
   const mesh = new THREE.Mesh(geo, mat);
@@ -1145,21 +1146,65 @@ function addComponentLeads(
   def: ComponentDefinition,
   leadTopY: number,
   radius = 0.036,
-  sinkDepth = 0.06
+  sinkDepth = 0.06,
+  options?: {
+    exitScaleX?: number;
+    maxExitAbsZ?: number;
+    headerCarrier?: boolean;
+    pcbEdgeZ?: number;
+  }
 ): void {
   const leadMat = new THREE.MeshStandardMaterial({
     color: 0xdce2ea,
     metalness: 0.9,
     roughness: 0.24,
   });
-  const len = Math.max(0.08, leadTopY + sinkDepth);
-  const leadGeo = new THREE.CylinderGeometry(radius, radius, len, 8);
+  const exitScaleX = options?.exitScaleX ?? 0.65;
+  const maxExitAbsZ = options?.maxExitAbsZ ?? 0.28;
+
+  if (options?.headerCarrier && def.pins.length > 0) {
+    const lxList = def.pins.map((p) => (p.x - def.width / 2) * SCALE_3D);
+    const lzList = def.pins.map((p) => (p.y - def.height / 2) * SCALE_3D);
+    const minLx = Math.min(...lxList);
+    const maxLx = Math.max(...lxList);
+    const avgLz = lzList.reduce((a, b) => a + b, 0) / lzList.length;
+    const carrierMat = new THREE.MeshStandardMaterial({
+      color: 0x111827,
+      roughness: 0.52,
+      metalness: 0.06,
+    });
+    const carrierW = Math.max(0.45, maxLx - minLx + 0.34);
+    const carrier = new THREE.Mesh(
+      new RoundedBoxGeometry(carrierW, 0.14, 0.24, 1, 0.02),
+      carrierMat
+    );
+    carrier.position.set((minLx + maxLx) / 2, 0.18, avgLz);
+    parent.add(carrier);
+
+    // Optional horizontal bridge bar connecting a vertical/inset PCB to the header carrier
+    if (options.pcbEdgeZ !== undefined && Math.abs(avgLz - options.pcbEdgeZ) > 0.15) {
+      const bridgeDepth = Math.abs(avgLz - options.pcbEdgeZ) + 0.18;
+      const bridgeZ = (avgLz + options.pcbEdgeZ) / 2;
+      const bridge = new THREE.Mesh(
+        new RoundedBoxGeometry(carrierW * 0.96, 0.08, bridgeDepth, 1, 0.015),
+        carrierMat
+      );
+      bridge.position.set((minLx + maxLx) / 2, leadTopY - 0.02, bridgeZ);
+      parent.add(bridge);
+    }
+  }
+
   for (const p of def.pins) {
     const lx = (p.x - def.width / 2) * SCALE_3D;
     const lz = (p.y - def.height / 2) * SCALE_3D;
-    const leg = new THREE.Mesh(leadGeo, leadMat);
-    leg.position.set(lx, leadTopY - len / 2, lz);
-    parent.add(leg);
+    const exitX = lx * exitScaleX;
+    const exitZ =
+      options?.pcbEdgeZ !== undefined
+        ? options.pcbEdgeZ
+        : Math.sign(lz) * Math.min(Math.abs(lz) * 0.45, maxExitAbsZ);
+    parent.add(
+      makeBentLeadTube(lx, lz, leadTopY, exitX, exitZ, radius, leadMat, sinkDepth)
+    );
   }
 }
 
@@ -1254,7 +1299,10 @@ export function buildComponent3D(
     case 'led':
     case 'custom_led': {
       const hex = parseHexColor(comp.params.color ?? def.params.color, '#ef4444');
-      addComponentLeads(group, def, 0.48, 0.034, pinSink);
+      addComponentLeads(group, def, 0.48, 0.034, pinSink, {
+        exitScaleX: 0.55,
+        maxExitAbsZ: 0.12,
+      });
 
       // Lathe sculpted 5mm epoxy LED envelope (base flange + cylindrical barrel + hemispherical lens)
       const pts: THREE.Vector2[] = [
@@ -1332,7 +1380,10 @@ export function buildComponent3D(
     }
 
     case 'led_rgb': {
-      addComponentLeads(group, def, 0.46, 0.03, pinSink);
+      addComponentLeads(group, def, 0.46, 0.03, pinSink, {
+        exitScaleX: 0.42,
+        maxExitAbsZ: 0.14,
+      });
       const pts: THREE.Vector2[] = [
         new THREE.Vector2(0.01, 0.44),
         new THREE.Vector2(0.46, 0.44),
@@ -1457,7 +1508,10 @@ export function buildComponent3D(
     }
 
     case 'capacitor': {
-      addComponentLeads(group, def, 0.36, 0.032, pinSink);
+      addComponentLeads(group, def, 0.38, 0.032, pinSink, {
+        exitScaleX: 0.62,
+        maxExitAbsZ: 0.14,
+      });
       const polarized = Boolean(comp.params.polarized ?? def.params.polarized);
       if (polarized) {
         const capMat = new THREE.MeshStandardMaterial({
@@ -1548,7 +1602,10 @@ export function buildComponent3D(
     }
 
     case 'transistor': {
-      addComponentLeads(group, def, 0.44, 0.028, pinSink);
+      addComponentLeads(group, def, 0.45, 0.028, pinSink, {
+        exitScaleX: 0.45,
+        maxExitAbsZ: 0.1,
+      });
       const shape = new THREE.Shape();
       shape.absarc(0, 0, 0.36, 0, Math.PI, false);
       shape.closePath();
@@ -1568,7 +1625,10 @@ export function buildComponent3D(
     }
 
     case 'mosfet': {
-      addComponentLeads(group, def, 0.48, 0.042, pinSink);
+      addComponentLeads(group, def, 0.48, 0.04, pinSink, {
+        exitScaleX: 0.58,
+        maxExitAbsZ: 0.1,
+      });
       const body = new THREE.Mesh(
         new RoundedBoxGeometry(1.1, 0.92, 0.46, 2, 0.03),
         blackPlasticMat
@@ -1593,7 +1653,10 @@ export function buildComponent3D(
     }
 
     case 'potentiometer': {
-      addComponentLeads(group, def, 0.36, 0.036, pinSink);
+      addComponentLeads(group, def, 0.38, 0.036, pinSink, {
+        exitScaleX: 0.85,
+        maxExitAbsZ: 0.55,
+      });
       const potTex = createPotBodyTexture(maxAniso);
       const bodyMat = new THREE.MeshStandardMaterial({
         map: potTex,
@@ -1657,7 +1720,10 @@ export function buildComponent3D(
     }
 
     case 'ldr': {
-      addComponentLeads(group, def, 0.56, 0.032, pinSink);
+      addComponentLeads(group, def, 0.56, 0.032, pinSink, {
+        exitScaleX: 0.55,
+        maxExitAbsZ: 0.16,
+      });
       const discMat = new THREE.MeshPhysicalMaterial({
         map: createLdrTexture(maxAniso),
         roughness: 0.2,
@@ -1677,7 +1743,7 @@ export function buildComponent3D(
       for (const p of def.pins) {
         const lx = (p.x - def.width / 2) * SCALE_3D;
         const lz = (p.y - def.height / 2) * SCALE_3D;
-        group.add(makeBentLeadTube(lx, lz, 0.28, lx * 0.76, lz * 0.76, 0.032, silverMetalMat));
+        group.add(makeBentLeadTube(lx, lz, 0.28, lx * 0.76, lz * 0.76, 0.032, silverMetalMat, pinSink));
       }
 
       const housing = new THREE.Mesh(
@@ -1730,7 +1796,10 @@ export function buildComponent3D(
     }
 
     case 'toggleswitch': {
-      addComponentLeads(group, def, 0.28, 0.036, pinSink);
+      addComponentLeads(group, def, 0.30, 0.036, pinSink, {
+        exitScaleX: 0.85,
+        maxExitAbsZ: 0.28,
+      });
       const housing = new THREE.Mesh(
         new RoundedBoxGeometry(1.45, 0.72, 0.95, 2, 0.04),
         new THREE.MeshStandardMaterial({
@@ -1772,7 +1841,10 @@ export function buildComponent3D(
     }
 
     case 'buzzer': {
-      addComponentLeads(group, def, 0.28, 0.034, pinSink);
+      addComponentLeads(group, def, 0.28, 0.034, pinSink, {
+        exitScaleX: 0.65,
+        maxExitAbsZ: 0.35,
+      });
       const pts = [
         new THREE.Vector2(0.01, 0.2),
         new THREE.Vector2(0.76, 0.2),
@@ -1821,7 +1893,11 @@ export function buildComponent3D(
     }
 
     case 'servo': {
-      addComponentLeads(group, def, 0.28, 0.032, pinSink);
+      addComponentLeads(group, def, 0.30, 0.032, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: 0.55,
+      });
       const sgMat = new THREE.MeshPhysicalMaterial({
         color: 0x0284c7,
         roughness: 0.22,
@@ -1890,7 +1966,11 @@ export function buildComponent3D(
     }
 
     case 'dc_motor': {
-      addComponentLeads(group, def, 0.28, 0.034, pinSink);
+      addComponentLeads(group, def, 0.30, 0.034, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.38,
+      });
       const pcb = new THREE.Mesh(
         new RoundedBoxGeometry(w3 * 0.92, 0.16, d3 * 0.85, 2, 0.03),
         new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.4 })
@@ -1965,7 +2045,11 @@ export function buildComponent3D(
     }
 
     case 'stepper': {
-      addComponentLeads(group, def, 0.28, 0.032, pinSink);
+      addComponentLeads(group, def, 0.30, 0.032, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: 1.25,
+      });
       const ulnPcb = new THREE.Mesh(
         new RoundedBoxGeometry(w3 * 0.9, 0.14, 1.45, 2, 0.03),
         new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.4 })
@@ -2022,7 +2106,11 @@ export function buildComponent3D(
     }
 
     case 'relay': {
-      addComponentLeads(group, def, 0.28, 0.034, pinSink);
+      addComponentLeads(group, def, 0.30, 0.034, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.36,
+      });
       const pcb = new THREE.Mesh(
         new RoundedBoxGeometry(w3 * 0.92, 0.14, d3 * 0.85, 2, 0.03),
         new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45 })
@@ -2080,7 +2168,11 @@ export function buildComponent3D(
     }
 
     case 'ultrasonic': {
-      addComponentLeads(group, def, 0.34, 0.034, pinSink);
+      addComponentLeads(group, def, 0.36, 0.034, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: 0.02,
+      });
 
       const pcbFrontTex = createUltrasonicPcbTexture(false, maxAniso);
       const pcbBackTex = createUltrasonicPcbTexture(true, maxAniso);
@@ -2170,7 +2262,11 @@ export function buildComponent3D(
     }
 
     case 'dht11': {
-      addComponentLeads(group, def, 0.32, 0.032, pinSink);
+      addComponentLeads(group, def, 0.34, 0.032, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: 0.72,
+      });
       const pcb = new THREE.Mesh(
         new RoundedBoxGeometry(1.9, 0.14, 1.75, 2, 0.03),
         blackPlasticMat
@@ -2224,7 +2320,11 @@ export function buildComponent3D(
     }
 
     case 'pir': {
-      addComponentLeads(group, def, 0.32, 0.032, pinSink);
+      addComponentLeads(group, def, 0.34, 0.032, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.35,
+      });
       const pcb = new THREE.Mesh(
         new RoundedBoxGeometry(w3 * 0.88, 0.16, d3 * 0.82, 2, 0.03),
         new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.4 })
@@ -2276,7 +2376,11 @@ export function buildComponent3D(
 
     case 'lcd_i2c':
     case 'lcd_parallel': {
-      addComponentLeads(group, def, 0.28, 0.03, pinSink);
+      addComponentLeads(group, def, 0.30, 0.03, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.4,
+      });
       const pcb = new THREE.Mesh(
         new RoundedBoxGeometry(w3 * 0.96, 0.16, d3 * 0.9, 2, 0.03),
         new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.42 })
@@ -2373,7 +2477,11 @@ export function buildComponent3D(
     }
 
     case 'oled_ssd1306': {
-      addComponentLeads(group, def, 0.28, 0.03, pinSink);
+      addComponentLeads(group, def, 0.30, 0.03, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.38,
+      });
       const pcb = new THREE.Mesh(
         new RoundedBoxGeometry(w3 * 0.9, 0.14, d3 * 0.85, 2, 0.03),
         new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.38 })
@@ -2419,7 +2527,11 @@ export function buildComponent3D(
     }
 
     case 'tft_ili9341': {
-      addComponentLeads(group, def, 0.28, 0.03, pinSink);
+      addComponentLeads(group, def, 0.30, 0.03, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.4,
+      });
       const pcb = new THREE.Mesh(
         new RoundedBoxGeometry(w3 * 0.94, 0.16, d3 * 0.9, 2, 0.03),
         new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.4 })
@@ -2473,7 +2585,10 @@ export function buildComponent3D(
     }
 
     case 'seven_seg': {
-      addComponentLeads(group, def, 0.34, 0.03, pinSink);
+      addComponentLeads(group, def, 0.36, 0.03, pinSink, {
+        exitScaleX: 0.92,
+        maxExitAbsZ: d3 * 0.34,
+      });
       const body = new THREE.Mesh(
         new RoundedBoxGeometry(w3 * 0.76, 0.56, d3 * 0.8, 2, 0.03),
         blackPlasticMat
@@ -2518,7 +2633,11 @@ export function buildComponent3D(
     }
 
     case 'keypad_4x4': {
-      addComponentLeads(group, def, 0.26, 0.028, pinSink);
+      addComponentLeads(group, def, 0.28, 0.028, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.24,
+      });
       const padW = w3 * 0.92;
       const padD = d3 * 0.84;
       const baseFrame = new THREE.Mesh(
@@ -2588,7 +2707,11 @@ export function buildComponent3D(
     }
 
     case 'rfid_rc522': {
-      addComponentLeads(group, def, 0.28, 0.03, pinSink);
+      addComponentLeads(group, def, 0.30, 0.03, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.3,
+      });
       const pcbMat = new THREE.MeshStandardMaterial({
         map: createRfidAntennaTexture(maxAniso),
         roughness: 0.36,
@@ -2625,7 +2748,11 @@ export function buildComponent3D(
     }
 
     case 'battery': {
-      addComponentLeads(group, def, 0.28, 0.034, pinSink);
+      addComponentLeads(group, def, 0.30, 0.034, pinSink, {
+        exitScaleX: 0.85,
+        headerCarrier: true,
+        pcbEdgeZ: 0.65,
+      });
       const sideMat = new THREE.MeshStandardMaterial({
         map: createBatterySideTexture(maxAniso),
         roughness: 0.32,
@@ -2671,7 +2798,11 @@ export function buildComponent3D(
     }
 
     case 'power_supply': {
-      addComponentLeads(group, def, 0.28, 0.032, pinSink);
+      addComponentLeads(group, def, 0.30, 0.032, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.34,
+      });
       const pcb = new THREE.Mesh(
         new RoundedBoxGeometry(w3 * 0.9, 0.16, d3 * 0.8, 2, 0.03),
         blackPlasticMat
@@ -2705,7 +2836,11 @@ export function buildComponent3D(
     case 'wifi_esp01':
     case 'ir_receiver':
     default: {
-      addComponentLeads(group, def, 0.28, 0.032, pinSink);
+      addComponentLeads(group, def, 0.32, 0.032, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.34,
+      });
       const color =
         def.model === 'wifi_esp01'
           ? 0x0f172a
@@ -2802,19 +2937,19 @@ export function buildWires3DGroup(
     const isFromBoard = w.fromRef.startsWith('board:');
     const isToBoard = w.toRef.startsWith('board:');
     const y1 = isFromBoard
-      ? 0.84
+      ? 0.795
       : w.fromRef.startsWith('bb:')
-      ? 0.72
+      ? 0.70
       : getSupportSurfaceY(p1[0], p1[1]) > 0
-      ? 0.72
-      : 0.30;
+      ? 0.70
+      : 0.24;
     const y2 = isToBoard
-      ? 0.84
+      ? 0.795
       : w.toRef.startsWith('bb:')
-      ? 0.72
+      ? 0.70
       : getSupportSurfaceY(p2[0], p2[1]) > 0
-      ? 0.72
-      : 0.30;
+      ? 0.70
+      : 0.24;
 
     resolvedEnds.push({
       wire: w,
@@ -2853,25 +2988,30 @@ export function buildWires3DGroup(
   for (const item of resolvedEnds) {
     const { wire: w, v1, v2, wireColor } = item;
     const dist = v1.distanceTo(v2);
-    const archHeight = Math.min(5.6, Math.max(1.55, dist * 0.3));
+    const horizDist = Math.hypot(v2.x - v1.x, v2.z - v1.z);
+    const isShortVertical = horizDist < 2.1 && Math.abs(v2.x - v1.x) < 0.55;
+    const archHeight = isShortVertical
+      ? Math.max(1.05, horizDist * 0.45 + 0.65)
+      : Math.min(6.0, Math.max(1.9, dist * 0.31));
+    const sideBow = isShortVertical ? (v2.z >= v1.z ? 0.32 : -0.32) : 0;
 
-    const e1 = new THREE.Vector3(v1.x, v1.y + 0.58, v1.z);
+    const e1 = new THREE.Vector3(v1.x, v1.y + 0.64, v1.z);
     const m1 = new THREE.Vector3(
-      THREE.MathUtils.lerp(v1.x, v2.x, 0.2),
-      v1.y + archHeight * 0.72,
-      THREE.MathUtils.lerp(v1.z, v2.z, 0.2)
+      THREE.MathUtils.lerp(v1.x, v2.x, 0.15) + sideBow * 0.6,
+      v1.y + archHeight * 0.78,
+      THREE.MathUtils.lerp(v1.z, v2.z, 0.15)
     );
     const mid = new THREE.Vector3(
-      (v1.x + v2.x) / 2,
+      (v1.x + v2.x) / 2 + sideBow,
       Math.max(v1.y, v2.y) + archHeight,
       (v1.z + v2.z) / 2
     );
     const m2 = new THREE.Vector3(
-      THREE.MathUtils.lerp(v1.x, v2.x, 0.8),
-      v2.y + archHeight * 0.72,
-      THREE.MathUtils.lerp(v1.z, v2.z, 0.8)
+      THREE.MathUtils.lerp(v1.x, v2.x, 0.85) + sideBow * 0.6,
+      v2.y + archHeight * 0.78,
+      THREE.MathUtils.lerp(v1.z, v2.z, 0.85)
     );
-    const e2 = new THREE.Vector3(v2.x, v2.y + 0.58, v2.z);
+    const e2 = new THREE.Vector3(v2.x, v2.y + 0.64, v2.z);
 
     const curve = new THREE.CatmullRomCurve3([e1, m1, mid, m2, e2]);
     const tubeGeo = new THREE.TubeGeometry(curve, tubularSegments, 0.075, radialSegments, false);
@@ -2900,15 +3040,15 @@ export function buildWires3DGroup(
 
     tmpColor.set(wireColor);
     for (const pt of [v1, v2]) {
-      dummy.position.set(pt.x, pt.y + 0.24, pt.z);
+      dummy.position.set(pt.x, pt.y + 0.25, pt.z);
       dummy.updateMatrix();
       bootInst.setMatrixAt(endIdx, dummy.matrix);
 
-      dummy.position.set(pt.x, pt.y + 0.26, pt.z);
+      dummy.position.set(pt.x, pt.y + 0.27, pt.z);
       dummy.updateMatrix();
       crimpInst.setMatrixAt(endIdx, dummy.matrix);
 
-      dummy.position.set(pt.x, pt.y + 0.54, pt.z);
+      dummy.position.set(pt.x, pt.y + 0.55, pt.z);
       dummy.updateMatrix();
       collarInst.setMatrixAt(endIdx, dummy.matrix);
       collarInst.setColorAt(endIdx, tmpColor);

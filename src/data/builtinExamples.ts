@@ -1194,8 +1194,8 @@ void loop() {
     ],
     circuit: {
       components: [
-        { instanceId: 'comp_c3_pot', defId: 'potentiometer', x: 356, y: 386, rotation: 0, params: { maxOhm: 10000, knobPct: 50 }, runtimeState: defaultRuntimeState({ knobPct: 50 }) },
-        { instanceId: 'comp_c3_srv', defId: 'servo_sg90', x: 472, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_c3_pot', defId: 'potentiometer', x: 346, y: 386, rotation: 0, params: { maxOhm: 10000, knobPct: 50 }, runtimeState: defaultRuntimeState({ knobPct: 50 }) },
+        { instanceId: 'comp_c3_srv', defId: 'servo_sg90', x: 462, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
       ],
       wires: [
         { id: 'wc3_1', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
@@ -1256,9 +1256,9 @@ void loop() {
     ],
     circuit: {
       components: [
-        { instanceId: 'comp_c6_sw', defId: 'toggleswitch', x: 356, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
-        { instanceId: 'comp_c6_dht', defId: 'dht11', x: 448, y: 386, rotation: 0, params: { temperatureC: 27, humidityPct: 60 }, runtimeState: defaultRuntimeState({ temperatureC: 27, humidityPct: 60 }) },
-        { instanceId: 'comp_c6_led', defId: 'led_green', x: 548, y: 382, rotation: 0, params: { color: '#22c55e', forwardVoltage: 2.1 }, runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }) },
+        { instanceId: 'comp_c6_sw', defId: 'toggleswitch', x: 349, y: 384, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_c6_dht', defId: 'dht11', x: 438, y: 386, rotation: 0, params: { temperatureC: 27, humidityPct: 60 }, runtimeState: defaultRuntimeState({ temperatureC: 27, humidityPct: 60 }) },
+        { instanceId: 'comp_c6_led', defId: 'led_green', x: 554, y: 382, rotation: 0, params: { color: '#22c55e', forwardVoltage: 2.1 }, runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }) },
       ],
       wires: [
         { id: 'wc6_1', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
@@ -1313,8 +1313,8 @@ void loop() {
     ],
     circuit: {
       components: [
-        { instanceId: 'comp_cam_pir', defId: 'pir', x: 360, y: 384, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
-        { instanceId: 'comp_cam_led', defId: 'led_red', x: 472, y: 382, rotation: 0, params: { color: '#f8fafc', forwardVoltage: 2.8 }, runtimeState: defaultRuntimeState({ color: '#f8fafc', forwardVoltage: 2.8 }) },
+        { instanceId: 'comp_cam_pir', defId: 'pir', x: 340, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_cam_led', defId: 'led_red', x: 474, y: 382, rotation: 0, params: { color: '#f8fafc', forwardVoltage: 2.8 }, runtimeState: defaultRuntimeState({ color: '#f8fafc', forwardVoltage: 2.8 }) },
         { instanceId: 'comp_cam_buz', defId: 'buzzer_passive', x: 542, y: 382, rotation: 0, params: { defaultFreqHz: 1800 }, runtimeState: defaultRuntimeState({ defaultFreqHz: 1800 }) },
       ],
       wires: [
@@ -1379,7 +1379,7 @@ void loop() {
     circuit: {
       components: [
         { instanceId: 'comp_8266_oled', defId: 'oled_ssd1306', x: 357, y: 368, rotation: 0, params: { address: '0x3C' }, runtimeState: defaultRuntimeState({ address: '0x3C' }) },
-        { instanceId: 'comp_8266_ldr', defId: 'ldr', x: 486, y: 384, rotation: 0, params: { lightPct: 60 }, runtimeState: defaultRuntimeState({ lightPct: 60 }) },
+        { instanceId: 'comp_8266_ldr', defId: 'ldr', x: 492, y: 384, rotation: 0, params: { lightPct: 60 }, runtimeState: defaultRuntimeState({ lightPct: 60 }) },
         { instanceId: 'comp_8266_led', defId: 'led_blue', x: 554, y: 382, rotation: 0, params: { color: '#3b82f6', forwardVoltage: 3.0 }, runtimeState: defaultRuntimeState({ color: '#3b82f6', forwardVoltage: 3.0 }) },
       ],
       wires: [
@@ -1390,7 +1390,7 @@ void loop() {
         { id: 'w82_5', fromRef: 'board:5', toRef: 'bb:B_9', color: '#eab308' },
         { id: 'w82_6', fromRef: 'board:4', toRef: 'bb:B_10', color: '#22c55e' },
         { id: 'w82_7', fromRef: 'bb:B_14', toRef: 'bb:TP_14', color: '#ef4444' },
-        { id: 'w82_8', fromRef: 'board:A0', toRef: 'bb:B_15', color: '#a855f7' },
+        { id: 'w82_8', fromRef: 'board:A0', toRef: 'bb:B_16', color: '#a855f7' },
         { id: 'w82_9', fromRef: 'board:2', toRef: 'bb:B_18', color: '#3b82f6' },
         { id: 'w82_10', fromRef: 'bb:B_19', toRef: 'bb:TN_19', color: '#1e293b' },
       ],
@@ -1499,8 +1499,8 @@ void loop() {
     ],
     circuit: {
       components: [
-        { instanceId: 'comp_tn_pot', defId: 'potentiometer', x: 356, y: 386, rotation: 0, params: { maxOhm: 10000, knobPct: 50 }, runtimeState: defaultRuntimeState({ knobPct: 50 }) },
-        { instanceId: 'comp_tn_rgb', defId: 'led_rgb', x: 472, y: 380, rotation: 0, params: { commonCathode: true }, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_tn_pot', defId: 'potentiometer', x: 346, y: 386, rotation: 0, params: { maxOhm: 10000, knobPct: 50 }, runtimeState: defaultRuntimeState({ knobPct: 50 }) },
+        { instanceId: 'comp_tn_rgb', defId: 'led_rgb', x: 480, y: 380, rotation: 0, params: { commonCathode: true }, runtimeState: defaultRuntimeState() },
       ],
       wires: [
         { id: 'wtn1', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
@@ -1561,8 +1561,8 @@ void loop() {
     circuit: {
       components: [
         { instanceId: 'comp_md_oled', defId: 'oled_ssd1306', x: 357, y: 368, rotation: 0, params: { address: '0x3C' }, runtimeState: defaultRuntimeState({ address: '0x3C' }) },
-        { instanceId: 'comp_md_btn', defId: 'pushbutton', x: 472, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
-        { instanceId: 'comp_md_buz', defId: 'buzzer_passive', x: 540, y: 382, rotation: 0, params: { defaultFreqHz: 1200 }, runtimeState: defaultRuntimeState({ defaultFreqHz: 1200 }) },
+        { instanceId: 'comp_md_btn', defId: 'pushbutton', x: 478, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_md_buz', defId: 'buzzer_passive', x: 542, y: 382, rotation: 0, params: { defaultFreqHz: 1200 }, runtimeState: defaultRuntimeState({ defaultFreqHz: 1200 }) },
       ],
       wires: [
         { id: 'wmd1', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
@@ -1616,8 +1616,8 @@ while True:
     circuit: {
       components: [
         { instanceId: 'comp_pw_btn', defId: 'pushbutton', x: 366, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
-        { instanceId: 'comp_pw_led', defId: 'led_red', x: 472, y: 382, rotation: 0, params: { color: '#ef4444', forwardVoltage: 2.0 }, runtimeState: defaultRuntimeState({ color: '#ef4444', forwardVoltage: 2.0 }) },
-        { instanceId: 'comp_pw_buz', defId: 'buzzer_active', x: 540, y: 382, rotation: 0, params: { active: true }, runtimeState: defaultRuntimeState({ active: true }) },
+        { instanceId: 'comp_pw_led', defId: 'led_red', x: 474, y: 382, rotation: 0, params: { color: '#ef4444', forwardVoltage: 2.0 }, runtimeState: defaultRuntimeState({ color: '#ef4444', forwardVoltage: 2.0 }) },
+        { instanceId: 'comp_pw_buz', defId: 'buzzer_active', x: 542, y: 382, rotation: 0, params: { active: true }, runtimeState: defaultRuntimeState({ active: true }) },
       ],
       wires: [
         { id: 'wpw1', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
@@ -1665,8 +1665,8 @@ while True:
     ],
     circuit: {
       components: [
-        { instanceId: 'comp_pus_h', defId: 'hcsr04', x: 376, y: 388, rotation: 0, params: { distanceCm: 28 }, runtimeState: defaultRuntimeState({ distanceCm: 28 }) },
-        { instanceId: 'comp_pus_s', defId: 'servo_sg90', x: 510, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_pus_h', defId: 'hcsr04', x: 381, y: 388, rotation: 0, params: { distanceCm: 28 }, runtimeState: defaultRuntimeState({ distanceCm: 28 }) },
+        { instanceId: 'comp_pus_s', defId: 'servo_sg90', x: 494, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
       ],
       wires: [
         { id: 'wpu1', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
@@ -1720,9 +1720,9 @@ void loop() {
     ],
     circuit: {
       components: [
-        { instanceId: 'comp_bp2_pot', defId: 'potentiometer', x: 356, y: 386, rotation: 0, params: { maxOhm: 10000, knobPct: 50 }, runtimeState: defaultRuntimeState({ knobPct: 50 }) },
-        { instanceId: 'comp_bp2_srv', defId: 'servo_sg90', x: 472, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
-        { instanceId: 'comp_bp2_led', defId: 'led_green', x: 560, y: 382, rotation: 0, params: { color: '#22c55e', forwardVoltage: 2.1 }, runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }) },
+        { instanceId: 'comp_bp2_pot', defId: 'potentiometer', x: 346, y: 386, rotation: 0, params: { maxOhm: 10000, knobPct: 50 }, runtimeState: defaultRuntimeState({ knobPct: 50 }) },
+        { instanceId: 'comp_bp2_srv', defId: 'servo_sg90', x: 462, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_bp2_led', defId: 'led_green', x: 570, y: 382, rotation: 0, params: { color: '#22c55e', forwardVoltage: 2.1 }, runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }) },
       ],
       wires: [
         { id: 'wbps1', fromRef: 'board:3.3V', toRef: 'bb:TP_2', color: '#ef4444' },
@@ -1785,9 +1785,9 @@ void loop() {
     ],
     circuit: {
       components: [
-        { instanceId: 'comp_bpr_btn', defId: 'pushbutton', x: 356, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
-        { instanceId: 'comp_bpr_rgb', defId: 'led_rgb', x: 452, y: 380, rotation: 0, params: { commonCathode: true }, runtimeState: defaultRuntimeState() },
-        { instanceId: 'comp_bpr_buz', defId: 'buzzer_passive', x: 540, y: 382, rotation: 0, params: { defaultFreqHz: 1100 }, runtimeState: defaultRuntimeState({ defaultFreqHz: 1100 }) },
+        { instanceId: 'comp_bpr_btn', defId: 'pushbutton', x: 350, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_bpr_rgb', defId: 'led_rgb', x: 448, y: 380, rotation: 0, params: { commonCathode: true }, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_bpr_buz', defId: 'buzzer_passive', x: 542, y: 382, rotation: 0, params: { defaultFreqHz: 1100 }, runtimeState: defaultRuntimeState({ defaultFreqHz: 1100 }) },
       ],
       wires: [
         { id: 'wbpr1', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
@@ -1854,9 +1854,9 @@ void loop() {
     ],
     circuit: {
       components: [
-        { instanceId: 'comp_ts_us', defId: 'hcsr04', x: 374, y: 388, rotation: 0, params: { distanceCm: 20 }, runtimeState: defaultRuntimeState({ distanceCm: 20 }) },
-        { instanceId: 'comp_ts_srv', defId: 'servo_sg90', x: 492, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
-        { instanceId: 'comp_ts_buz', defId: 'buzzer_passive', x: 564, y: 382, rotation: 0, params: { defaultFreqHz: 1400 }, runtimeState: defaultRuntimeState({ defaultFreqHz: 1400 }) },
+        { instanceId: 'comp_ts_us', defId: 'hcsr04', x: 381, y: 388, rotation: 0, params: { distanceCm: 20 }, runtimeState: defaultRuntimeState({ distanceCm: 20 }) },
+        { instanceId: 'comp_ts_srv', defId: 'servo_sg90', x: 478, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_ts_buz', defId: 'buzzer_passive', x: 574, y: 382, rotation: 0, params: { defaultFreqHz: 1400 }, runtimeState: defaultRuntimeState({ defaultFreqHz: 1400 }) },
       ],
       wires: [
         { id: 'wts1', fromRef: 'board:5V', toRef: 'bb:TP_2', color: '#ef4444' },
@@ -1919,7 +1919,7 @@ void loop() {
     circuit: {
       components: [
         { instanceId: 'comp_to_oled', defId: 'oled_ssd1306', x: 357, y: 368, rotation: 0, params: { address: '0x3C' }, runtimeState: defaultRuntimeState({ address: '0x3C' }) },
-        { instanceId: 'comp_to_dht', defId: 'dht11', x: 498, y: 374, rotation: 0, params: { temperatureC: 26, humidityPct: 58 }, runtimeState: defaultRuntimeState({ temperatureC: 26, humidityPct: 58 }) },
+        { instanceId: 'comp_to_dht', defId: 'dht11', x: 502, y: 370, rotation: 0, params: { temperatureC: 26, humidityPct: 58 }, runtimeState: defaultRuntimeState({ temperatureC: 26, humidityPct: 58 }) },
       ],
       wires: [
         { id: 'wto1', fromRef: 'board:GND', toRef: 'bb:TN_2', color: '#1e293b' },
@@ -1975,8 +1975,8 @@ void loop() {
     ],
     circuit: {
       components: [
-        { instanceId: 'comp_cu_us', defId: 'hcsr04', x: 378, y: 388, rotation: 0, params: { distanceCm: 22 }, runtimeState: defaultRuntimeState({ distanceCm: 22 }) },
-        { instanceId: 'comp_cu_led', defId: 'led_red', x: 540, y: 382, rotation: 0, params: { color: '#f8fafc', forwardVoltage: 2.8 }, runtimeState: defaultRuntimeState({ color: '#f8fafc', forwardVoltage: 2.8 }) },
+        { instanceId: 'comp_cu_us', defId: 'hcsr04', x: 381, y: 388, rotation: 0, params: { distanceCm: 22 }, runtimeState: defaultRuntimeState({ distanceCm: 22 }) },
+        { instanceId: 'comp_cu_led', defId: 'led_red', x: 538, y: 382, rotation: 0, params: { color: '#f8fafc', forwardVoltage: 2.8 }, runtimeState: defaultRuntimeState({ color: '#f8fafc', forwardVoltage: 2.8 }) },
       ],
       wires: [
         { id: 'wcu1', fromRef: 'board:5V', toRef: 'bb:TP_2', color: '#ef4444' },
@@ -2033,9 +2033,9 @@ void loop() {
     ],
     circuit: {
       components: [
-        { instanceId: 'comp_cbs_btn', defId: 'pushbutton', x: 356, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
-        { instanceId: 'comp_cbs_srv', defId: 'servo_sg90', x: 452, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
-        { instanceId: 'comp_cbs_led', defId: 'led_red', x: 548, y: 382, rotation: 0, params: { color: '#f8fafc', forwardVoltage: 2.8 }, runtimeState: defaultRuntimeState({ color: '#f8fafc', forwardVoltage: 2.8 }) },
+        { instanceId: 'comp_cbs_btn', defId: 'pushbutton', x: 350, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_cbs_srv', defId: 'servo_sg90', x: 430, y: 386, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+        { instanceId: 'comp_cbs_led', defId: 'led_red', x: 554, y: 382, rotation: 0, params: { color: '#f8fafc', forwardVoltage: 2.8 }, runtimeState: defaultRuntimeState({ color: '#f8fafc', forwardVoltage: 2.8 }) },
       ],
       wires: [
         { id: 'wcbs1', fromRef: 'board:5V', toRef: 'bb:TP_2', color: '#ef4444' },

@@ -284,6 +284,8 @@ export const Simulator2DCanvas: React.FC = () => {
       for (const bp of getBoardPins(selectedBoard)) {
         if (Math.hypot(bp.x - wx, bp.y - wy) <= 9) return bp.ref;
       }
+      const hole = findNearestBreadboardHole(wx, wy, 9.5);
+      if (hole) return hole.ref;
       for (const comp of state.components) {
         const def = state.definitions.find((d) => d.id === comp.defId);
         if (!def) continue;
@@ -292,8 +294,7 @@ export const Simulator2DCanvas: React.FC = () => {
           if (Math.hypot(px - wx, py - wy) <= 10) return `${comp.instanceId}:${p.name}`;
         }
       }
-      const hole = findNearestBreadboardHole(wx, wy, 9.5);
-      return hole ? hole.ref : null;
+      return null;
     },
     [selectedBoard, state.components, state.definitions]
   );

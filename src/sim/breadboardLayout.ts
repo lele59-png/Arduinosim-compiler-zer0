@@ -185,18 +185,121 @@ export function findNearestBreadboardHole(
   return best;
 }
 
+export interface BreadboardSnapResult {
+  dx: number;
+  dy: number;
+  matchedCount: number;
+}
+
+const TOP_ROWS = new Set(['A', 'B', 'C', 'D', 'E']);
+const BOT_ROWS = new Set(['F', 'G', 'H', 'I', 'J']);
+
+export function findBestBreadboardSnap(
+  comp: PlacedComponent,
+  def: ComponentDefinition,
+  maxDist = 18
+): BreadboardSnapResult | null {
+  if (def.pins.length === 0) return null;
+
+  const pinWorld = def.pins.map((p) => getRotatedComponentPinPos(comp, def, p.name));
+  const candidates: Array<{ dx: number; dy: number }> = [];
+  const seenKey = new Set<string>();
+
+  for (let i = 0; i < pinWorld.length; i++) {
+    const [px, py] = pinWorld[i];
+    for (const h of BREADBOARD_HOLES) {
+      const dx = h.x - px;
+      const dy = h.y - py;
+      if (dx * dx + dy * dy <= maxDist * maxDist) {
+        const key = `${Math.round(dx * 10)}_${Math.round(dy * 10)}`;
+        if (!seenKey.has(key)) {
+          seenKey.add(key);
+          candidates.push({ dx, dy });
+        }
+      }
+    }
+  }
+
+  let best: { dx: number; dy: number; matchedCount: number; score: number } | null = null;
+  const straddlesRavine = def.model === 'pushbutton' || def.model === 'seven_seg';
+
+  for (const cand of candidates) {
+    let matchedCount = 0;
+    const stripSet = new Set<string>();
+    let hasTop = false;
+    let hasBot = false;
+
+    for (const [px, py] of pinWorld) {
+      const h = findNearestBreadboardHole(px + cand.dx, py + cand.dy, 1.0);
+      if (h) {
+        matchedCount++;
+        stripSet.add(h.stripId);
+        if (TOP_ROWS.has(h.rowLabel)) hasTop = true;
+        else if (BOT_ROWS.has(h.rowLabel)) hasBot = true;
+      }
+    }
+
+    if (matchedCount < def.pins.length) continue;
+
+    // All pins aligned: avoid same-strip shorts across distinct pins
+    let score = matchedCount * 1000 + stripSet.size * 40;
+    if (straddlesRavine && hasTop && hasBot) score += 250;
+    const distSq = cand.dx * cand.dx + cand.dy * cand.dy;
+    score -= distSq * 0.01;
+
+    if (!best || score > best.score) {
+      best = { dx: cand.dx, dy: cand.dy, matchedCount, score };
+    }
+  }
+
+  return best ? { dx: best.dx, dy: best.dy, matchedCount: best.matchedCount } : null;
+}
+
+export function findOpenHoleOnStrip(
+  holeRef: string,
+  occupiedHoleRefs: Set<string>,
+  preferOuter = true
+): BreadboardHole | undefined {
+  const baseHole = getHoleByRef(holeRef);
+  if (!baseHole) return undefined;
+
+  if (baseHole.stripId.startsWith('bb_rail_')) {
+    const railKey = baseHole.rowLabel;
+    const railHoles = BREADBOARD_HOLES.filter((h) => h.rowLabel === railKey).sort(
+      (a, b) => Math.abs(a.col - baseHole.col) - Math.abs(b.col - baseHole.col)
+    );
+    return railHoles.find((h) => !occupiedHoleRefs.has(h.ref));
+  }
+
+  const isTop = TOP_ROWS.has(baseHole.rowLabel);
+  const rowOrder = isTop
+    ? preferOuter
+      ? ['B', 'A', 'C', 'D', 'E']
+      : ['D', 'E', 'C', 'B', 'A']
+    : preferOuter
+    ? ['I', 'J', 'H', 'G', 'F']
+    : ['G', 'F', 'H', 'I', 'J'];
+
+  for (const rKey of rowOrder) {
+    const candidate = getHoleByRef(`bb:${rKey}_${baseHole.col}`);
+    if (candidate && !occupiedHoleRefs.has(candidate.ref)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 export function findFreeBreadboardPlacement(
   def: ComponentDefinition,
   existing: PlacedComponent[],
-  definitions: ComponentDefinition[]
+  definitions: ComponentDefinition[],
+  rotation = 0
 ): [number, number] {
   const pin0 = def.pins[0];
   if (!pin0) return [BB_ORIGIN_X + 40, BB_ORIGIN_Y + 60];
 
   const occupiedTopCols = new Set<number>();
   const occupiedBotCols = new Set<number>();
-  const topRows = new Set(['A', 'B', 'C', 'D', 'E']);
-  const botRows = new Set(['F', 'G', 'H', 'I', 'J']);
 
   for (const c of existing) {
     const cDef = definitions.find((d) => d.id === c.defId);
@@ -205,49 +308,94 @@ export function findFreeBreadboardPlacement(
       const [px, py] = getRotatedComponentPinPos(c, cDef, p.name);
       const h = findNearestBreadboardHole(px, py, 10);
       if (h) {
-        if (topRows.has(h.rowLabel)) occupiedTopCols.add(h.col);
-        else if (botRows.has(h.rowLabel)) occupiedBotCols.add(h.col);
+        if (TOP_ROWS.has(h.rowLabel)) occupiedTopCols.add(h.col);
+        else if (BOT_ROWS.has(h.rowLabel)) occupiedBotCols.add(h.col);
       }
     }
   }
 
-  const minPx = def.pins.length > 0 ? Math.min(...def.pins.map((p) => p.x)) : 0;
-  const maxPx = def.pins.length > 0 ? Math.max(...def.pins.map((p) => p.x)) : 0;
-  const spanCols = Math.max(1, Math.round((maxPx - minPx) / BB_PITCH) + 1);
+  const probeComp: PlacedComponent = {
+    instanceId: '_probe',
+    defId: def.id,
+    x: 0,
+    y: 0,
+    rotation,
+    params: def.params,
+    runtimeState: {
+      brightness: 0,
+      rgb: [0, 0, 0],
+      pressed: false,
+      toggled: false,
+      knobPct: 50,
+      lightPct: 50,
+      distanceCm: 40,
+      temperatureC: 25,
+      humidityPct: 50,
+      motionDetected: false,
+      rfidPresent: false,
+      rfidUid: 'A1B2C3D4',
+      irCode: null,
+      activeKey: null,
+      angleDeg: 0,
+      rpm: 0,
+      relayClosed: false,
+      buzzerOn: false,
+      buzzerFreq: 0,
+      lcdLines: ['', ''],
+      lcdBacklight: true,
+      oledLines: [],
+      tftLines: [],
+      sevenSegBits: 0,
+      currentMa: 0,
+      voltageDrop: 0,
+    },
+  };
+  const rotPin0 = getRotatedComponentPinPos(probeComp, def, pin0.name);
+  const relPins = def.pins.map((p) => {
+    const [rx, ry] = getRotatedComponentPinPos(probeComp, def, p.name);
+    return { name: p.name, dx: rx - rotPin0[0], dy: ry - rotPin0[1] };
+  });
 
   const candidateRows =
     def.model === 'pushbutton'
       ? ['E']
       : def.model === 'seven_seg'
       ? ['C', 'D', 'B', 'E']
-      : ['D', 'E', 'C', 'J', 'I'];
-  const straddlesRavine = def.model === 'pushbutton' || def.model === 'seven_seg';
+      : ['D', 'E', 'C', 'G', 'H', 'I', 'J'];
 
   for (const rowKey of candidateRows) {
-    const isTopRow = topRows.has(rowKey);
-    for (let col = 4; col <= BB_COLS - spanCols; col++) {
-      let clash = false;
-      for (let dc = 0; dc < spanCols; dc++) {
-        const c = col + dc;
-        if (straddlesRavine) {
-          if (occupiedTopCols.has(c) || occupiedBotCols.has(c)) {
-            clash = true;
-            break;
-          }
-        } else if (isTopRow ? occupiedTopCols.has(c) : occupiedBotCols.has(c)) {
-          clash = true;
+    for (let col = 4; col <= BB_COLS - 1; col++) {
+      const anchorHole = getHoleByRef(`bb:${rowKey}_${col}`);
+      if (!anchorHole) continue;
+      const candX = anchorHole.x - rotPin0[0];
+      const candY = anchorHole.y - rotPin0[1];
+
+      let valid = true;
+      for (const rp of relPins) {
+        const px = candX + rotPin0[0] + rp.dx;
+        const py = candY + rotPin0[1] + rp.dy;
+        const h = findNearestBreadboardHole(px, py, 1.0);
+        if (!h || h.rowLabel === 'TP' || h.rowLabel === 'TN' || h.rowLabel === 'BP' || h.rowLabel === 'BN') {
+          valid = false;
+          break;
+        }
+        if (TOP_ROWS.has(h.rowLabel) && occupiedTopCols.has(h.col)) {
+          valid = false;
+          break;
+        }
+        if (BOT_ROWS.has(h.rowLabel) && occupiedBotCols.has(h.col)) {
+          valid = false;
           break;
         }
       }
-      if (!clash) {
-        const hole = getHoleByRef(`bb:${rowKey}_${col}`);
-        if (hole) return [hole.x - pin0.x, hole.y - pin0.y];
+      if (valid) {
+        return [candX, candY];
       }
     }
   }
 
   const fallbackRow = def.model === 'seven_seg' ? 'C' : 'E';
   const fallbackHole = getHoleByRef(`bb:${fallbackRow}_10`);
-  if (fallbackHole) return [fallbackHole.x - pin0.x, fallbackHole.y - pin0.y];
+  if (fallbackHole) return [fallbackHole.x - rotPin0[0], fallbackHole.y - rotPin0[1]];
   return [BB_ORIGIN_X + 40, BB_ORIGIN_Y + 60];
 }

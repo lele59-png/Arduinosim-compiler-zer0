@@ -57,8 +57,8 @@ import {
 } from '../hardware/webSerialAndUploader';
 import { ArduinoVM, type WirelessSimEvent } from '../sim/arduinoVm';
 import {
+  findBestBreadboardSnap,
   findFreeBreadboardPlacement,
-  findNearestBreadboardHole,
   getRotatedComponentPinPos,
 } from '../sim/breadboardLayout';
 import { buzzerAudioEngine } from '../sim/buzzerAudioEngine';
@@ -1321,11 +1321,17 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!clip) return null;
         const newId = `comp_${clip.defId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
         setState((s) => {
+          const def = s.definitions.find((d) => d.id === clip.defId);
+          const onBreadboard = def ? Boolean(findBestBreadboardSnap(clip, def, 6)) : false;
+          const [px, py] =
+            def && onBreadboard
+              ? findFreeBreadboardPlacement(def, s.components, s.definitions, clip.rotation ?? 0)
+              : [clip.x + 32, clip.y + 32];
           const pasted: PlacedComponent = {
             ...clip,
             instanceId: newId,
-            x: clip.x + 24,
-            y: clip.y + 24,
+            x: px,
+            y: py,
             runtimeState: defaultRuntimeState(clip.params),
           };
           const nextComps = [...s.components, pasted];
@@ -1349,11 +1355,17 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState((s) => {
           const target = s.components.find((c) => c.instanceId === instanceId);
           if (!target) return s;
+          const def = s.definitions.find((d) => d.id === target.defId);
+          const onBreadboard = def ? Boolean(findBestBreadboardSnap(target, def, 6)) : false;
+          const [cx, cy] =
+            def && onBreadboard
+              ? findFreeBreadboardPlacement(def, s.components, s.definitions, target.rotation ?? 0)
+              : [target.x + 32, target.y + 32];
           const copy: PlacedComponent = {
             ...target,
             instanceId: newId,
-            x: target.x + 20,
-            y: target.y + 20,
+            x: cx,
+            y: cy,
             runtimeState: defaultRuntimeState(target.params),
           };
           const nextComps = [...s.components, copy];
@@ -1389,14 +1401,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const comp = s.components.find((c) => c.instanceId === instanceId);
           const def = comp ? s.definitions.find((d) => d.id === comp.defId) : undefined;
           if (!comp || !def || def.pins.length === 0) return s;
-          const pin0 = def.pins[0];
-          const [px, py] = getRotatedComponentPinPos(comp, def, pin0.name);
-          const hole = findNearestBreadboardHole(px, py, 16);
-          if (!hole) return s;
-          const dx = hole.x - px;
-          const dy = hole.y - py;
+          const snap = findBestBreadboardSnap(comp, def, 18);
+          if (!snap) return s;
           const nextComps = s.components.map((c) =>
-            c.instanceId === instanceId ? { ...c, x: c.x + dx, y: c.y + dy } : c
+            c.instanceId === instanceId ? { ...c, x: c.x + snap.dx, y: c.y + snap.dy } : c
           );
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
           const pinSt = vmRef.current?.pinStates ?? s.pinStates;
@@ -1411,9 +1419,18 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }),
       rotateComponent: (instanceId) =>
         setState((s) => {
-          const nextComps = s.components.map((c) =>
-            c.instanceId === instanceId ? { ...c, rotation: ((c.rotation ?? 0) + 90) % 360 } : c
-          );
+          const nextComps = s.components.map((c) => {
+            if (c.instanceId !== instanceId) return c;
+            const rotated: PlacedComponent = { ...c, rotation: ((c.rotation ?? 0) + 90) % 360 };
+            const def = s.definitions.find((d) => d.id === rotated.defId);
+            if (def) {
+              const snap = findBestBreadboardSnap(rotated, def, 18);
+              if (snap) {
+                return { ...rotated, x: rotated.x + snap.dx, y: rotated.y + snap.dy };
+              }
+            }
+            return rotated;
+          });
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
           const pinSt = vmRef.current?.pinStates ?? s.pinStates;
           const { nl, updatedComps } = recomputeStaticNetlist(

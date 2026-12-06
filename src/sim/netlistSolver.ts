@@ -460,14 +460,32 @@ export function solveCircuitNetlist(
   }
 
   // Open-circuit / disconnected component diagnostics
+  const hasRealElectricalPeer = (members: string[], selfNorm: string): boolean => {
+    const strips = new Set<string>();
+    for (const m of members) {
+      if (m === selfNorm) continue;
+      if (m.startsWith('bb_')) {
+        strips.add(m);
+        continue;
+      }
+      if (m.startsWith('bb:')) continue;
+      return true;
+    }
+    if (selfNorm.startsWith('board:')) {
+      return strips.size > 0;
+    }
+    return strips.size > 1;
+  };
+
   for (const comp of components) {
     const def = defById.get(comp.defId);
     if (!def) continue;
     const unlinkedPins = def.pins.filter((p) => {
-      const nid = refToNetId[`${comp.instanceId}:${p.name}`];
+      const ref = `${comp.instanceId}:${p.name}`;
+      const nid = refToNetId[ref];
       if (!nid) return true;
       const n = nets[nid];
-      return !n || n.members.length <= 1;
+      return !n || !hasRealElectricalPeer(n.members, ref);
     });
     if (def.pins.length > 0 && unlinkedPins.length === def.pins.length) {
       diagnostics.push({
@@ -492,10 +510,9 @@ export function solveCircuitNetlist(
         return { netId: null, connected: false, voltage: null, shortCircuit: false };
       }
       const node = nets[nid];
-      const hasExternal = node.members.some((m) => m !== norm && !m.startsWith('bb_rail_'));
       return {
         netId: nid,
-        connected: hasExternal || node.boardPins.length > 0,
+        connected: hasRealElectricalPeer(node.members, norm),
         voltage: node.voltage,
         shortCircuit: node.shortCircuit,
       };
