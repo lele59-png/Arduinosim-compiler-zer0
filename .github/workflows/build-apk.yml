@@ -101,4 +101,119 @@ jobs:
           "$BT/apksigner" sign \
             --ks release.jks \
             --ks-key-alias "$KEY_ALIAS" \
-            --ks-
+            --ks-pass env:STORE_PASS \
+            --key-pass env:KEY_PASS \
+            --out "$APK_NAME" \
+            aligned.apk
+
+          rm -f release.jks aligned.apk
+          ls -l "$APK_NAME"
+
+      - name: Upload artifact APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK_NAME }}
+          path: ${{ env.APK_NAME }}
+
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Tetapkan versi & nama installer
+        run: |
+          VERSION_NAME=$(node -p "require('./package.json').version")
+          VERSION_CODE=$GITHUB_RUN_NUMBER
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "EXE_NAME=ArduinoSim-Droid-Setup-${VERSION_NAME}-build${VERSION_CODE}.exe" >> "$GITHUB_ENV"
+
+          CHECKER=src/data/appUpdateChecker.ts
+          sed -i -E "s/INSTALLED_VERSION_NAME = '[^']*'/INSTALLED_VERSION_NAME = '$VERSION_NAME'/" "$CHECKER"
+          sed -i -E "s/INSTALLED_VERSION_CODE = [0-9]+/INSTALLED_VERSION_CODE = $VERSION_CODE/" "$CHECKER"
+          grep -n "INSTALLED_VERSION" "$CHECKER"
+
+      - name: Build web app (base relatif untuk file://)
+        run: npx vite build --base=./
+
+      - name: Pastikan ikon Windows wujud
+        run: |
+          mkdir -p build
+          if [ ! -f build/icon.ico ]; then
+            echo "AAABAAEAAAAAAAEAIADpBAAAFgAAAIlQTkcNChoKAAAADUlIRFIAAAEAAAABAAgGAAAAXHKoZgAABLBJREFUeNrt1rFtAzEQRcHNDRiGoID9B6rB3Z2qkHjgm+A1sMQfcP6e65LUbBxBAoAkAEgCgCQASAKAJABIAoAkAEgCgCQASAKAJABIAoAkAEgCwE17/r8UDgDGLWWRGIOXuiCM0UtdDMbopS4GY/hSF4IxfKkLwRi/1EVgDF/qQjDGL3URGMOXuhCM8UtdBMb4pS4CY/xSF4ExfqmLwBi/1EVgjF/qIjDGL3URGOOXugiM8UtdBAAgAcD4pSICY/xSFwEASAAwfqmIwBi/1EUAABIAjF8qIgAACQDGLxURAIAEAABIADB+KYUAACQAAEACgPFLKQQAIAEAABIAACABwPilBgIAkAAAAAkAAJAAAAAJAACQAAAACQAAkAAAAAkAxn9IP78PdwgjAIBDR/2p3BcAAAgNHggAAIDBAwEAADB6GAAAAIYPAgAAwOhhAACPYPggAICMHwIAkOGDAAAyfBAAQMYPAQDI8EEAAOMXBABg/IIAAAxfIACA8QsCADB+QQAAxi8IAMD4BQEAGL8gAADjFwQAYPyCAACMXxAAAAAEAAAYv+IIAMD4FUYAAMavMAIAAIAAAADjVxEBABi/wggAAAACAACMX0UEAAAAAQAAxq8iAgAwfoURAAAABAAAGL+KCAAAAAIAAAAgAADA+JVCAAAAEAAAYPwqIgAAAAgAAACAAAAA41cKAQAAQAAAAAAEAAAAQAAAgPGrgQAAACAAAAAAAgAAACAAAMD41UAAAAAQAAAAAAEAAAAQAAAAAAEAAAAQAAAAAAEAAAAQAAAAAAEAAAAQAAAAAAAAIAyAEQgAfgAyfgAAQAAAAAAEAAAAQAAAAAAEAAAAQAAAAAAEAAAAQAAAAAAEAABAQMYPAAAIAAAAgAAAAAAIAACAgIwfAAAQAAAAAAEAAAAQAAAAARk/AAAgAAAAAAIAACAg4wcAAAQAAEBAxg8AAAgAAACAAAAACKg5fgAAQAAAAARUHD8AIKDw+AEAAAEAABBQcfwAAIAAAAAIqDh+AEBA4fEDAAACAAAgoOL4AQABhccPAAgoPH4AAEAAAAAEjB8AAICA8QMAABAwfgAAAALGDwAAQMD4AQAACBg/AAAAAeMHAAAgYPwAAAAIDB8AAICA8QMAABAwfgAAAASGDwAAQMD4AQAAEBg+AAAAAsMHAAAgYPwAAAAIDB8AAICB0QPAI4DA8AEgGBg9AFQDwf0BoBAI7gsACByGhTs0xw8ACQAAkAAAAAkAAJAAAAAJAACQAAAACQAAkAAAAemA8QNAAgAAJAAAQAIABKTG+AEgAQAAEgAgIKXGDwAJAACQAAABKTV+AEgAWBcEpN74ASABYF0QkHrj/zgAEJDuO34ASABYFwSk3vi/BgAEpPuNHwASANYFAak3/q8DAAHpPuPfAgAEpHuMfxsAEJD2j38rABCQ9o5/OwAQkPGvNgAQkPHHAYCAjD8OAARk/HEAQCDDBwAEZPx1AEAgwwcABGT8dQBAIMMHAAhk+ACAgYweADCQ0QMACDJ4AEBCxg0ASQCQBABJAJAEAEkAkAQASQCQACAJAJIAIAkAkgAgCQCSACAJAJKO6A3oOO8J7zc01QAAAABJRU5ErkJggg==" | base64 -d > build/icon.ico
+          fi
+          ls -l build/icon.ico
+
+      - name: Build Windows installer (.exe)
+        run: npx electron-builder --win nsis --publish never
+
+      - name: Namakan semula installer
+        run: |
+          SRC=$(ls release/*.exe | head -1)
+          cp "$SRC" "$EXE_NAME"
+          ls -l "$EXE_NAME"
+
+      - name: Upload artifact EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.EXE_NAME }}
+          path: ${{ env.EXE_NAME }}
+
+  publish-release:
+    needs: [build-apk, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Tetapkan versi
+        run: |
+          VERSION_NAME=$(node -p "require('./package.json').version")
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+
+      - name: Muat turun APK & EXE
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "ArduinoSim-Droid-*"
+          merge-multiple: true
+
+      - name: Semak fail untuk release
+        run: ls -l *.apk *.exe
+
+      - name: Buang asset lama untuk versi ini
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for A in $(gh release view "v$VERSION_NAME" --json assets -q '.assets[].name' 2>/dev/null || true); do
+            gh release delete-asset "v$VERSION_NAME" "$A" --yes
+          done
+
+      - name: Publish GitHub Release (APK + EXE)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION_NAME }}
+          name: ArduinoSim Droid ${{ env.VERSION_NAME }}
+          files: |
+            *.apk
+            *.exe
+          make_latest: true
+          body: |
+            Build #${{ github.run_number }} dari commit ${{ github.sha }}.
+            Muat turun APK untuk Android, atau installer .exe untuk Windows.
+            Untuk kemas kini Android, pasang APK ini terus atas versi lama (tak perlu uninstall).
