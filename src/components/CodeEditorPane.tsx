@@ -2,17 +2,26 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   AlignLeft,
+  ArrowRight,
+  BookOpen,
   Cable,
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Cpu,
+  FileCode2,
+  FolderOpen,
+  FolderPlus,
   ListOrdered,
+  Loader2,
+  PanelLeft,
   Plus,
   Redo2,
   Replace,
   Search,
   Undo2,
+  Usb,
   Wand2,
   X,
 } from 'lucide-react';
@@ -23,7 +32,7 @@ import {
   type HighlightTokenType,
 } from './arduinoCppHighlighter';
 
-const AUTOCOMPLETE_WORDS = [
+const BASE_AUTOCOMPLETE_WORDS = [
   'setup()',
   'loop()',
   'pinMode(',
@@ -41,12 +50,36 @@ const AUTOCOMPLETE_WORDS = [
   'WiFi.begin(',
   'Servo',
   'LiquidCrystal_I2C',
+  'Adafruit_SSD1306',
+  'Adafruit_ILI9341',
+  'TFT_eSPI',
+  'U8G2_SSD1306_128X64_NONAME_F_HW_I2C',
+  'display.clearDisplay();',
+  'display.display();',
+  'display.drawBitmap(',
+  'display.drawXBitmap(',
+  'display.fillCircle(',
+  'display.drawRect(',
+  'display.setTextSize(',
+  'display.setTextColor(WHITE);',
+  'tft.fillScreen(TFT_BLACK);',
+  'tft.drawRGBBitmap(',
+  'tft.drawString(',
+  'lcd.createChar(',
+  'lcd.setCursor(',
+  'PROGMEM',
   'HIGH',
   'LOW',
   'OUTPUT',
   'INPUT',
   'INPUT_PULLUP',
   'LED_BUILTIN',
+  'TFT_BLACK',
+  'TFT_WHITE',
+  'TFT_CYAN',
+  'TFT_YELLOW',
+  'TFT_RED',
+  'TFT_GREEN',
   'map(',
   'constrain(',
   'tone(',
@@ -82,10 +115,20 @@ function tokenClassName(type: HighlightTokenType): string {
   }
 }
 
+function fileBadgeColor(name: string): string {
+  const low = name.toLowerCase();
+  if (low.endsWith('.ino')) return '#00979D';
+  if (low.endsWith('.h') || low.endsWith('.hpp')) return '#a855f7';
+  if (low.endsWith('.cpp') || low.endsWith('.c')) return '#3b82f6';
+  if (low.endsWith('.py')) return '#f59e0b';
+  return '#64748b';
+}
+
 export const CodeEditorPane: React.FC = () => {
   const {
     state,
     t,
+    selectedBoard,
     codeAnalysis,
     selectFileTab,
     addSketchFile,
@@ -94,7 +137,16 @@ export const CodeEditorPane: React.FC = () => {
     jumpToCodeLine,
     applyDetectedHardware,
     setPaneView,
+    verifyCode,
+    runVerifyCompileAndUpload,
+    setActiveModal,
+    setShowHardwareUpload,
   } = useIde();
+
+  const selectedUsbLabel = useMemo(() => {
+    const dev = state.hardware.usbDevices.find((d) => d.id === state.hardware.selectedUsbPortId);
+    return dev?.portPath || dev?.label || state.hardware.connectedPortLabel || null;
+  }, [state.hardware.usbDevices, state.hardware.selectedUsbPortId, state.hardware.connectedPortLabel]);
 
   const activeFile = state.files[state.activeFileIndex] ?? state.files[0];
   const code = activeFile?.content ?? '';
@@ -112,6 +164,7 @@ export const CodeEditorPane: React.FC = () => {
   const [cursorPos, setCursorPos] = useState(0);
   const [foldedStarts, setFoldedStarts] = useState<number[]>([]);
   const [showHardwareInspector, setShowHardwareInspector] = useState(false);
+  const [showIdeExplorer, setShowIdeExplorer] = useState(false);
   const [formatBadge, setFormatBadge] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState<boolean>(() => {
     try {
@@ -225,20 +278,35 @@ export const CodeEditorPane: React.FC = () => {
     ta.scrollTop = Math.max(0, targetIdx * lineHeightPx - 40);
   }, [lineHeightPx, lines, state.jumpToLine]);
 
-  const applyCodeUpdate = (nextCode: string, nextCursor?: number) => {
-    if (nextCode !== code) {
-      undoStackRef.current = [...undoStackRef.current.slice(-49), code];
-      redoStackRef.current = [];
-      updateFileCode(state.activeFileIndex, nextCode);
-    }
-    if (nextCursor !== undefined && textareaRef.current) {
-      const clamped = Math.max(0, Math.min(nextCode.length, nextCursor));
-      requestAnimationFrame(() => {
-        textareaRef.current?.setSelectionRange(clamped, clamped);
-        setCursorPos(clamped);
-      });
-    }
-  };
+  const applyCodeUpdate = useCallback(
+    (nextCode: string, nextCursor?: number) => {
+      if (nextCode !== code) {
+        undoStackRef.current = [...undoStackRef.current.slice(-49), code];
+        redoStackRef.current = [];
+        updateFileCode(state.activeFileIndex, nextCode);
+      }
+      if (nextCursor !== undefined && textareaRef.current) {
+        const clamped = Math.max(0, Math.min(nextCode.length, nextCursor));
+        requestAnimationFrame(() => {
+          textareaRef.current?.setSelectionRange(clamped, clamped);
+          setCursorPos(clamped);
+        });
+      }
+    },
+    [code, state.activeFileIndex, updateFileCode]
+  );
+
+  const insertIncludeHeader = useCallback(
+    (headerName: string) => {
+      const directive = `#include <${headerName}>`;
+      if (code.includes(directive) || code.includes(`#include "${headerName}"`)) {
+        return;
+      }
+      const next = `${directive}\n${code}`;
+      applyCodeUpdate(next, directive.length + 1);
+    },
+    [applyCodeUpdate, code]
+  );
 
   const handleUndo = () => {
     if (undoStackRef.current.length === 0) return;
@@ -302,12 +370,10 @@ export const CodeEditorPane: React.FC = () => {
       }
 
       if (
-        e.shiftKey &&
-        e.altKey &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        k === 'f'
+        (e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && k === 'f') ||
+        ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && k === 't')
       ) {
+        if (state.activeModal || state.showHardwareUpload) return;
         e.preventDefault();
         const formatted = formatArduinoCode(code, isPython);
         const nextCursor = Math.min(cursorPos, formatted.length);
@@ -365,17 +431,32 @@ export const CodeEditorPane: React.FC = () => {
     const ln = (before.match(/\n/g)?.length ?? 0) + 1;
     const lastNl = before.lastIndexOf('\n');
     const col = pos - lastNl;
-    const m = before.match(/[A-Za-z_][A-Za-z0-9_.]*$/);
+    const m = before.match(/[A-Za-z_#][A-Za-z0-9_.<]*$/);
     return { cursorLine: ln, cursorCol: col, wordPrefix: m ? m[0] : '' };
   }, [code, cursorPos]);
+
+  const dynamicAutocompleteWords = useMemo(() => {
+    const libSuggestions: string[] = [];
+    state.libraries.forEach((lib) => {
+      if (!lib.installed) return;
+      lib.headers.forEach((h) => {
+        libSuggestions.push(`#include <${h}>`);
+      });
+      if (lib.isCustomCreated || (lib.files && lib.files.length > 0)) {
+        const cleanCls = lib.name.replace(/[^A-Za-z0-9_]/g, '');
+        if (cleanCls) libSuggestions.push(cleanCls);
+      }
+    });
+    return Array.from(new Set([...BASE_AUTOCOMPLETE_WORDS, ...libSuggestions]));
+  }, [state.libraries]);
 
   const suggestions = useMemo(() => {
     if (wordPrefix.length < 2) return [];
     const low = wordPrefix.toLowerCase();
-    return AUTOCOMPLETE_WORDS.filter(
-      (w) => w.toLowerCase().startsWith(low) && w.toLowerCase() !== low
-    ).slice(0, 6);
-  }, [wordPrefix]);
+    return dynamicAutocompleteWords
+      .filter((w) => w.toLowerCase().startsWith(low) && w.toLowerCase() !== low)
+      .slice(0, 7);
+  }, [dynamicAutocompleteWords, wordPrefix]);
 
   const fileErrors = useMemo(() => {
     const name = activeFile?.name ?? '';
@@ -413,10 +494,112 @@ export const CodeEditorPane: React.FC = () => {
     return set;
   }, [foldedStarts, foldableEnds]);
 
+  const installedCustomOrZipLibs = useMemo(
+    () => state.libraries.filter((l) => l.installed && (l.isCustomCreated || (l.files && l.files.length > 0))),
+    [state.libraries]
+  );
+
+  const installedBuiltinLibs = useMemo(
+    () => state.libraries.filter((l) => l.installed && !l.isCustomCreated && (!l.files || l.files.length === 0)),
+    [state.libraries]
+  );
+
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--syntax-editor-bg)] overflow-hidden">
-      {/* File Tabs + Undo/Redo/Find */}
-      <div className="shrink-0 flex items-center gap-1 px-2 py-1 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
+      {/* Arduino IDE 2.x Classic Toolbar Strip (Verify ✓, Upload ➔, Board + USB, Sketchbook Folder Toggle) */}
+      <div className="shrink-0 flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {/* Verify (Check ✓) round Arduino button */}
+          <button
+            type="button"
+            onClick={() => verifyCode()}
+            disabled={state.hardware.isBusy}
+            title={isMs ? 'Semak / Verify Kod (Arduino IDE)' : 'Verify / Compile Sketch'}
+            className="h-7 w-7 rounded-full bg-[#00979D] hover:bg-[#007f85] disabled:opacity-50 text-white flex items-center justify-center shadow-xs transition-colors cursor-pointer shrink-0"
+          >
+            {state.hardware.isBusy ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Check className="w-4 h-4 stroke-[2.5]" />
+            )}
+          </button>
+
+          {/* Upload (ArrowRight ➔) round Arduino button */}
+          <button
+            type="button"
+            onClick={() => void runVerifyCompileAndUpload()}
+            disabled={state.hardware.isBusy}
+            title={
+              isMs
+                ? 'Semak, Compile & Muat Naik ke Board (USB)'
+                : 'Verify, Compile & Upload to Board'
+            }
+            className="h-7 w-7 rounded-full border border-[#00979D]/60 bg-[#00979D]/12 hover:bg-[#00979D] text-[#00979D] hover:text-white disabled:opacity-50 flex items-center justify-center transition-colors cursor-pointer shrink-0"
+          >
+            {state.hardware.isBusy ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+            )}
+          </button>
+
+          {/* Board & Port quick status */}
+          <button
+            type="button"
+            onClick={() => setShowHardwareUpload(true)}
+            title={isMs ? 'Pilih Board & Port USB' : 'Select Board & USB Port'}
+            className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] hover:border-[#00979D]/60 flex items-center gap-1.5 text-[11px] min-w-0 max-w-[230px] cursor-pointer"
+          >
+            <Cpu className="w-3.5 h-3.5 text-[#00979D] shrink-0" />
+            <span className="font-semibold truncate">{selectedBoard.name}</span>
+            {selectedUsbLabel && (
+              <span className="hidden sm:inline-flex items-center gap-0.5 text-[10px] font-mono-code text-emerald-500 shrink-0">
+                <Usb className="w-3 h-3" />
+                {selectedUsbLabel}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowIdeExplorer((v) => !v)}
+            title={
+              isMs
+                ? 'Panel Sketsa & Folder Libraries'
+                : 'Toggle Sketchbook & Libraries Folder'
+            }
+            className={`h-7 px-2 rounded flex items-center gap-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+              showIdeExplorer
+                ? 'bg-[#00979D] text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+            }`}
+          >
+            <PanelLeft className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">
+              {isMs ? 'Folder & Lib' : 'Files & Libs'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveModal('LIBRARIES')}
+            title={
+              isMs
+                ? 'Urus Library (.zip & Buat Sendiri)'
+                : 'Library Manager (.zip & Custom)'
+            }
+            className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] hover:border-[#00979D]/60 text-slate-600 dark:text-slate-300 hover:text-[#00979D] flex items-center gap-1 text-[11px] font-semibold cursor-pointer"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-[#00979D]" />
+            <span className="hidden sm:inline">Libraries</span>
+          </button>
+        </div>
+      </div>
+
+      {/* File Tabs + Undo/Redo/Format/Lines/Find */}
+      <div className="shrink-0 flex items-center gap-1 px-2 py-0.5 bg-[var(--ide-panel-surface)] border-b border-[var(--ide-border-subtle)]">
         <div
           onWheel={(e) => {
             const el = e.currentTarget;
@@ -426,20 +609,24 @@ export const CodeEditorPane: React.FC = () => {
               el.scrollLeft += delta;
             }
           }}
-          className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar"
+          className="flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto no-scrollbar"
         >
           {state.files.map((tab, idx) => {
             const selected = idx === state.activeFileIndex;
             return (
               <div
                 key={`${tab.name}_${idx}`}
-                className={`h-7 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-mono-code shrink-0 cursor-pointer border ${
+                className={`h-7 px-2.5 flex items-center gap-1.5 text-xs font-mono-code shrink-0 cursor-pointer border-x border-t-2 transition-colors ${
                   selected
-                    ? 'bg-[var(--ide-editor-bg)] border-[var(--ide-border-subtle)] text-teal-600 dark:text-teal-400 font-semibold'
+                    ? 'bg-[var(--syntax-editor-bg)] border-x-[var(--ide-border-subtle)] border-t-[#00979D] text-[#00979D] font-semibold'
                     : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                 }`}
                 onClick={() => selectFileTab(idx)}
               >
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: fileBadgeColor(tab.name) }}
+                />
                 <span>{tab.name}</span>
                 {!tab.name.toLowerCase().endsWith('.ino') && state.files.length > 1 && (
                   <button
@@ -460,7 +647,7 @@ export const CodeEditorPane: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowAddFile((v) => !v)}
-            className="h-7 px-2 rounded-md text-xs text-teal-600 dark:text-teal-400 hover:bg-teal-500/10 flex items-center gap-1 shrink-0 cursor-pointer"
+            className="h-7 px-2 rounded text-xs text-[#00979D] hover:bg-[#00979D]/10 flex items-center gap-1 shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{t.addFile}</span>
@@ -472,7 +659,7 @@ export const CodeEditorPane: React.FC = () => {
           onClick={handleUndo}
           disabled={undoStackRef.current.length === 0}
           title={t.undo}
-          className="h-7 w-7 rounded-md flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
+          className="h-7 w-7 rounded flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
         >
           <Undo2 className="w-3.5 h-3.5" />
         </button>
@@ -482,7 +669,7 @@ export const CodeEditorPane: React.FC = () => {
           onClick={handleRedo}
           disabled={redoStackRef.current.length === 0}
           title={t.redo}
-          className="h-7 w-7 rounded-md flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
+          className="h-7 w-7 rounded flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
         >
           <Redo2 className="w-3.5 h-3.5" />
         </button>
@@ -492,10 +679,10 @@ export const CodeEditorPane: React.FC = () => {
           onClick={handleFormatCode}
           title={
             state.lang === 'ms'
-              ? 'Format Kod Gaya C++ (Shift+Alt+F)'
-              : 'Format Code (Shift+Alt+F)'
+              ? 'Auto Format Kod (Ctrl+T / Shift+Alt+F)'
+              : 'Auto Format (Ctrl+T / Shift+Alt+F)'
           }
-          className={`h-7 px-2 rounded-md flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
+          className={`h-7 px-2 rounded flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
             formatBadge
               ? 'bg-emerald-500/20 text-emerald-500'
               : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
@@ -509,7 +696,7 @@ export const CodeEditorPane: React.FC = () => {
                 : 'Formatted'
               : state.lang === 'ms'
               ? 'Format'
-              : 'Format Code'}
+              : 'Format'}
           </span>
         </button>
 
@@ -536,9 +723,9 @@ export const CodeEditorPane: React.FC = () => {
               : 'Show Line Numbers'
           }
           aria-pressed={showLineNumbers}
-          className={`h-7 px-2 rounded-md flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
+          className={`h-7 px-2 rounded flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
             showLineNumbers
-              ? 'bg-teal-500/15 text-teal-600 dark:text-teal-400'
+              ? 'bg-[#00979D]/15 text-[#00979D]'
               : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
           }`}
         >
@@ -563,9 +750,9 @@ export const CodeEditorPane: React.FC = () => {
             });
           }}
           title={`${t.findReplace} (Ctrl+F / Ctrl+H)`}
-          className={`h-7 w-7 rounded-md flex items-center justify-center shrink-0 cursor-pointer ${
+          className={`h-7 w-7 rounded flex items-center justify-center shrink-0 cursor-pointer ${
             showFindBar
-              ? 'bg-teal-500/15 text-teal-500'
+              ? 'bg-[#00979D]/15 text-[#00979D]'
               : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
           }`}
         >
@@ -595,7 +782,7 @@ export const CodeEditorPane: React.FC = () => {
           />
           <button
             type="submit"
-            className="h-7 px-3 rounded bg-teal-600 hover:bg-teal-500 text-white font-semibold cursor-pointer"
+            className="h-7 px-3 rounded bg-[#00979D] hover:bg-[#007f85] text-white font-semibold cursor-pointer"
           >
             {t.create}
           </button>
@@ -612,7 +799,7 @@ export const CodeEditorPane: React.FC = () => {
               title={isMs ? 'Tunjuk / Sembunyi Ganti' : 'Toggle Replace (Ctrl+H)'}
               className={`h-7 w-7 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
                 showReplaceRow
-                  ? 'bg-teal-600/15 border-teal-500/50 text-teal-500'
+                  ? 'bg-[#00979D]/15 border-[#00979D]/50 text-[#00979D]'
                   : 'border-[var(--ide-border-subtle)] text-slate-500 hover:text-slate-200'
               }`}
             >
@@ -638,7 +825,7 @@ export const CodeEditorPane: React.FC = () => {
                 }
               }}
               placeholder={t.findPlaceholder}
-              className="flex-1 min-w-32 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code focus:outline-none focus:border-teal-500"
+              className="flex-1 min-w-32 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code focus:outline-none focus:border-[#00979D]"
             />
 
             <span className="px-2 py-0.5 rounded bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)] font-mono-code text-[11px] tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
@@ -655,7 +842,7 @@ export const CodeEditorPane: React.FC = () => {
               title={isMs ? 'Peka huruf besar/kecil' : 'Match case'}
               className={`h-7 px-2 rounded border font-mono-code font-bold cursor-pointer shrink-0 ${
                 findCaseSensitive
-                  ? 'bg-teal-600 border-teal-500 text-white'
+                  ? 'bg-[#00979D] border-[#00979D] text-white'
                   : 'border-[var(--ide-border-subtle)] text-slate-500 hover:text-slate-200'
               }`}
             >
@@ -709,7 +896,7 @@ export const CodeEditorPane: React.FC = () => {
                   }
                 }}
                 placeholder={t.replacePlaceholder}
-                className="flex-1 min-w-32 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code focus:outline-none focus:border-teal-500"
+                className="flex-1 min-w-32 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code focus:outline-none focus:border-[#00979D]"
               />
               <button
                 type="button"
@@ -741,7 +928,7 @@ export const CodeEditorPane: React.FC = () => {
                   rebuilt += code.slice(last);
                   applyCodeUpdate(rebuilt);
                 }}
-                className="h-7 px-2.5 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white font-semibold cursor-pointer"
+                className="h-7 px-2.5 rounded bg-[#00979D] hover:bg-[#007f85] disabled:opacity-40 text-white font-semibold cursor-pointer"
               >
                 {t.replaceAll}
               </button>
@@ -764,8 +951,147 @@ export const CodeEditorPane: React.FC = () => {
         </button>
       )}
 
-      {/* Editor Surface: Line Gutter + Highlight Overlay + Textarea */}
+      {/* Workspace Row: Optional Sketchbook/Libraries Sidebar + Line Gutter + Highlight Overlay + Textarea */}
       <div className="flex-1 min-h-0 flex relative overflow-hidden">
+        {showIdeExplorer && (
+          <aside className="w-52 sm:w-56 shrink-0 bg-[var(--ide-panel-surface)] border-r border-[var(--ide-border-subtle)] flex flex-col overflow-y-auto text-xs">
+            <div className="px-2.5 py-2 border-b border-[var(--ide-border-subtle)] flex items-center justify-between">
+              <span className="font-bold uppercase tracking-wider text-[10px] text-slate-400">
+                {isMs ? 'Ruang Kerja Arduino' : 'Arduino Workspace'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowIdeExplorer(false)}
+                className="text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Active Sketch Folder */}
+            <div className="p-2 space-y-1 border-b border-[var(--ide-border-subtle)]">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
+                <span className="flex items-center gap-1.5 truncate">
+                  <FolderOpen className="w-3.5 h-3.5 text-[#00979D] shrink-0" />
+                  <span className="truncate">{state.sketchName}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAddFile(true)}
+                  title={t.addFile}
+                  className="text-[#00979D] hover:text-teal-300 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="pl-2 space-y-0.5">
+                {state.files.map((f, idx) => (
+                  <button
+                    key={`${f.name}-${idx}`}
+                    type="button"
+                    onClick={() => selectFileTab(idx)}
+                    className={`w-full px-2 py-1 rounded flex items-center gap-1.5 font-mono-code text-[11px] text-left cursor-pointer ${
+                      idx === state.activeFileIndex
+                        ? 'bg-[#00979D]/20 text-[#00979D] font-semibold'
+                        : 'text-slate-400 hover:bg-slate-800/40 hover:text-slate-200'
+                    }`}
+                  >
+                    <FileCode2 className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{f.name}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Shared Folder Libraries (.zip + Custom Built) */}
+            <div className="p-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  libraries/ ({installedCustomOrZipLibs.length + installedBuiltinLibs.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveModal('LIBRARIES')}
+                  title={isMs ? 'Import .ZIP / Buat Library' : 'Import .ZIP / Create Library'}
+                  className="text-[#00979D] hover:text-teal-300 flex items-center gap-0.5 text-[10px] font-semibold cursor-pointer"
+                >
+                  <FolderPlus className="w-3 h-3" />
+                  <span>{isMs ? 'Urus' : 'Manage'}</span>
+                </button>
+              </div>
+
+              {installedCustomOrZipLibs.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] text-amber-400 font-semibold">
+                    {isMs ? 'Tersuai / .ZIP (Folder Sama)' : 'Custom / .ZIP (Shared Folder)'}
+                  </div>
+                  {installedCustomOrZipLibs.map((lib) => {
+                    const primaryHeader = lib.headers[0] ?? `${lib.name}.h`;
+                    return (
+                      <div
+                        key={lib.id}
+                        className="p-1.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/50 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-semibold text-[11px] truncate">{lib.name}</span>
+                          <button
+                            type="button"
+                            onClick={() => insertIncludeHeader(primaryHeader)}
+                            className="px-1.5 py-0.5 rounded bg-[#00979D]/20 hover:bg-[#00979D] text-[#00979D] hover:text-white text-[9px] font-mono-code cursor-pointer shrink-0"
+                            title={`#include <${primaryHeader}>`}
+                          >
+                            +#include
+                          </button>
+                        </div>
+                        {lib.files && lib.files.length > 0 && (
+                          <div className="flex flex-wrap gap-1">
+                            {lib.files
+                              .filter((lf) => /\.(h|hpp|cpp|c)$/i.test(lf.name))
+                              .map((lf) => (
+                                <span
+                                  key={lf.name}
+                                  className="text-[9px] font-mono-code text-slate-400"
+                                >
+                                  {lf.name}
+                                </span>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="space-y-0.5">
+                <div className="text-[10px] text-slate-400 font-semibold">
+                  {isMs ? 'Library Terbina / GFX' : 'Built-in / GFX Libraries'}
+                </div>
+                {installedBuiltinLibs.map((lib) => {
+                  const primaryHeader = lib.headers[0];
+                  return (
+                    <div
+                      key={lib.id}
+                      className="flex items-center justify-between gap-1 px-1.5 py-1 rounded hover:bg-slate-800/35"
+                    >
+                      <span className="truncate text-[11px] text-slate-300">{lib.name}</span>
+                      {primaryHeader && (
+                        <button
+                          type="button"
+                          onClick={() => insertIncludeHeader(primaryHeader)}
+                          className="text-[9px] font-mono-code text-[#00979D] hover:underline shrink-0 cursor-pointer"
+                        >
+                          +#include
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </aside>
+        )}
+
         {/* Gutter */}
         {showLineNumbers && (
           <div
@@ -787,7 +1113,7 @@ export const CodeEditorPane: React.FC = () => {
                   style={{ height: `${lineHeightPx}px` }}
                   className={`px-1 flex items-center justify-between ${
                     isSim
-                      ? 'bg-teal-500/25 text-teal-400 font-bold'
+                      ? 'bg-[#00979D]/25 text-[#00979D] font-bold'
                       : isErr
                       ? 'bg-rose-500/20 text-rose-500 font-bold'
                       : isHiddenBody
@@ -805,7 +1131,7 @@ export const CodeEditorPane: React.FC = () => {
                         )
                       }
                       title={isFolded ? t.unfoldBlock : t.foldBlock}
-                      className="p-0.5 hover:text-teal-400 cursor-pointer"
+                      className="p-0.5 hover:text-[#00979D] cursor-pointer"
                     >
                       {isFolded ? (
                         <ChevronRight className="w-3 h-3" />
@@ -845,17 +1171,19 @@ export const CodeEditorPane: React.FC = () => {
                   style={{ height: `${lineHeightPx}px` }}
                   className={`${
                     isSim
-                      ? 'bg-teal-500/12 -mx-3 px-3'
+                      ? 'bg-[#00979D]/12 -mx-3 px-3'
                       : isErr
                       ? 'bg-rose-500/12 -mx-3 px-3'
                       : ''
                   } ${isHiddenBody ? 'opacity-35' : ''}`}
                 >
-                  {spans.length === 0 ? ' ' : spans.map((sp, sIdx) => (
-                    <span key={sIdx} className={tokenClassName(sp.type)}>
-                      {sp.text}
-                    </span>
-                  ))}
+                  {spans.length === 0
+                    ? ' '
+                    : spans.map((sp, sIdx) => (
+                        <span key={sIdx} className={tokenClassName(sp.type)}>
+                          {sp.text}
+                        </span>
+                      ))}
                 </div>
               );
             })}
@@ -871,20 +1199,44 @@ export const CodeEditorPane: React.FC = () => {
             onClick={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
             onKeyUp={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
             onKeyDown={(e) => {
+              const ta = e.currentTarget;
+              const start = ta.selectionStart;
+              const end = ta.selectionEnd;
+
               if (e.key === 'Tab') {
                 e.preventDefault();
-                const ta = e.currentTarget;
-                const start = ta.selectionStart;
-                const end = ta.selectionEnd;
                 const next = `${code.slice(0, start)}  ${code.slice(end)}`;
                 applyCodeUpdate(next, start + 2);
+                return;
+              }
+
+              // Arduino IDE Smart Auto-Indent on Enter
+              if (e.key === 'Enter' && start === end) {
+                e.preventDefault();
+                const lineStart = code.lastIndexOf('\n', start - 1) + 1;
+                const currentLineText = code.slice(lineStart, start);
+                const indentMatch = currentLineText.match(/^(\s*)/);
+                const baseIndent = indentMatch ? indentMatch[1] : '';
+                const prevNonSpace = currentLineText.trimEnd().slice(-1);
+                const nextChar = code.slice(start).trimStart()[0];
+
+                if (prevNonSpace === '{' && nextChar === '}') {
+                  const insert = `\n${baseIndent}  \n${baseIndent}`;
+                  const next = `${code.slice(0, start)}${insert}${code.slice(end)}`;
+                  applyCodeUpdate(next, start + 1 + baseIndent.length + 2);
+                  return;
+                }
+                const extra = prevNonSpace === '{' || (isPython && prevNonSpace === ':') ? '  ' : '';
+                const insert = `\n${baseIndent}${extra}`;
+                const next = `${code.slice(0, start)}${insert}${code.slice(end)}`;
+                applyCodeUpdate(next, start + insert.length);
               }
             }}
             onScroll={syncScroll}
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
-            className="relative z-10 w-full h-full py-2 px-3 bg-transparent text-transparent caret-[var(--syntax-editor-caret)] font-mono-code whitespace-pre resize-none focus:outline-none overflow-auto selection:bg-teal-500/25"
+            className="relative z-10 w-full h-full py-2 px-3 bg-transparent text-transparent caret-[var(--syntax-editor-caret)] font-mono-code whitespace-pre resize-none focus:outline-none overflow-auto selection:bg-[#00979D]/25"
             style={{
               fontSize: `${state.fontSize}px`,
               lineHeight: `${lineHeightPx}px`,
@@ -906,7 +1258,7 @@ export const CodeEditorPane: React.FC = () => {
                 const next = `${code.slice(0, start)}${sugg}${code.slice(cursorPos)}`;
                 applyCodeUpdate(next, start + sugg.length);
               }}
-              className="px-2 py-0.5 rounded bg-teal-600/20 hover:bg-teal-600/35 text-teal-600 dark:text-teal-300 font-mono-code shrink-0 cursor-pointer"
+              className="px-2 py-0.5 rounded bg-[#00979D]/20 hover:bg-[#00979D]/35 text-[#00979D] dark:text-teal-300 font-mono-code shrink-0 cursor-pointer"
             >
               {sugg}
             </button>
@@ -920,9 +1272,9 @@ export const CodeEditorPane: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowHardwareInspector((v) => !v)}
-            className="flex items-center gap-1.5 min-w-0 text-left hover:text-teal-500 cursor-pointer"
+            className="flex items-center gap-1.5 min-w-0 text-left hover:text-[#00979D] cursor-pointer"
           >
-            <Cpu className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+            <Cpu className="w-3.5 h-3.5 text-[#00979D] shrink-0" />
             <span className="font-semibold truncate text-[11px]">
               {codeAnalysis.recommendedBoard.boardName}
             </span>
@@ -941,7 +1293,7 @@ export const CodeEditorPane: React.FC = () => {
           <button
             type="button"
             onClick={() => applyDetectedHardware(true)}
-            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10px] font-semibold cursor-pointer"
+            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00979D] hover:bg-[#007f85] text-white text-[10px] font-semibold cursor-pointer"
             title={
               state.lang === 'ms'
                 ? 'Tukar board & bina litar automatik mengikut kod'
@@ -958,7 +1310,7 @@ export const CodeEditorPane: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
               <span className="text-slate-500 dark:text-slate-400">
                 {state.lang === 'ms' ? 'Board Dikesan:' : 'Detected Board:'}{' '}
-                <strong className="text-teal-500">{codeAnalysis.recommendedBoard.boardName}</strong>
+                <strong className="text-[#00979D]">{codeAnalysis.recommendedBoard.boardName}</strong>
               </span>
               <span className="text-[10px] text-slate-400">
                 {state.lang === 'ms'
@@ -970,8 +1322,8 @@ export const CodeEditorPane: React.FC = () => {
             {codeAnalysis.components.length === 0 ? (
               <div className="text-[11px] text-slate-400">
                 {state.lang === 'ms'
-                  ? 'Taip atau tampal kod baru (contoh: DHT, OLED, Servo, LED, pinMode) untuk mengesan komponen & sambungan secara automatik.'
-                  : 'Type or paste code (e.g., DHT, OLED, Servo, LED, pinMode) to detect components and wiring automatically.'}
+                  ? 'Taip atau tampal kod baru (contoh: DHT, OLED, TFT, LCD, Servo, LED, tone) untuk mengesan komponen & sambungan secara automatik.'
+                  : 'Type or paste code (e.g., DHT, OLED, TFT, LCD, Servo, LED, tone) to detect components and wiring automatically.'}
               </div>
             ) : (
               <>
@@ -979,7 +1331,7 @@ export const CodeEditorPane: React.FC = () => {
                   {codeAnalysis.components.map((c) => (
                     <span
                       key={c.defId}
-                      className="px-2 py-0.5 rounded bg-teal-500/15 border border-teal-500/30 text-teal-600 dark:text-teal-300 text-[10px] font-semibold"
+                      className="px-2 py-0.5 rounded bg-[#00979D]/15 border border-[#00979D]/30 text-[#00979D] dark:text-teal-300 text-[10px] font-semibold"
                     >
                       {c.name}
                       {c.count > 1 ? ` ×${c.count}` : ''}

@@ -15,6 +15,12 @@ import {
   getRotatedComponentPinPos,
 } from '../sim/breadboardLayout';
 import type { BoardPinElectricalState, NetlistResult } from '../sim/netlistSolver';
+import {
+  freqToMusicalNote,
+  renderLcdToCanvas,
+  renderOledFrameToCanvas,
+  renderTftFrameToCanvas,
+} from '../sim/displayRenderer';
 import { samplePointAlongPolyline, type Point2D } from '../sim/wireRouter';
 import {
   STICKY_NOTE_COLOR_OPTIONS,
@@ -1166,17 +1172,41 @@ function drawComponentBody(
     ctx.fill();
   } else if (model === 'buzzer') {
     drawBottomLeads(h - 10, 2.2);
+    const cx = w / 2;
+    const cy = h / 2 - 4;
+    if (rt.buzzerOn && rt.buzzerFreq > 0) {
+      const pulse = (Math.sin(Date.now() * 0.025) + 1) * 0.5;
+      ctx.strokeStyle = `rgba(251, 191, 36, ${0.42 - pulse * 0.25})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 20 + pulse * 6, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(45, 212, 191, 0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 24 + (1 - pulse) * 5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
-    ctx.arc(w / 2, h / 2 - 4, 17, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 17, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = rt.buzzerOn ? '#fbbf24' : '#475569';
     ctx.lineWidth = 2;
     ctx.stroke();
-    ctx.fillStyle = '#334155';
+    ctx.fillStyle = rt.buzzerOn ? '#fbbf24' : '#334155';
     ctx.beginPath();
-    ctx.arc(w / 2, h / 2 - 4, 4, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 4, 0, Math.PI * 2);
     ctx.fill();
+    if (rt.buzzerOn && rt.buzzerFreq > 0) {
+      const note = freqToMusicalNote(rt.buzzerFreq);
+      const label = note ? `${Math.round(rt.buzzerFreq)}Hz ${note}` : `${Math.round(rt.buzzerFreq)}Hz`;
+      ctx.fillStyle = '#fef08a';
+      ctx.font = 'bold 8px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(label, cx, cy - 19);
+    }
   } else if (model === 'servo') {
     drawBottomLeads(h - 12, 2.2);
     ctx.fillStyle = '#0284c7';
@@ -1264,45 +1294,37 @@ function drawComponentBody(
     ctx.fillStyle = '#065f46';
     roundRect(ctx, 0, 0, w, h - 10, 5);
     ctx.fill();
-    ctx.fillStyle = rt.lcdBacklight ? '#65a30d' : '#1e293b';
-    roundRect(ctx, 8, 8, w - 16, h - 26, 3);
-    ctx.fill();
-    ctx.fillStyle = rt.lcdBacklight ? '#0f172a' : '#94a3b8';
-    ctx.font = 'bold 10px "JetBrains Mono", monospace';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText((rt.lcdLines[0] || '').slice(0, 16), 13, 13);
-    ctx.fillText((rt.lcdLines[1] || '').slice(0, 16), 13, 28);
+    renderLcdToCanvas(
+      ctx,
+      8,
+      8,
+      w - 16,
+      h - 26,
+      rt.lcdLines,
+      rt.lcdBacklight,
+      rt.lcdCustomChars
+    );
   } else if (model === 'oled_ssd1306') {
     drawBottomLeads(h - 10, 2.2);
     ctx.fillStyle = '#0284c7';
     roundRect(ctx, 0, 0, w, h - 10, 5);
     ctx.fill();
-    ctx.fillStyle = '#020617';
-    roundRect(ctx, 6, 9, w - 12, h - 26, 3);
-    ctx.fill();
-    ctx.fillStyle = '#38bdf8';
-    ctx.font = '8.5px "JetBrains Mono", monospace';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    const lines = rt.oledLines.length > 0 ? rt.oledLines : ['SSD1306 128x64'];
-    lines.slice(0, 4).forEach((ln, idx) => {
-      ctx.fillText(ln.slice(0, 18), 10, 12 + idx * 10);
-    });
+    renderOledFrameToCanvas(ctx, 6, 9, w - 12, h - 26, rt.oledFrame, rt.oledLines);
   } else if (model === 'tft_ili9341') {
     drawBottomLeads(h - 10, 2.2);
     ctx.fillStyle = '#be123c';
     roundRect(ctx, 0, 0, w, h - 10, 6);
     ctx.fill();
-    ctx.fillStyle = '#0f172a';
-    roundRect(ctx, 7, 8, w - 14, h - 26, 3);
-    ctx.fill();
-    ctx.fillStyle = '#34d399';
-    ctx.font = '9px "JetBrains Mono", monospace';
-    ctx.textAlign = 'left';
-    (rt.tftLines.length ? rt.tftLines : ['ILI9341 TFT']).slice(0, 5).forEach((ln, idx) => {
-      ctx.fillText(ln.slice(0, 18), 11, 14 + idx * 12);
-    });
+    renderTftFrameToCanvas(
+      ctx,
+      7,
+      8,
+      w - 14,
+      h - 26,
+      rt.tftFrame,
+      rt.tftLines,
+      rt.lcdBacklight !== false
+    );
   } else if (model === 'seven_seg') {
     ctx.strokeStyle = '#cbd5e1';
     ctx.lineWidth = 2;

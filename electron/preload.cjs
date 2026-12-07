@@ -8,6 +8,9 @@ contextBridge.exposeInMainWorld('electronFS', {
   listStorageSketches: () => ipcRenderer.invoke('fs:list-storage-sketches'),
   writeStorageSketch: (payload) => ipcRenderer.invoke('fs:write-storage-sketch', payload),
   deleteStorageSketch: (fileName) => ipcRenderer.invoke('fs:delete-storage-sketch', fileName),
+  listLibraries: () => ipcRenderer.invoke('fs:list-libraries'),
+  writeLibrary: (payload) => ipcRenderer.invoke('fs:write-library', payload),
+  deleteLibrary: (folderName) => ipcRenderer.invoke('fs:delete-library', folderName),
   exportFile: (payload) => ipcRenderer.invoke('fs:export-file', payload),
 });
 
@@ -21,4 +24,11 @@ contextBridge.exposeInMainWorld('electronSerial', {
   uploadSketch: (payload) => ipcRenderer.invoke('serial:upload-sketch', payload),
   selectPortPreference: (portId) => ipcRenderer.invoke('serial:select-port-preference', portId),
   installUsbDriver: (payload) => ipcRenderer.invoke('serial:install-usb-driver', payload),
+  onCoreInstallProgress: (cb) => {
+    const listener = (_ev, data) => {
+      if (typeof cb === 'function') cb(data);
+    };
+    ipcRenderer.on('serial:core-progress', listener);
+    return () => ipcRenderer.removeListener('serial:core-progress', listener);
+  },
 });

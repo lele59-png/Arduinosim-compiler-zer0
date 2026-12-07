@@ -34,6 +34,7 @@ export const HardwareUploadDialog: React.FC = () => {
     scanUsbPorts,
     refreshHardwareDiagnostics,
     installMissingCore,
+    setupEsp32Ready,
     installUsbDriverAction,
     selectUsbPort,
     refreshUsbDevices,
@@ -77,18 +78,12 @@ export const HardwareUploadDialog: React.FC = () => {
 
   const hw = state.hardware;
   const isEsp = selectedBoard.family === 'esp32' || selectedBoard.id === 'esp8266';
-  const isRp = selectedBoard.family === 'rp2040' || selectedBoard.id.includes('pico');
 
-  const coreInstallCmd =
-    selectedBoard.family === 'esp32'
-      ? 'arduino-cli core install esp32:esp32'
-      : selectedBoard.id === 'esp8266'
-      ? 'arduino-cli core install esp8266:esp8266'
-      : isRp
-      ? 'arduino-cli core install rp2040:rp2040'
-      : selectedBoard.id === 'uno_r4_wifi'
-      ? 'arduino-cli core install arduino:renesas_uno'
-      : 'arduino-cli core install arduino:avr';
+  const requiredCore = selectedBoard.fqbn.split(':').slice(0, 2).join(':');
+  const isRequiredCoreInstalled = hw.installedCores.includes(requiredCore);
+  const isEsp32CoreInstalled = hw.installedCores.includes('esp32:esp32');
+
+  const coreInstallCmd = `arduino-cli core install ${requiredCore}`;
 
   const cliUploadCmd = `${coreInstallCmd}\narduino-cli compile --fqbn ${selectedBoard.fqbn} --output-dir ./build .\narduino-cli upload -p ${hw.bridgePort} --fqbn ${selectedBoard.fqbn} .`;
 
@@ -494,56 +489,94 @@ export const HardwareUploadDialog: React.FC = () => {
               </button>
             </div>
 
-            {/* Compiler Engine & Missing Core Status */}
-            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-[11px]">
-              <div className="flex items-center gap-2 min-w-0">
-                <span
-                  className={`w-2 h-2 rounded-full shrink-0 ${
-                    hw.cliAvailable || hw.bridgeOnline
-                      ? 'bg-emerald-500'
-                      : hw.cliAvailable === false && hw.bridgeOnline === false
-                      ? 'bg-amber-500'
-                      : 'bg-slate-400'
-                  }`}
-                />
-                <span className="truncate">
-                  {hw.cliAvailable
-                    ? isMs
-                      ? `Enjin Compile: arduino-cli aktif${hw.cliPath ? ` (${hw.cliPath})` : ''}`
-                      : `Compile Engine: arduino-cli ready${hw.cliPath ? ` (${hw.cliPath})` : ''}`
-                    : hw.bridgeOnline
-                    ? isMs
-                      ? `Enjin Compile: Bridge aktif (${hw.bridgeUrl})`
-                      : `Compile Engine: Bridge online (${hw.bridgeUrl})`
-                    : isMs
-                    ? 'arduino-cli / Bridge belum ditemui — Semak Kod (1) sedia digunakan, atau pasang arduino-cli / Arduino IDE 2.x / jalankan arduino_bridge.py untuk Compile (.hex/.bin).'
-                    : 'arduino-cli / Bridge not found — Verify Code (1) works offline; install arduino-cli / Arduino IDE 2.x or run arduino_bridge.py to compile .hex/.bin.'}
-                </span>
+            {/* Compiler Engine & Core Readiness Status */}
+            <div className="p-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-[11px] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      hw.cliAvailable || hw.bridgeOnline
+                        ? 'bg-emerald-500'
+                        : hw.cliAvailable === false && hw.bridgeOnline === false
+                        ? 'bg-amber-500'
+                        : 'bg-slate-400'
+                    }`}
+                  />
+                  <span className="truncate">
+                    {hw.cliAvailable
+                      ? isMs
+                        ? `Enjin Compile: arduino-cli aktif${hw.cliPath ? ` (${hw.cliPath})` : ''}`
+                        : `Compile Engine: arduino-cli ready${hw.cliPath ? ` (${hw.cliPath})` : ''}`
+                      : hw.bridgeOnline
+                      ? isMs
+                        ? `Enjin Compile: Bridge aktif (${hw.bridgeUrl})`
+                        : `Compile Engine: Bridge online (${hw.bridgeUrl})`
+                      : isMs
+                      ? 'arduino-cli / Bridge belum ditemui — Semak Kod (1) sedia digunakan, atau pasang arduino-cli / Arduino IDE 2.x / jalankan arduino_bridge.py untuk Compile (.hex/.bin).'
+                      : 'arduino-cli / Bridge not found — Verify Code (1) works offline; install arduino-cli / Arduino IDE 2.x or run arduino_bridge.py to compile .hex/.bin.'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {hw.cliAvailable && (
+                    <span
+                      className={`px-2 py-0.5 rounded font-mono-code text-[10.5px] font-semibold ${
+                        isRequiredCoreInstalled
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                          : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                      }`}
+                    >
+                      {isRequiredCoreInstalled
+                        ? isMs
+                          ? `Core ${requiredCore}: Sedia`
+                          : `Core ${requiredCore}: Ready`
+                        : isMs
+                        ? `Core ${requiredCore}: Belum dipasang`
+                        : `Core ${requiredCore}: Not installed`}
+                    </span>
+                  )}
+                  {hw.cliAvailable && (!isRequiredCoreInstalled || hw.missingCore) && (
+                    <button
+                      type="button"
+                      disabled={hw.isBusy}
+                      onClick={() => void installMissingCore(hw.missingCore || requiredCore)}
+                      className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-[10.5px] cursor-pointer"
+                    >
+                      {isMs
+                        ? `Pasang Core ${hw.missingCore || requiredCore}`
+                        : `Install Core ${hw.missingCore || requiredCore}`}
+                    </button>
+                  )}
+                  {hw.cliAvailable && (!isEsp32CoreInstalled || hw.missingDriverHints.length > 0) && (
+                    <button
+                      type="button"
+                      disabled={hw.isBusy}
+                      onClick={() => void setupEsp32Ready()}
+                      className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold text-[10.5px] cursor-pointer"
+                    >
+                      {isMs ? 'Pasang Sedia Pemacu + ESP32' : 'Pre-Install ESP32 + Driver'}
+                    </button>
+                  )}
+                  {!hw.cliAvailable && !hw.bridgeOnline && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAdvanced(true);
+                        setShowGuide(true);
+                      }}
+                      className="px-2 py-1 rounded-md border border-[var(--ide-border-subtle)] hover:border-teal-500 font-semibold text-[10.5px] cursor-pointer"
+                    >
+                      {isMs ? 'Buka Panduan CLI' : 'Open CLI Guide'}
+                    </button>
+                  )}
+                </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {hw.missingCore && hw.cliAvailable && (
-                  <button
-                    type="button"
-                    disabled={hw.isBusy}
-                    onClick={() => void installMissingCore(hw.missingCore!)}
-                    className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10.5px] cursor-pointer"
-                  >
-                    {isMs ? `Pasang Core ${hw.missingCore}` : `Install Core ${hw.missingCore}`}
-                  </button>
-                )}
-                {!hw.cliAvailable && !hw.bridgeOnline && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAdvanced(true);
-                      setShowGuide(true);
-                    }}
-                    className="px-2 py-1 rounded-md border border-[var(--ide-border-subtle)] hover:border-teal-500 font-semibold text-[10.5px] cursor-pointer"
-                  >
-                    {isMs ? 'Buka Panduan CLI' : 'Open CLI Guide'}
-                  </button>
-                )}
-              </div>
+              {hw.cliAvailable && !isRequiredCoreInstalled && (
+                <p className="text-[10.5px] text-slate-500">
+                  {isMs
+                    ? `Nota: Jika anda terus menekan Compile atau Upload, sistem akan memasang ${requiredCore} secara automatik sebelum meneruskan.`
+                    : `Note: Clicking Compile or Upload will automatically install ${requiredCore} before continuing.`}
+                </p>
+              )}
             </div>
 
             {hw.progress && (

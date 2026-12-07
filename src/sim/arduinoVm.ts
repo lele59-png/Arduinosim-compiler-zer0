@@ -1,6 +1,13 @@
-import type { ASTNode, CompiledProgramPayload } from '../compiler/arduinoCompiler';
-import type { BoardDefinition, PlacedComponent, WirelessPacket } from '../types/models';
+import type { ASTNode, ClassDefPayload, CompiledProgramPayload } from '../compiler/arduinoCompiler';
+import type {
+  BoardDefinition,
+  DisplayDrawOp,
+  DisplayFrameBuffer,
+  PlacedComponent,
+  WirelessPacket,
+} from '../types/models';
 import type { BuzzerState, LcdDisplayState } from './componentBehavior';
+import { rgb565ToCss } from './displayRenderer';
 import type { BoardPinElectricalState, NetlistResult } from './netlistSolver';
 
 export interface WirelessSimEvent {
@@ -42,6 +49,12 @@ interface ArduinoObjectInstance {
   meta: Record<string, unknown>;
 }
 
+interface SlicePointer {
+  __isSlicePtr: true;
+  arr: unknown[];
+  offset: number;
+}
+
 class BreakSignal {}
 class ContinueSignal {}
 class ReturnSignal {
@@ -51,6 +64,104 @@ class ReturnSignal {
 function isArduinoObject(v: unknown): v is ArduinoObjectInstance {
   return Boolean(v && typeof v === 'object' && (v as ArduinoObjectInstance).__isArduinoObj);
 }
+
+function isSlicePointer(v: unknown): v is SlicePointer {
+  return Boolean(v && typeof v === 'object' && (v as SlicePointer).__isSlicePtr);
+}
+
+const ARDUINO_COLOR_CONSTANTS: Record<string, number> = {
+  BLACK: 0x0000,
+  WHITE: 0xffff,
+  INVERSE: 2,
+  SSD1306_BLACK: 0x0000,
+  SSD1306_WHITE: 0xffff,
+  SSD1306_INVERSE: 2,
+  TFT_BLACK: 0x0000,
+  TFT_NAVY: 0x000f,
+  TFT_DARKGREEN: 0x03e0,
+  TFT_DARKCYAN: 0x03ef,
+  TFT_MAROON: 0x7800,
+  TFT_PURPLE: 0x780f,
+  TFT_OLIVE: 0x7be0,
+  TFT_LIGHTGREY: 0xd69a,
+  TFT_DARKGREY: 0x7bef,
+  TFT_BLUE: 0x001f,
+  TFT_GREEN: 0x07e0,
+  TFT_CYAN: 0x07ff,
+  TFT_RED: 0xf800,
+  TFT_MAGENTA: 0xf81f,
+  TFT_YELLOW: 0xffe0,
+  TFT_WHITE: 0xffff,
+  TFT_ORANGE: 0xfda0,
+  TFT_GREENYELLOW: 0xb7e0,
+  TFT_PINK: 0xfe19,
+  ILI9341_BLACK: 0x0000,
+  ILI9341_NAVY: 0x000f,
+  ILI9341_DARKGREEN: 0x03e0,
+  ILI9341_DARKCYAN: 0x03ef,
+  ILI9341_MAROON: 0x7800,
+  ILI9341_PURPLE: 0x780f,
+  ILI9341_OLIVE: 0x7be0,
+  ILI9341_LIGHTGREY: 0xc618,
+  ILI9341_DARKGREY: 0x7bef,
+  ILI9341_BLUE: 0x001f,
+  ILI9341_GREEN: 0x07e0,
+  ILI9341_CYAN: 0x07ff,
+  ILI9341_RED: 0xf800,
+  ILI9341_MAGENTA: 0xf81f,
+  ILI9341_YELLOW: 0xffe0,
+  ILI9341_WHITE: 0xffff,
+  ILI9341_ORANGE: 0xfd20,
+  ILI9341_GREENYELLOW: 0xafe5,
+  ILI9341_PINK: 0xf81f,
+};
+
+const ARDUINO_NOTE_CONSTANTS: Record<string, number> = {
+  NOTE_C3: 131,
+  NOTE_CS3: 139,
+  NOTE_D3: 147,
+  NOTE_DS3: 156,
+  NOTE_E3: 165,
+  NOTE_F3: 175,
+  NOTE_FS3: 185,
+  NOTE_G3: 196,
+  NOTE_GS3: 208,
+  NOTE_A3: 220,
+  NOTE_AS3: 233,
+  NOTE_B3: 247,
+  NOTE_C4: 262,
+  NOTE_CS4: 277,
+  NOTE_D4: 294,
+  NOTE_DS4: 311,
+  NOTE_E4: 330,
+  NOTE_F4: 349,
+  NOTE_FS4: 370,
+  NOTE_G4: 392,
+  NOTE_GS4: 415,
+  NOTE_A4: 440,
+  NOTE_AS4: 466,
+  NOTE_B4: 494,
+  NOTE_C5: 523,
+  NOTE_CS5: 554,
+  NOTE_D5: 587,
+  NOTE_DS5: 622,
+  NOTE_E5: 659,
+  NOTE_F5: 698,
+  NOTE_FS5: 740,
+  NOTE_G5: 784,
+  NOTE_GS5: 831,
+  NOTE_A5: 880,
+  NOTE_AS5: 932,
+  NOTE_B5: 988,
+  NOTE_C6: 1047,
+  NOTE_D6: 1175,
+  NOTE_E6: 1319,
+  NOTE_F6: 1397,
+  NOTE_G6: 1568,
+  NOTE_A6: 1760,
+  NOTE_B6: 1976,
+  NOTE_C7: 2093,
+};
 
 export class ArduinoVM {
   running = false;
@@ -63,19 +174,50 @@ export class ArduinoVM {
   servoAnglesByPin: Record<string, number> = {};
   buzzerStateByPin: Record<string, BuzzerState> = {};
   lcdI2cState: LcdDisplayState = { lines: ['', ''], backlight: false };
+  lcdI2cCustomChars: number[][] = [];
   lcdParallelState: LcdDisplayState = { lines: ['', ''], backlight: false };
+  lcdParallelCustomChars: number[][] = [];
   oledLines: string[] = [];
+  oledFrame: DisplayFrameBuffer = {
+    width: 128,
+    height: 64,
+    bgColor: '#020617',
+    inverted: false,
+    revision: 0,
+    ops: [],
+  };
+  tftLines: string[] = [];
+  tftFrame: DisplayFrameBuffer = {
+    width: 320,
+    height: 240,
+    bgColor: '#020617',
+    revision: 0,
+    ops: [],
+  };
   neopixelRgb: [number, number, number] = [0, 0, 0];
 
   private ast: Extract<ASTNode, { kind: 'Program' }>;
   private defines: Record<string, string>;
   private language: 'cpp' | 'micropython';
+  private classDefs: Record<string, ClassDefPayload>;
   private globalEnv = new Map<string, unknown>();
   private functions = new Map<string, Extract<ASTNode, { kind: 'FuncDecl' }>>();
   private activeIter: Generator<void, void, unknown> | null = null;
   private waitUntilMs = 0;
   private serialLineBuffer = '';
   private oledCursorRow = 0;
+  private oledCursorX = 0;
+  private oledCursorY = 0;
+  private oledTextSize = 1;
+  private oledTextColor = '#38bdf8';
+  private oledTextBg: string | undefined = undefined;
+  private oledPendingOps: DisplayDrawOp[] = [];
+  private tftCursorX = 0;
+  private tftCursorY = 0;
+  private tftTextSize = 2;
+  private tftTextColor = '#ffffff';
+  private tftTextBg: string | undefined = undefined;
+  private toneUntilMsByPin: Record<string, number> = {};
   private rfidConsumeLatch = false;
   private btRxQueue: number[] = [];
   private ledcChannelPins: Record<number, { pin: string; maxDuty: number }> = {};
@@ -84,6 +226,7 @@ export class ArduinoVM {
     this.ast = payload.ast;
     this.defines = payload.defines;
     this.language = payload.language;
+    this.classDefs = payload.classes ?? {};
     this.reset();
   }
 
@@ -94,6 +237,18 @@ export class ArduinoVM {
     this.currentLine = 1;
     this.serialLineBuffer = '';
     this.oledCursorRow = 0;
+    this.oledCursorX = 0;
+    this.oledCursorY = 0;
+    this.oledTextSize = 1;
+    this.oledTextColor = '#38bdf8';
+    this.oledTextBg = undefined;
+    this.oledPendingOps = [];
+    this.tftCursorX = 0;
+    this.tftCursorY = 0;
+    this.tftTextSize = 2;
+    this.tftTextColor = '#ffffff';
+    this.tftTextBg = undefined;
+    this.toneUntilMsByPin = {};
     this.rfidConsumeLatch = false;
     this.btRxQueue = [];
     this.ledcChannelPins = {};
@@ -101,8 +256,26 @@ export class ArduinoVM {
     this.servoAnglesByPin = {};
     this.buzzerStateByPin = {};
     this.lcdI2cState = { lines: ['', ''], backlight: false };
+    this.lcdI2cCustomChars = [];
     this.lcdParallelState = { lines: ['', ''], backlight: false };
+    this.lcdParallelCustomChars = [];
     this.oledLines = [];
+    this.oledFrame = {
+      width: 128,
+      height: 64,
+      bgColor: '#020617',
+      inverted: false,
+      revision: 0,
+      ops: [],
+    };
+    this.tftLines = [];
+    this.tftFrame = {
+      width: 320,
+      height: 240,
+      bgColor: '#020617',
+      revision: 0,
+      ops: [],
+    };
     this.neopixelRgb = [0, 0, 0];
     this.globalEnv.clear();
     this.functions.clear();
@@ -121,11 +294,21 @@ export class ArduinoVM {
     this.globalEnv.set('DHT11', 11);
     this.globalEnv.set('DHT22', 22);
     this.globalEnv.set('SSD1306_SWITCHCAPVCC', 2);
-    this.globalEnv.set('WHITE', 1);
+    this.globalEnv.set('U8G2_R0', 0);
+    this.globalEnv.set('U8G2_R1', 1);
+    this.globalEnv.set('U8G2_R2', 2);
+    this.globalEnv.set('U8G2_R3', 3);
     this.globalEnv.set('WL_CONNECTED', 3);
     this.globalEnv.set('WIFI_STA', 1);
     this.globalEnv.set('WIFI_AP', 2);
     this.globalEnv.set('WIFI_AP_STA', 3);
+
+    for (const [k, v] of Object.entries(ARDUINO_COLOR_CONSTANTS)) {
+      this.globalEnv.set(k, v);
+    }
+    for (const [k, v] of Object.entries(ARDUINO_NOTE_CONSTANTS)) {
+      this.globalEnv.set(k, v);
+    }
 
     // Built-in virtual library objects usable without explicit var decls
     this.globalEnv.set('WiFi', this.makeObj('WiFiClass', []));
@@ -191,6 +374,18 @@ export class ArduinoVM {
   tick(deltaMs: number): void {
     if (!this.activeIter || !this.running || this.paused) return;
     this.simTimeMs += deltaMs;
+
+    // Auto-expire timed tone(pin, freq, duration) calls even while blocked on delay()
+    for (const [pin, untilMs] of Object.entries(this.toneUntilMsByPin)) {
+      if (this.simTimeMs >= untilMs) {
+        delete this.toneUntilMsByPin[pin];
+        this.buzzerStateByPin[pin] = { on: false, freq: 0 };
+        if (this.pinStates[pin]) {
+          this.pinStates[pin] = { ...this.pinStates[pin], digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
+        }
+      }
+    }
+
     if (this.simTimeMs < this.waitUntilMs) return;
 
     let budget = 2500;
@@ -282,6 +477,35 @@ export class ArduinoVM {
     scopes: Map<string, unknown>[]
   ): Generator<void, void, unknown> {
     const target = scopes[scopes.length - 1];
+    // Strip qualifiers like `const`, `static`, `PROGMEM` to inspect actual type token
+    const baseType = node.dataType.split(/\s+/).pop() || node.dataType;
+
+    const customCls = this.classDefs[baseType] ?? this.classDefs[node.dataType];
+    if (customCls) {
+      const inst = this.makeObj(customCls.name, []);
+      for (const f of customCls.fields) {
+        inst.meta[f.name] = f.init ? yield* this.evalExpr(f.init, scopes) : 0;
+      }
+      if (node.ctorArgs) {
+        const evalArgs: unknown[] = [];
+        for (const a of node.ctorArgs) {
+          evalArgs.push(yield* this.evalExpr(a, scopes));
+        }
+        inst.pins = evalArgs.map((a) => this.asPinString(a));
+        inst.pin = inst.pins[0];
+        const ctor =
+          customCls.constructors.find((c) => c.params.length === evalArgs.length) ??
+          customCls.constructors[0];
+        if (ctor) {
+          const ctorScope = new Map<string, unknown>();
+          ctor.params.forEach((p, idx) => ctorScope.set(p.name, evalArgs[idx] ?? 0));
+          yield* this.execInstanceBlock(ctor.body, inst, customCls, [this.globalEnv, ctorScope]);
+        }
+      }
+      target.set(node.name, inst);
+      return;
+    }
+
     if (node.ctorArgs) {
       const evaluatedArgs: unknown[] = [];
       for (const a of node.ctorArgs) {
@@ -290,16 +514,16 @@ export class ArduinoVM {
       const pins = evaluatedArgs.map((a) => this.asPinString(a));
       const cols = this.asNumber(evaluatedArgs[1]) > 0 ? Math.trunc(this.asNumber(evaluatedArgs[1])) : 16;
       const rows = this.asNumber(evaluatedArgs[2]) > 0 ? Math.trunc(this.asNumber(evaluatedArgs[2])) : 2;
-      target.set(node.name, this.makeObj(node.dataType, pins, cols, rows));
+      target.set(node.name, this.makeObj(baseType, pins, cols, rows));
       return;
     }
 
     if (node.isArray) {
-      const fillVal = node.dataType === 'String' ? '' : 0;
+      const fillVal = baseType === 'String' ? '' : 0;
       const arr: unknown[] = [];
       if (node.arraySize) {
         const rawSz = yield* this.evalExpr(node.arraySize, scopes);
-        const sz = Math.max(0, Math.min(4096, Math.trunc(this.asNumber(rawSz))));
+        const sz = Math.max(0, Math.min(8192, Math.trunc(this.asNumber(rawSz))));
         for (let i = 0; i < sz; i++) arr.push(fillVal);
       }
       if (node.arrayElements) {
@@ -321,6 +545,13 @@ export class ArduinoVM {
         'LiquidCrystal_I2C',
         'LiquidCrystal',
         'Adafruit_SSD1306',
+        'Adafruit_ILI9341',
+        'TFT_eSPI',
+        'Adafruit_ST7735',
+        'U8g2',
+        'U8G2_SSD1306_128X64_NONAME_F_HW_I2C',
+        'U8G2_SSD1306_128X64_1_HW_I2C',
+        'U8G2_SSD1306_128X64_NONAME_1_HW_I2C',
         'Adafruit_BME280',
         'Adafruit_NeoPixel',
         'Adafruit_MPU6050',
@@ -333,11 +564,11 @@ export class ArduinoVM {
         'HTTPClient',
         'BluetoothSerial',
         'WebSocketsClient',
-      ].includes(node.dataType)
+      ].includes(baseType)
     ) {
-      target.set(node.name, this.makeObj(node.dataType, []));
+      target.set(node.name, this.makeObj(baseType, []));
     } else {
-      target.set(node.name, node.dataType === 'String' ? '' : 0);
+      target.set(node.name, baseType === 'String' ? '' : 0);
     }
   }
 
@@ -499,6 +730,17 @@ export class ArduinoVM {
           }
           return 0;
         }
+        if (node.operator === '&') {
+          if (node.argument.kind === 'Index') {
+            const arr = yield* this.evalExpr(node.argument.obj, scopes);
+            const idx = Math.trunc(this.asNumber(yield* this.evalExpr(node.argument.index, scopes)));
+            if (Array.isArray(arr)) {
+              const slicePtr: SlicePointer = { __isSlicePtr: true, arr, offset: Math.max(0, idx) };
+              return slicePtr;
+            }
+          }
+          return yield* this.evalExpr(node.argument, scopes);
+        }
         const argVal = yield* this.evalExpr(node.argument, scopes);
         if (node.operator === '-') return -this.asNumber(argVal);
         if (node.operator === '+') return this.asNumber(argVal);
@@ -656,6 +898,19 @@ export class ArduinoVM {
         return 0;
       }
       if (isArduinoObject(rawObj)) {
+        const customCls = this.classDefs[rawObj.className];
+        if (customCls && customCls.methods[method]) {
+          const fnDecl = customCls.methods[method];
+          const fnScope = new Map<string, unknown>();
+          fnDecl.params.forEach((p, idx) => fnScope.set(p.name, args[idx] ?? 0));
+          try {
+            yield* this.execInstanceBlock(fnDecl.body, rawObj, customCls, [this.globalEnv, fnScope]);
+          } catch (sig) {
+            if (sig instanceof ReturnSignal) return sig.value;
+            throw sig;
+          }
+          return 0;
+        }
         return this.handleLibraryMethod(rawObj, method, args);
       }
       return 0;
@@ -815,21 +1070,55 @@ export class ArduinoVM {
           };
           return 0;
         }
+        case 'ledcWriteTone': {
+          const chOrPin = Math.trunc(this.asNumber(args[0]));
+          const mapping = this.ledcChannelPins[chOrPin];
+          const pin = mapping?.pin ?? this.asPinString(args[0]);
+          const freq = this.asNumber(args[1]);
+          if (freq > 0) {
+            this.buzzerStateByPin[pin] = { on: true, freq };
+            const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
+            this.pinStates[pin] = { ...prev, mode: 'OUTPUT', digitalOut: 1, pwmDuty: 0.5, toneFreq: freq };
+          } else {
+            this.buzzerStateByPin[pin] = { on: false, freq: 0 };
+            if (this.pinStates[pin]) {
+              this.pinStates[pin] = { ...this.pinStates[pin], digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
+            }
+          }
+          return freq;
+        }
         case 'tone': {
           const pin = this.asPinString(args[0]);
           const freq = this.asNumber(args[1]) > 0 ? this.asNumber(args[1]) : 1000;
+          const duration = args.length >= 3 ? this.asNumber(args[2]) : 0;
           this.buzzerStateByPin[pin] = { on: true, freq };
+          if (duration > 0) {
+            this.toneUntilMsByPin[pin] = this.simTimeMs + duration;
+          } else {
+            delete this.toneUntilMsByPin[pin];
+          }
           const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 1, toneFreq: 0 };
           this.pinStates[pin] = { ...prev, mode: 'OUTPUT', digitalOut: 1, pwmDuty: 0.5, toneFreq: freq };
           return 0;
         }
         case 'noTone': {
           const pin = this.asPinString(args[0]);
+          delete this.toneUntilMsByPin[pin];
           this.buzzerStateByPin[pin] = { on: false, freq: 0 };
           if (this.pinStates[pin]) {
             this.pinStates[pin] = { ...this.pinStates[pin], digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
           }
           return 0;
+        }
+        case 'pgm_read_byte':
+        case 'pgm_read_word':
+        case 'pgm_read_dword': {
+          const v = args[0];
+          if (isSlicePointer(v)) return v.arr[v.offset] ?? 0;
+          return v ?? 0;
+        }
+        case 'F': {
+          return this.asArduinoString(args[0]);
         }
         case 'pulseIn': {
           const echoPin = this.asPinString(args[0]);
@@ -1050,10 +1339,41 @@ export class ArduinoVM {
       case 'LiquidCrystal': {
         const isI2c = inst.className === 'LiquidCrystal_I2C';
         let current = isI2c ? this.lcdI2cState : this.lcdParallelState;
+        const customArr = isI2c ? this.lcdI2cCustomChars : this.lcdParallelCustomChars;
+
+        const writeTextToLcd = (txt: string, advanceNewline: boolean) => {
+          for (const ch of txt) {
+            if (ch === '\n') {
+              inst.cursorRow = Math.min(1, inst.cursorRow + 1);
+              inst.cursorCol = 0;
+              continue;
+            }
+            if (ch === '\r') continue;
+            const row = Math.min(1, Math.max(0, inst.cursorRow));
+            const col = Math.min(15, Math.max(0, inst.cursorCol));
+            const [l0, l1] = current.lines;
+            const existing = (row === 0 ? l0 : l1).padEnd(16, ' ');
+            const updated = (existing.slice(0, col) + ch + existing.slice(col + 1)).slice(0, 16);
+            current = {
+              ...current,
+              lines: row === 0 ? [updated, l1] : [l0, updated],
+            };
+            inst.cursorCol = Math.min(15, col + 1);
+          }
+          if (advanceNewline) {
+            inst.cursorRow = Math.min(1, inst.cursorRow + 1);
+            inst.cursorCol = 0;
+          }
+          if (isI2c) this.lcdI2cState = current;
+          else this.lcdParallelState = current;
+        };
+
         if (method === 'init' || method === 'begin') {
           current = { lines: ['', ''], backlight: true };
           if (isI2c) this.lcdI2cState = current;
           else this.lcdParallelState = current;
+          inst.cursorCol = 0;
+          inst.cursorRow = 0;
           return 0;
         }
         if (method === 'backlight') {
@@ -1066,6 +1386,11 @@ export class ArduinoVM {
           current = { ...current, backlight: false };
           if (isI2c) this.lcdI2cState = current;
           else this.lcdParallelState = current;
+          return 0;
+        }
+        if (method === 'home') {
+          inst.cursorCol = 0;
+          inst.cursorRow = 0;
           return 0;
         }
         if (method === 'clear') {
@@ -1081,36 +1406,135 @@ export class ArduinoVM {
           inst.cursorRow = Math.min(1, Math.max(0, Math.trunc(this.asNumber(args[1]))));
           return 0;
         }
-        if (method === 'print') {
+        if (method === 'createChar') {
+          const slot = Math.min(7, Math.max(0, Math.trunc(this.asNumber(args[0]))));
+          const bytes = this.extractByteArray(args[1]).slice(0, 8);
+          customArr[slot] = bytes;
+          return 0;
+        }
+        if (method === 'write') {
+          const code = Math.trunc(this.asNumber(args[0]));
+          const ch =
+            code >= 0 && code <= 7
+              ? String.fromCharCode(0xe000 + code)
+              : String.fromCharCode(code & 0xff);
+          writeTextToLcd(ch, false);
+          return 1;
+        }
+        if (method === 'print' || method === 'println') {
           const txt = args.length > 0 ? this.asArduinoString(args[0]) : '';
-          const row = Math.min(1, Math.max(0, inst.cursorRow));
-          const col = Math.min(15, Math.max(0, inst.cursorCol));
-          const [l0, l1] = current.lines;
-          const existing = (row === 0 ? l0 : l1).padEnd(16, ' ');
-          const newLine = (existing.slice(0, col) + txt + existing.slice(Math.min(16, col + txt.length))).slice(0, 16);
-          const nextLines: [string, string] = row === 0 ? [newLine, l1] : [l0, newLine];
-          current = { ...current, lines: nextLines };
+          writeTextToLcd(txt, method === 'println');
+          return txt.length;
+        }
+        if (method === 'scrollDisplayLeft') {
+          current = {
+            ...current,
+            lines: [
+              (current.lines[0].slice(1) + ' ').slice(0, 16),
+              (current.lines[1].slice(1) + ' ').slice(0, 16),
+            ],
+          };
           if (isI2c) this.lcdI2cState = current;
           else this.lcdParallelState = current;
-          inst.cursorCol = Math.min(15, col + txt.length);
-          return txt.length;
+          return 0;
+        }
+        if (method === 'scrollDisplayRight') {
+          current = {
+            ...current,
+            lines: [
+              (' ' + current.lines[0]).slice(0, 16),
+              (' ' + current.lines[1]).slice(0, 16),
+            ],
+          };
+          if (isI2c) this.lcdI2cState = current;
+          else this.lcdParallelState = current;
+          return 0;
         }
         return 0;
       }
-      case 'Adafruit_SSD1306': {
+      case 'Adafruit_SSD1306':
+      case 'U8g2':
+      case 'U8G2_SSD1306_128X64_NONAME_F_HW_I2C':
+      case 'U8G2_SSD1306_128X64_1_HW_I2C':
+      case 'U8G2_SSD1306_128X64_NONAME_1_HW_I2C': {
+        const resolveOledColor = (v: unknown): string => {
+          if (v === undefined) return this.oledTextColor;
+          const n = Math.trunc(this.asNumber(v));
+          if (n === 0) return '#020617';
+          if (n === 2) return '#fde047';
+          return '#38bdf8';
+        };
         if (method === 'begin') {
           this.oledLines = [];
+          this.oledPendingOps = [];
+          this.oledFrame = {
+            width: 128,
+            height: 64,
+            bgColor: '#020617',
+            inverted: false,
+            revision: this.oledFrame.revision + 1,
+            ops: [],
+          };
           return 1;
         }
-        if (method === 'clearDisplay') {
-          this.oledLines = [];
+        if (method === 'clearDisplay' || method === 'clearBuffer' || method === 'firstPage') {
+          this.oledPendingOps = [{ op: 'clear', color: '#020617' }];
           this.oledCursorRow = 0;
+          this.oledCursorX = 0;
+          this.oledCursorY = 0;
+          if (method === 'clearDisplay') {
+            this.oledLines = [];
+          }
+          return 0;
+        }
+        if (method === 'display' || method === 'sendBuffer' || method === 'nextPage') {
+          this.oledFrame = {
+            ...this.oledFrame,
+            revision: this.oledFrame.revision + 1,
+            ops: [...this.oledPendingOps],
+          };
+          return method === 'nextPage' ? 0 : 1;
+        }
+        if (method === 'invertDisplay') {
+          this.oledFrame = {
+            ...this.oledFrame,
+            inverted: this.isTruthy(args[0]),
+            revision: this.oledFrame.revision + 1,
+          };
           return 0;
         }
         if (method === 'setCursor') {
-          const y = Math.trunc(this.asNumber(args[1]));
-          this.oledCursorRow = Math.min(5, Math.max(0, Math.floor(y / 10)));
+          this.oledCursorX = Math.trunc(this.asNumber(args[0]));
+          this.oledCursorY = Math.trunc(this.asNumber(args[1]));
+          this.oledCursorRow = Math.min(7, Math.max(0, Math.floor(this.oledCursorY / 8)));
           return 0;
+        }
+        if (method === 'setTextSize') {
+          this.oledTextSize = Math.max(1, Math.min(6, Math.trunc(this.asNumber(args[0]))));
+          return 0;
+        }
+        if (method === 'setTextColor') {
+          this.oledTextColor = resolveOledColor(args[0]);
+          this.oledTextBg = args.length >= 2 ? resolveOledColor(args[1]) : undefined;
+          return 0;
+        }
+        if (method === 'setFont' || method === 'cp437' || method === 'setTextWrap') {
+          return 0;
+        }
+        if (method === 'drawStr' || method === 'drawUTF8') {
+          const x = Math.trunc(this.asNumber(args[0]));
+          const y = Math.trunc(this.asNumber(args[1]));
+          const txt = this.asArduinoString(args[2]);
+          const adjY = Math.max(0, y - 8);
+          this.oledPendingOps.push({
+            op: 'text',
+            x,
+            y: adjY,
+            text: txt,
+            size: this.oledTextSize,
+            color: this.oledTextColor,
+          });
+          return txt.length;
         }
         if (method === 'println' || method === 'print') {
           const txt = args.length > 0 ? this.asArduinoString(args[0]) : '';
@@ -1118,8 +1542,396 @@ export class ArduinoVM {
           while (next.length <= this.oledCursorRow) next.push('');
           next[this.oledCursorRow] = (next[this.oledCursorRow] ?? '') + txt;
           this.oledLines = next;
-          if (method === 'println') this.oledCursorRow = Math.min(5, this.oledCursorRow + 1);
+
+          if (txt.length > 0) {
+            this.oledPendingOps.push({
+              op: 'text',
+              x: this.oledCursorX,
+              y: this.oledCursorY,
+              text: txt,
+              size: this.oledTextSize,
+              color: this.oledTextColor,
+              bg: this.oledTextBg,
+            });
+          }
+          if (method === 'println') {
+            this.oledCursorX = 0;
+            this.oledCursorY += 8 * this.oledTextSize;
+            this.oledCursorRow = Math.min(7, this.oledCursorRow + 1);
+          } else {
+            this.oledCursorX += txt.length * 6 * this.oledTextSize;
+          }
           return txt.length;
+        }
+        if (method === 'drawPixel') {
+          this.oledPendingOps.push({
+            op: 'pixel',
+            x: Math.trunc(this.asNumber(args[0])),
+            y: Math.trunc(this.asNumber(args[1])),
+            color: resolveOledColor(args[2]),
+          });
+          return 0;
+        }
+        if (method === 'drawLine') {
+          this.oledPendingOps.push({
+            op: 'line',
+            x1: this.asNumber(args[0]),
+            y1: this.asNumber(args[1]),
+            x2: this.asNumber(args[2]),
+            y2: this.asNumber(args[3]),
+            color: resolveOledColor(args[4]),
+          });
+          return 0;
+        }
+        if (method === 'drawFastHLine' || method === 'drawHLine') {
+          const x = this.asNumber(args[0]);
+          const y = this.asNumber(args[1]);
+          const w = this.asNumber(args[2]);
+          this.oledPendingOps.push({
+            op: 'line',
+            x1: x,
+            y1: y,
+            x2: x + w,
+            y2: y,
+            color: resolveOledColor(args[3]),
+          });
+          return 0;
+        }
+        if (method === 'drawFastVLine' || method === 'drawVLine') {
+          const x = this.asNumber(args[0]);
+          const y = this.asNumber(args[1]);
+          const h = this.asNumber(args[2]);
+          this.oledPendingOps.push({
+            op: 'line',
+            x1: x,
+            y1: y,
+            x2: x,
+            y2: y + h,
+            color: resolveOledColor(args[3]),
+          });
+          return 0;
+        }
+        if (
+          method === 'drawRect' ||
+          method === 'fillRect' ||
+          method === 'drawFrame' ||
+          method === 'drawBox'
+        ) {
+          this.oledPendingOps.push({
+            op: 'rect',
+            x: this.asNumber(args[0]),
+            y: this.asNumber(args[1]),
+            w: this.asNumber(args[2]),
+            h: this.asNumber(args[3]),
+            color: resolveOledColor(args[4]),
+            fill: method === 'fillRect' || method === 'drawBox',
+          });
+          return 0;
+        }
+        if (method === 'drawRoundRect' || method === 'fillRoundRect') {
+          this.oledPendingOps.push({
+            op: 'rect',
+            x: this.asNumber(args[0]),
+            y: this.asNumber(args[1]),
+            w: this.asNumber(args[2]),
+            h: this.asNumber(args[3]),
+            r: this.asNumber(args[4]),
+            color: resolveOledColor(args[5]),
+            fill: method === 'fillRoundRect',
+          });
+          return 0;
+        }
+        if (
+          method === 'drawCircle' ||
+          method === 'fillCircle' ||
+          method === 'drawDisc'
+        ) {
+          this.oledPendingOps.push({
+            op: 'circle',
+            x: this.asNumber(args[0]),
+            y: this.asNumber(args[1]),
+            r: this.asNumber(args[2]),
+            color: resolveOledColor(args[3]),
+            fill: method === 'fillCircle' || method === 'drawDisc',
+          });
+          return 0;
+        }
+        if (method === 'drawTriangle' || method === 'fillTriangle') {
+          this.oledPendingOps.push({
+            op: 'triangle',
+            x1: this.asNumber(args[0]),
+            y1: this.asNumber(args[1]),
+            x2: this.asNumber(args[2]),
+            y2: this.asNumber(args[3]),
+            x3: this.asNumber(args[4]),
+            y3: this.asNumber(args[5]),
+            color: resolveOledColor(args[6]),
+            fill: method === 'fillTriangle',
+          });
+          return 0;
+        }
+        if (method === 'drawBitmap' || method === 'drawXBitmap' || method === 'drawXBMP') {
+          const x = Math.trunc(this.asNumber(args[0]));
+          const y = Math.trunc(this.asNumber(args[1]));
+          const isU8g2 = method === 'drawXBMP';
+          const w = Math.trunc(this.asNumber(isU8g2 ? args[2] : args[3]));
+          const h = Math.trunc(this.asNumber(isU8g2 ? args[3] : args[4]));
+          const bytes = this.extractByteArray(isU8g2 ? args[4] : args[2]);
+          const fg = isU8g2 ? this.oledTextColor : resolveOledColor(args[5]);
+          const bg = !isU8g2 && args.length >= 7 ? resolveOledColor(args[6]) : undefined;
+          this.oledPendingOps.push({
+            op: 'bitmap',
+            x,
+            y,
+            w,
+            h,
+            bytes,
+            color: fg,
+            bg,
+            msbFirst: method === 'drawBitmap',
+          });
+          return 0;
+        }
+        return 0;
+      }
+      case 'Adafruit_ILI9341':
+      case 'TFT_eSPI':
+      case 'Adafruit_ST7735': {
+        const resolveTftColor = (v: unknown, fallback = this.tftTextColor): string => {
+          if (v === undefined) return fallback;
+          return rgb565ToCss(this.asNumber(v));
+        };
+        const commitTftOp = (op: DisplayDrawOp) => {
+          const ops = [...this.tftFrame.ops, op];
+          this.tftFrame = {
+            ...this.tftFrame,
+            revision: this.tftFrame.revision + 1,
+            ops: ops.length > 800 ? ops.slice(-800) : ops,
+          };
+        };
+
+        if (method === 'begin' || method === 'init' || method === 'initR') {
+          this.tftLines = [];
+          this.tftFrame = {
+            width: inst.className === 'Adafruit_ST7735' ? 160 : 320,
+            height: inst.className === 'Adafruit_ST7735' ? 128 : 240,
+            bgColor: '#020617',
+            revision: this.tftFrame.revision + 1,
+            ops: [],
+          };
+          return 1;
+        }
+        if (method === 'setRotation') {
+          const rot = Math.trunc(this.asNumber(args[0])) % 4;
+          const landscape = rot % 2 === 1;
+          const baseLong = inst.className === 'Adafruit_ST7735' ? 160 : 320;
+          const baseShort = inst.className === 'Adafruit_ST7735' ? 128 : 240;
+          this.tftFrame = {
+            ...this.tftFrame,
+            width: landscape ? baseLong : baseShort,
+            height: landscape ? baseShort : baseLong,
+            revision: this.tftFrame.revision + 1,
+          };
+          return 0;
+        }
+        if (method === 'fillScreen') {
+          const bgCss = resolveTftColor(args[0], '#020617');
+          this.tftLines = [];
+          this.tftCursorX = 0;
+          this.tftCursorY = 0;
+          this.tftFrame = {
+            ...this.tftFrame,
+            bgColor: bgCss,
+            revision: this.tftFrame.revision + 1,
+            ops: [{ op: 'clear', color: bgCss }],
+          };
+          return 0;
+        }
+        if (method === 'setCursor') {
+          this.tftCursorX = Math.trunc(this.asNumber(args[0]));
+          this.tftCursorY = Math.trunc(this.asNumber(args[1]));
+          return 0;
+        }
+        if (method === 'setTextSize') {
+          this.tftTextSize = Math.max(1, Math.min(8, Math.trunc(this.asNumber(args[0]))));
+          return 0;
+        }
+        if (method === 'setTextColor') {
+          this.tftTextColor = resolveTftColor(args[0], '#ffffff');
+          this.tftTextBg = args.length >= 2 ? resolveTftColor(args[1]) : undefined;
+          return 0;
+        }
+        if (method === 'drawString' || method === 'drawCentreString' || method === 'drawRightString') {
+          const txt = this.asArduinoString(args[0]);
+          const x = Math.trunc(this.asNumber(args[1]));
+          const y = Math.trunc(this.asNumber(args[2]));
+          const adjX =
+            method === 'drawCentreString'
+              ? Math.max(0, x - Math.round((txt.length * 6 * this.tftTextSize) / 2))
+              : x;
+          this.tftLines = [...this.tftLines.slice(-11), txt];
+          commitTftOp({
+            op: 'text',
+            x: adjX,
+            y,
+            text: txt,
+            size: this.tftTextSize,
+            color: this.tftTextColor,
+            bg: this.tftTextBg,
+          });
+          return txt.length;
+        }
+        if (method === 'println' || method === 'print') {
+          const txt = args.length > 0 ? this.asArduinoString(args[0]) : '';
+          if (txt.length > 0) {
+            this.tftLines = [...this.tftLines.slice(-11), txt];
+            commitTftOp({
+              op: 'text',
+              x: this.tftCursorX,
+              y: this.tftCursorY,
+              text: txt,
+              size: this.tftTextSize,
+              color: this.tftTextColor,
+              bg: this.tftTextBg,
+            });
+          }
+          if (method === 'println') {
+            this.tftCursorX = 0;
+            this.tftCursorY += 8 * this.tftTextSize;
+          } else {
+            this.tftCursorX += txt.length * 6 * this.tftTextSize;
+          }
+          return txt.length;
+        }
+        if (method === 'drawPixel') {
+          commitTftOp({
+            op: 'pixel',
+            x: Math.trunc(this.asNumber(args[0])),
+            y: Math.trunc(this.asNumber(args[1])),
+            color: resolveTftColor(args[2]),
+          });
+          return 0;
+        }
+        if (method === 'drawLine') {
+          commitTftOp({
+            op: 'line',
+            x1: this.asNumber(args[0]),
+            y1: this.asNumber(args[1]),
+            x2: this.asNumber(args[2]),
+            y2: this.asNumber(args[3]),
+            color: resolveTftColor(args[4]),
+          });
+          return 0;
+        }
+        if (method === 'drawFastHLine') {
+          const x = this.asNumber(args[0]);
+          const y = this.asNumber(args[1]);
+          const w = this.asNumber(args[2]);
+          commitTftOp({
+            op: 'line',
+            x1: x,
+            y1: y,
+            x2: x + w,
+            y2: y,
+            color: resolveTftColor(args[3]),
+          });
+          return 0;
+        }
+        if (method === 'drawFastVLine') {
+          const x = this.asNumber(args[0]);
+          const y = this.asNumber(args[1]);
+          const h = this.asNumber(args[2]);
+          commitTftOp({
+            op: 'line',
+            x1: x,
+            y1: y,
+            x2: x,
+            y2: y + h,
+            color: resolveTftColor(args[3]),
+          });
+          return 0;
+        }
+        if (method === 'drawRect' || method === 'fillRect') {
+          commitTftOp({
+            op: 'rect',
+            x: this.asNumber(args[0]),
+            y: this.asNumber(args[1]),
+            w: this.asNumber(args[2]),
+            h: this.asNumber(args[3]),
+            color: resolveTftColor(args[4]),
+            fill: method === 'fillRect',
+          });
+          return 0;
+        }
+        if (method === 'drawRoundRect' || method === 'fillRoundRect') {
+          commitTftOp({
+            op: 'rect',
+            x: this.asNumber(args[0]),
+            y: this.asNumber(args[1]),
+            w: this.asNumber(args[2]),
+            h: this.asNumber(args[3]),
+            r: this.asNumber(args[4]),
+            color: resolveTftColor(args[5]),
+            fill: method === 'fillRoundRect',
+          });
+          return 0;
+        }
+        if (method === 'drawCircle' || method === 'fillCircle') {
+          commitTftOp({
+            op: 'circle',
+            x: this.asNumber(args[0]),
+            y: this.asNumber(args[1]),
+            r: this.asNumber(args[2]),
+            color: resolveTftColor(args[3]),
+            fill: method === 'fillCircle',
+          });
+          return 0;
+        }
+        if (method === 'drawTriangle' || method === 'fillTriangle') {
+          commitTftOp({
+            op: 'triangle',
+            x1: this.asNumber(args[0]),
+            y1: this.asNumber(args[1]),
+            x2: this.asNumber(args[2]),
+            y2: this.asNumber(args[3]),
+            x3: this.asNumber(args[4]),
+            y3: this.asNumber(args[5]),
+            color: resolveTftColor(args[6]),
+            fill: method === 'fillTriangle',
+          });
+          return 0;
+        }
+        if (method === 'drawBitmap' || method === 'drawXBitmap') {
+          const x = Math.trunc(this.asNumber(args[0]));
+          const y = Math.trunc(this.asNumber(args[1]));
+          const bytes = this.extractByteArray(args[2]);
+          const w = Math.trunc(this.asNumber(args[3]));
+          const h = Math.trunc(this.asNumber(args[4]));
+          const color = resolveTftColor(args[5], '#ffffff');
+          const bg = args.length >= 7 ? resolveTftColor(args[6]) : undefined;
+          commitTftOp({
+            op: 'bitmap',
+            x,
+            y,
+            w,
+            h,
+            bytes,
+            color,
+            bg,
+            msbFirst: method === 'drawBitmap',
+          });
+          return 0;
+        }
+        if (method === 'drawRGBBitmap' || method === 'pushImage') {
+          const isPush = method === 'pushImage';
+          const x = Math.trunc(this.asNumber(args[0]));
+          const y = Math.trunc(this.asNumber(args[1]));
+          const w = Math.trunc(this.asNumber(isPush ? args[2] : args[3]));
+          const h = Math.trunc(this.asNumber(isPush ? args[3] : args[4]));
+          const rawArr = this.extractByteArray(isPush ? args[4] : args[2]);
+          const pixels = rawArr.map((c) => rgb565ToCss(c));
+          commitTftOp({ op: 'rgbBitmap', x, y, w, h, pixels });
+          return 0;
         }
         return 0;
       }
@@ -1344,6 +2156,38 @@ export class ArduinoVM {
       }
       default:
         return 0;
+    }
+  }
+
+  private extractByteArray(arg: unknown): number[] {
+    if (isSlicePointer(arg)) {
+      return arg.arr.slice(arg.offset).map((v) => Math.trunc(this.asNumber(v)));
+    }
+    if (Array.isArray(arg)) {
+      return arg.map((v) => Math.trunc(this.asNumber(v)));
+    }
+    return [];
+  }
+
+  private *execInstanceBlock(
+    statements: ASTNode[],
+    inst: ArduinoObjectInstance,
+    cls: ClassDefPayload,
+    baseScopes: Map<string, unknown>[]
+  ): Generator<void, void, unknown> {
+    const fieldScope = new Map<string, unknown>();
+    for (const f of cls.fields) {
+      fieldScope.set(f.name, inst.meta[f.name] ?? 0);
+    }
+    const scopes = [...baseScopes, fieldScope];
+    try {
+      yield* this.execBlock(statements, scopes);
+    } finally {
+      for (const f of cls.fields) {
+        if (fieldScope.has(f.name)) {
+          inst.meta[f.name] = fieldScope.get(f.name);
+        }
+      }
     }
   }
 

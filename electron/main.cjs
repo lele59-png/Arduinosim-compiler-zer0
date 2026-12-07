@@ -1,5 +1,5 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
-const { execFile, exec } = require('child_process');
+const { execFile, exec, spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -10,6 +10,12 @@ if (process.platform === 'win32') {
 
 function getArduinoSimStorageDir() {
   const dir = path.join(app.getPath('documents'), 'ArduinoSim Droid');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function getArduinoSimLibrariesDir() {
+  const dir = path.join(getArduinoSimStorageDir(), 'libraries');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -28,6 +34,75 @@ function runExecFile(file, args, opts = {}) {
       resolve({ ok: !err, code: err ? err.code : 0, stdout: stdout || '', stderr: stderr || '' });
     });
   });
+}
+
+function runSpawnStream(file, args, opts = {}, onLine) {
+  return new Promise((resolve) => {
+    const child = spawn(file, args, {
+      windowsHide: true,
+      ...opts,
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const finish = (ok, code) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve({ ok, code, stdout, stderr });
+    };
+    const timer = opts.timeout
+      ? setTimeout(() => {
+          try {
+            child.kill();
+          } catch {
+            // ignore
+          }
+          stderr += '\nMasa tamat semasa memasang board core.';
+          finish(false, -1);
+        }, opts.timeout)
+      : null;
+
+    const emitLines = (chunk) => {
+      if (!onLine) return;
+      const lines = String(chunk || '')
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      for (const ln of lines) onLine(ln);
+    };
+
+    child.stdout?.on('data', (d) => {
+      const txt = d.toString('utf8');
+      stdout += txt;
+      emitLines(txt);
+    });
+    child.stderr?.on('data', (d) => {
+      const txt = d.toString('utf8');
+      stderr += txt;
+      emitLines(txt);
+    });
+    child.on('error', (err) => {
+      stderr += `\n${err?.message || String(err)}`;
+      finish(false, -1);
+    });
+    child.on('close', (code) => {
+      finish(code === 0, code ?? 0);
+    });
+  });
+}
+
+async function listInstalledArduinoCores(bin) {
+  if (!bin) return [];
+  const res = await runExecFile(bin, ['core', 'list', '--format', 'json'], { timeout: 10000 });
+  if (!res.ok || !res.stdout) return [];
+  try {
+    const parsed = JSON.parse(res.stdout);
+    const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.platforms) ? parsed.platforms : [];
+    return arr.map((p) => String(p?.id || '')).filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 const ADDITIONAL_BOARD_URLS = [
@@ -324,7 +399,16 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload }) {
       fs.writeFileSync(path.join(sketchDir, safeName), String(f.content || ''), 'utf8');
     });
 
-    const args = ['compile', '--fqbn', fqbn || 'arduino:avr:uno', '--output-dir', buildDir];
+    const libsDir = getArduinoSimLibrariesDir();
+    const args = [
+      'compile',
+      '--fqbn',
+      fqbn || 'arduino:avr:uno',
+      '--libraries',
+      libsDir,
+      '--output-dir',
+      buildDir,
+    ];
     if (doUpload && port) {
       args.push('--upload', '-p', port);
     }
@@ -540,6 +624,112 @@ function registerIpcHandlers() {
     return { ok: true };
   });
 
+  ipcMain.handle('fs:list-libraries', async () => {
+    const libsDir = getArduinoSimLibrariesDir();
+    const out = [];
+    try {
+      const entries = fs.readdirSync(libsDir, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.isDirectory()) continue;
+        const folder = path.join(libsDir, ent.name);
+        const metaPath = path.join(folder, '.arduinosim.lib.json');
+        if (fs.existsSync(metaPath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+            if (parsed && parsed.name) {
+              out.push({ ...parsed, folderPath: folder });
+              continue;
+            }
+          } catch {
+            // fall through to folder file scan
+          }
+        }
+        try {
+          const files = [];
+          const headers = [];
+          for (const fn of fs.readdirSync(folder)) {
+            const fp = path.join(folder, fn);
+            if (!fs.statSync(fp).isFile()) continue;
+            if (/\.(h|hpp|cpp|c)$/i.test(fn) || fn === 'library.properties') {
+              const content = fs.readFileSync(fp, 'utf8');
+              files.push({ name: fn, content });
+              if (/\.(h|hpp)$/i.test(fn)) headers.push(fn);
+            }
+          }
+          if (headers.length > 0) {
+            out.push({
+              id: `custom_${ent.name.toLowerCase()}`,
+              name: ent.name,
+              version: '1.0.0',
+              author: 'Custom',
+              category: 'Custom',
+              headers,
+              simStatus: 'SIMULATED',
+              descriptionMs: `Library tersuai dalam folder ${ent.name}`,
+              descriptionEn: `Custom library in folder ${ent.name}`,
+              installed: true,
+              isCustomCreated: true,
+              folderPath: folder,
+              files,
+            });
+          }
+        } catch {
+          // ignore unreadable library folder
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return out;
+  });
+
+  ipcMain.handle('fs:write-library', async (_ev, payload) => {
+    const libsDir = getArduinoSimLibrariesDir();
+    const rawSlug = String(payload?.folderName || payload?.lib?.name || 'CustomLib')
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .replace(/^_+|_+$/g, '') || 'CustomLib';
+    const libDir = path.join(libsDir, rawSlug);
+    fs.mkdirSync(libDir, { recursive: true });
+    const lib = payload?.lib || {};
+    const files = Array.isArray(lib.files) ? lib.files : [];
+    for (const f of files) {
+      const safeName = path.basename(String(f.name || 'lib.h'));
+      fs.writeFileSync(path.join(libDir, safeName), String(f.content ?? ''), 'utf8');
+    }
+    const hasProps = files.some((f) => String(f.name).toLowerCase() === 'library.properties');
+    if (!hasProps) {
+      const props = [
+        `name=${lib.name || rawSlug}`,
+        `version=${lib.version || '1.0.0'}`,
+        `author=${lib.author || 'ArduinoSim User'}`,
+        `maintainer=${lib.author || 'ArduinoSim User'}`,
+        `sentence=${lib.descriptionEn || lib.descriptionMs || 'Custom Arduino Library'}`,
+        `paragraph=${lib.descriptionEn || lib.descriptionMs || 'Created in ArduinoSim Droid'}`,
+        `category=${lib.category || 'Other'}`,
+        `architectures=*`,
+      ].join('\n');
+      fs.writeFileSync(path.join(libDir, 'library.properties'), props, 'utf8');
+    }
+    const metaToSave = { ...lib, folderPath: libDir };
+    fs.writeFileSync(
+      path.join(libDir, '.arduinosim.lib.json'),
+      JSON.stringify(metaToSave, null, 2),
+      'utf8'
+    );
+    return { ok: true, folderPath: libDir };
+  });
+
+  ipcMain.handle('fs:delete-library', async (_ev, folderName) => {
+    const libsDir = getArduinoSimLibrariesDir();
+    const safeSlug = String(folderName || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (!safeSlug) return { ok: false };
+    const target = path.join(libsDir, safeSlug);
+    if (fs.existsSync(target)) {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+    return { ok: true };
+  });
+
   ipcMain.handle('fs:export-file', async (_ev, { suggestedName, content }) => {
     const res = await dialog.showSaveDialog({
       defaultPath: path.join(getArduinoSimStorageDir(), suggestedName || 'sketch.arduinosim.json'),
@@ -566,15 +756,17 @@ function registerIpcHandlers() {
 
   ipcMain.handle('serial:get-diagnostics', async () => {
     const [bin, ports] = await Promise.all([resolveArduinoCliBinary(), listNativeSerialPorts()]);
+    const installedCores = await listInstalledArduinoCores(bin);
     return {
       cliAvailable: Boolean(bin),
       cliPath: bin || null,
       portCount: ports.length,
       missingDriverDevices: cachedMissingDrivers,
+      installedCores,
     };
   });
 
-  ipcMain.handle('serial:install-core', async (_ev, coreId) => {
+  ipcMain.handle('serial:install-core', async (ev, coreId) => {
     const bin = await resolveArduinoCliBinary();
     if (!bin) {
       return {
@@ -591,18 +783,46 @@ function registerIpcHandlers() {
         stderr: `ID core tidak sah: ${cleanCore}`,
       };
     }
-    await runExecFile(bin, ['core', 'update-index', '--additional-urls', ADDITIONAL_BOARD_URLS], {
-      timeout: 120000,
-    });
-    const res = await runExecFile(
+
+    const sendProgress = (line) => {
+      try {
+        if (!ev.sender.isDestroyed()) {
+          ev.sender.send('serial:core-progress', { coreId: cleanCore, line });
+        }
+      } catch {
+        // ignore closed window
+      }
+    };
+
+    // Pastikan config arduino-cli mempunyai URL board ESP32/ESP8266/RP2040
+    await runExecFile(bin, ['config', 'init'], { timeout: 10000 });
+    await runExecFile(
+      bin,
+      ['config', 'add', 'board_manager.additional_urls', ...ADDITIONAL_BOARD_URLS.split(',')],
+      { timeout: 10000 }
+    );
+
+    sendProgress(`Mengemas kini indeks board untuk ${cleanCore}...`);
+    await runSpawnStream(
+      bin,
+      ['core', 'update-index', '--additional-urls', ADDITIONAL_BOARD_URLS],
+      { timeout: 240000 },
+      sendProgress
+    );
+
+    sendProgress(`Memuat turun & memasang core ${cleanCore}...`);
+    const res = await runSpawnStream(
       bin,
       ['core', 'install', cleanCore, '--additional-urls', ADDITIONAL_BOARD_URLS],
-      { timeout: 300000 }
+      { timeout: 1200000 },
+      sendProgress
     );
+    const installedCores = await listInstalledArduinoCores(bin);
     return {
       success: res.ok,
       stdout: res.stdout,
       stderr: res.stderr,
+      installedCores,
     };
   });
 

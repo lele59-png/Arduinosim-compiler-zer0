@@ -53,10 +53,18 @@ export type ASTNode =
   | { kind: 'Assign'; operator: string; left: ASTNode; right: ASTNode; line: number }
   | { kind: 'Call'; callee: ASTNode; args: ASTNode[]; line: number };
 
+export interface ClassDefPayload {
+  name: string;
+  fields: Array<{ name: string; dataType: string; init?: ASTNode | null }>;
+  constructors: Array<{ params: FuncParam[]; body: ASTNode[] }>;
+  methods: Record<string, Extract<ASTNode, { kind: 'FuncDecl' }>>;
+}
+
 export interface CompiledProgramPayload {
   ast: Extract<ASTNode, { kind: 'Program' }>;
   defines: Record<string, string>;
   language: 'cpp' | 'micropython';
+  classes?: Record<string, ClassDefPayload>;
 }
 
 type TokKind = 'ID' | 'NUM' | 'STR' | 'PUNC' | 'EOF';
@@ -81,6 +89,11 @@ const TYPE_QUALIFIERS = new Set([
   'signed',
   'extern',
   'inline',
+  'constexpr',
+  'virtual',
+  'PROGMEM',
+  'IRAM_ATTR',
+  'DRAM_ATTR',
 ]);
 
 const BASE_TYPES = new Set([
@@ -107,6 +120,18 @@ const BASE_TYPES = new Set([
   'LiquidCrystal',
   'LiquidCrystal_I2C',
   'Adafruit_SSD1306',
+  'Adafruit_GFX',
+  'Adafruit_ILI9341',
+  'TFT_eSPI',
+  'Adafruit_ST7735',
+  'U8g2',
+  'U8G2_SSD1306_128X64_NONAME_F_HW_I2C',
+  'U8G2_SSD1306_128X64_1_HW_I2C',
+  'U8G2_SSD1306_128X64_NONAME_1_HW_I2C',
+  'Adafruit_NeoPixel',
+  'Adafruit_BME280',
+  'Adafruit_MPU6050',
+  'CRGB',
   'DHT',
   'NewPing',
   'MFRC522',
@@ -346,8 +371,17 @@ class CppParser {
     private tokens: Token[],
     private fileName: string,
     private errors: CompileDiagnostic[],
-    private extraTypes: Set<string>
+    private extraTypes: Set<string>,
+    private classesMap: Record<string, ClassDefPayload> = {}
   ) {}
+
+  private ensureClassDef(name: string): ClassDefPayload {
+    if (!this.classesMap[name]) {
+      this.classesMap[name] = { name, fields: [], constructors: [], methods: {} };
+    }
+    this.extraTypes.add(name);
+    return this.classesMap[name];
+  }
 
   private cur(offset = 0): Token {
     return this.tokens[this.pos + offset] ?? this.tokens[this.tokens.length - 1];
@@ -413,7 +447,133 @@ class CppParser {
     while (this.matchPunc('*') || this.matchPunc('&')) {
       // pointer/reference suffix
     }
+    while (this.cur().kind === 'ID' && TYPE_QUALIFIERS.has(this.cur().value)) {
+      this.next(); // trailing PROGMEM / const
+    }
     return parts.join(' ') || 'int';
+  }
+
+  private parseParamList(): FuncParam[] {
+    this.expectPunc('(');
+    const params: FuncParam[] = [];
+    while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === ')')) {
+      const pType = this.parseTypeName();
+      const pName = this.cur().kind === 'ID' ? this.next().value : `arg${params.length}`;
+      if (this.matchPunc('[')) {
+        while (this.cur().kind !== 'EOF' && !this.matchPunc(']')) this.next();
+      }
+      if (this.matchPunc('=')) {
+        // default param expression: skip until comma or ')'
+        while (
+          this.cur().kind !== 'EOF' &&
+          !(this.cur().kind === 'PUNC' && (this.cur().value === ',' || this.cur().value === ')'))
+        ) {
+          this.next();
+        }
+      }
+      params.push({ name: pName, dataType: pType });
+      if (!this.matchPunc(',')) break;
+    }
+    this.expectPunc(')');
+    return params;
+  }
+
+  private parseClassDecl(): void {
+    const clsName = this.cur().kind === 'ID' ? this.next().value : '';
+    if (!clsName) {
+      this.skipBraceOrSemi();
+      return;
+    }
+    const clsDef = this.ensureClassDef(clsName);
+    // Optional inheritance `: public Base`
+    if (this.matchPunc(':')) {
+      while (
+        this.cur().kind !== 'EOF' &&
+        !(this.cur().kind === 'PUNC' && (this.cur().value === '{' || this.cur().value === ';'))
+      ) {
+        this.next();
+      }
+    }
+    if (!this.matchPunc('{')) {
+      this.matchPunc(';');
+      return;
+    }
+    while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === '}')) {
+      if (this.matchPunc(';')) continue;
+      if (this.matchId('public') || this.matchId('private') || this.matchId('protected')) {
+        this.matchPunc(':');
+        continue;
+      }
+      // Inline constructor: ClassName(...) { ... } or ClassName(...);
+      if (
+        this.cur().kind === 'ID' &&
+        this.cur().value === clsName &&
+        this.cur(1).kind === 'PUNC' &&
+        this.cur(1).value === '('
+      ) {
+        this.next();
+        const params = this.parseParamList();
+        if (this.matchPunc(':')) {
+          while (
+            this.cur().kind !== 'EOF' &&
+            !(this.cur().kind === 'PUNC' && (this.cur().value === '{' || this.cur().value === ';'))
+          ) {
+            this.next();
+          }
+        }
+        if (this.cur().kind === 'PUNC' && this.cur().value === '{') {
+          const blk = this.parseBlock();
+          clsDef.constructors.push({ params, body: blk.statements });
+        } else {
+          this.matchPunc(';');
+        }
+        continue;
+      }
+      // Destructor ~ClassName()
+      if (this.matchPunc('~')) {
+        if (this.cur().kind === 'ID') this.next();
+        if (this.cur().kind === 'PUNC' && this.cur().value === '(') {
+          this.parseParamList();
+        }
+        if (this.cur().kind === 'PUNC' && this.cur().value === '{') this.parseBlock();
+        else this.matchPunc(';');
+        continue;
+      }
+      if (this.isTypeStart()) {
+        const ln = this.cur().line;
+        const mType = this.parseTypeName();
+        if (this.cur().kind !== 'ID') {
+          this.next();
+          continue;
+        }
+        const mName = this.next().value;
+        if (this.cur().kind === 'PUNC' && this.cur().value === '(') {
+          const params = this.parseParamList();
+          // optional trailing `const`
+          this.matchId('const');
+          if (this.cur().kind === 'PUNC' && this.cur().value === '{') {
+            const blk = this.parseBlock();
+            clsDef.methods[mName] = {
+              kind: 'FuncDecl',
+              name: mName,
+              returnType: mType,
+              params,
+              body: blk.statements,
+              line: ln,
+            };
+          } else {
+            this.matchPunc(';');
+          }
+          continue;
+        }
+        const vars = this.parseVarDeclRest(mType, mName, ln, true);
+        vars.forEach((v) => clsDef.fields.push({ name: v.name, dataType: v.dataType, init: v.init }));
+        continue;
+      }
+      this.next();
+    }
+    this.expectPunc('}');
+    this.matchPunc(';');
   }
 
   parseProgram(): Extract<ASTNode, { kind: 'Program' }> {
@@ -421,12 +581,48 @@ class CppParser {
     while (this.cur().kind !== 'EOF') {
       try {
         if (this.matchPunc(';')) continue;
-        if (this.matchId('struct') || this.matchId('class') || this.matchId('enum')) {
+        if (this.matchId('class') || this.matchId('struct')) {
+          this.parseClassDecl();
+          continue;
+        }
+        if (this.matchId('enum')) {
           this.skipBraceOrSemi();
           continue;
         }
         if (this.matchId('typedef') || this.matchId('using')) {
           this.skipToSemi();
+          continue;
+        }
+
+        // Out-of-line ClassName::ClassName(...) { ... } constructor
+        if (
+          this.cur().kind === 'ID' &&
+          this.cur(1).kind === 'PUNC' &&
+          this.cur(1).value === '::' &&
+          this.cur(2).kind === 'ID' &&
+          this.cur(2).value === this.cur().value &&
+          this.cur(3).kind === 'PUNC' &&
+          this.cur(3).value === '('
+        ) {
+          const clsName = this.next().value;
+          this.next(); // ::
+          this.next(); // ClassName
+          const params = this.parseParamList();
+          if (this.matchPunc(':')) {
+            while (
+              this.cur().kind !== 'EOF' &&
+              !(this.cur().kind === 'PUNC' && (this.cur().value === '{' || this.cur().value === ';'))
+            ) {
+              this.next();
+            }
+          }
+          const clsDef = this.ensureClassDef(clsName);
+          if (this.cur().kind === 'PUNC' && this.cur().value === '{') {
+            const blk = this.parseBlock();
+            clsDef.constructors.push({ params, body: blk.statements });
+          } else {
+            this.matchPunc(';');
+          }
           continue;
         }
 
@@ -447,6 +643,21 @@ class CppParser {
             continue;
           }
           const nameTok = this.next();
+          // Out-of-line ClassName::method(...) { ... }
+          if (
+            this.cur().kind === 'PUNC' &&
+            this.cur().value === '::' &&
+            this.cur(1).kind === 'ID'
+          ) {
+            const clsName = nameTok.value;
+            this.next(); // ::
+            const methodTok = this.next();
+            if (this.cur().kind === 'PUNC' && this.cur().value === '(' && this.looksLikeFuncDecl()) {
+              const fnDecl = this.parseFuncDecl(typeName, methodTok.value, line);
+              this.ensureClassDef(clsName).methods[methodTok.value] = fnDecl;
+              continue;
+            }
+          }
           if (this.cur().kind === 'PUNC' && this.cur().value === '(' && this.looksLikeFuncDecl()) {
             body.push(this.parseFuncDecl(typeName, nameTok.value, line));
             continue;
@@ -1354,6 +1565,7 @@ export function compileArduinoSketch(
 
   const language: 'cpp' | 'micropython' = hasPyMain ? 'micropython' : 'cpp';
   const programBodies: ASTNode[] = [];
+  const classesMap: Record<string, ClassDefPayload> = {};
 
   if (language === 'micropython') {
     for (const file of files) {
@@ -1373,7 +1585,11 @@ export function compileArduinoSketch(
   } else {
     const localHeaderNames = new Set(files.map((f) => f.name.toLowerCase()));
     const extraTypes = new Set(libraries.map((l) => l.name.replace(/\s+/g, '_')));
+    const includedCustomLibs: ArduinoLibrary[] = [];
+    const seenLibIds = new Set<string>();
 
+    // First pass: tokenize sketch files, gather includes, and collect library files from shared folder
+    const sketchTokens: Array<{ file: SketchFileTab; tokens: Token[] }> = [];
     for (const file of files) {
       const tokRes = tokenizeCpp(file.content, file.name, errors);
       Object.assign(defines, tokRes.defines);
@@ -1408,6 +1624,10 @@ export function compileArduinoSketch(
               message: `Library '${matchedLib.name}' disokong untuk papan asal sahaja (stub dalam simulator).`,
             });
           }
+          if (matchedLib.installed && matchedLib.files && matchedLib.files.length > 0 && !seenLibIds.has(matchedLib.id)) {
+            seenLibIds.add(matchedLib.id);
+            includedCustomLibs.push(matchedLib);
+          }
         } else if (!missingLibraries.includes(inc.header)) {
           missingLibraries.push(inc.header);
           warnings.push({
@@ -1421,7 +1641,46 @@ export function compileArduinoSketch(
         }
       }
 
-      const parser = new CppParser(tokRes.tokens, file.name, errors, extraTypes);
+      sketchTokens.push({ file, tokens: tokRes.tokens });
+    }
+
+    // Compile custom / .zip library .h and .cpp sources BEFORE sketch files so their classes & functions exist!
+    for (const lib of includedCustomLibs) {
+      const libErrors: CompileDiagnostic[] = [];
+      const orderedFiles = [...(lib.files ?? [])].sort((a, b) => {
+        const ah = a.name.toLowerCase().endsWith('.h') || a.name.toLowerCase().endsWith('.hpp') ? 0 : 1;
+        const bh = b.name.toLowerCase().endsWith('.h') || b.name.toLowerCase().endsWith('.hpp') ? 0 : 1;
+        return ah - bh;
+      });
+      for (const lf of orderedFiles) {
+        const lowerName = lf.name.toLowerCase();
+        if (!/\.(h|hpp|cpp|c)$/.test(lowerName)) continue;
+        const libTok = tokenizeCpp(lf.content, `${lib.name}/${lf.name}`, libErrors);
+        Object.assign(defines, libTok.defines);
+        const libParser = new CppParser(
+          libTok.tokens,
+          `${lib.name}/${lf.name}`,
+          libErrors,
+          extraTypes,
+          classesMap
+        );
+        const libAst = libParser.parseProgram();
+        programBodies.push(...libAst.body);
+      }
+      if (libErrors.length > 0 && lib.isCustomCreated) {
+        errors.push(...libErrors);
+      }
+    }
+
+    // Parse main sketch files with all custom class types registered
+    for (const entry of sketchTokens) {
+      const parser = new CppParser(
+        entry.tokens,
+        entry.file.name,
+        errors,
+        extraTypes,
+        classesMap
+      );
       const parsed = parser.parseProgram();
       programBodies.push(...parsed.body);
     }
@@ -1503,6 +1762,7 @@ export function compileArduinoSketch(
     ast: combinedAst,
     defines,
     language,
+    classes: classesMap,
   };
 
   return {

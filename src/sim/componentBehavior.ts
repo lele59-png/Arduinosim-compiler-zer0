@@ -1,6 +1,7 @@
 import type {
   ComponentDefinition,
   ComponentRuntimeState,
+  DisplayFrameBuffer,
   PlacedComponent,
 } from '../types/models';
 import type { NetlistResult } from './netlistSolver';
@@ -20,8 +21,13 @@ export interface NetEvaluationContext {
   boardVoltage: number;
   servoAnglesByPin: Record<string, number>;
   lcdI2cState: LcdDisplayState;
+  lcdI2cCustomChars?: number[][];
   lcdParallelState: LcdDisplayState;
+  lcdParallelCustomChars?: number[][];
   oledLines: string[];
+  oledFrame?: DisplayFrameBuffer;
+  tftLines?: string[];
+  tftFrame?: DisplayFrameBuffer;
   buzzerStateByPin: Record<string, BuzzerState>;
   neopixelRgb?: [number, number, number];
   dtMs?: number;
@@ -291,6 +297,7 @@ export function evaluateComponentBehavior(
           ...prev,
           lcdLines: ctx.lcdI2cState.lines,
           lcdBacklight: ctx.lcdI2cState.backlight,
+          lcdCustomChars: ctx.lcdI2cCustomChars,
           currentMa: ctx.lcdI2cState.backlight ? 24 : 4,
         };
       }
@@ -306,6 +313,7 @@ export function evaluateComponentBehavior(
           ...prev,
           lcdLines: ctx.lcdParallelState.lines,
           lcdBacklight: true,
+          lcdCustomChars: ctx.lcdParallelCustomChars,
           currentMa: 20,
         };
       }
@@ -317,8 +325,8 @@ export function evaluateComponentBehavior(
       const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
       const powered = vcc !== null && vcc >= 2.8 && gnd !== null && gnd < 1;
       return powered
-        ? { ...prev, oledLines: ctx.oledLines, currentMa: 14 }
-        : { ...prev, oledLines: [], currentMa: 0 };
+        ? { ...prev, oledLines: ctx.oledLines, oledFrame: ctx.oledFrame, currentMa: 14 }
+        : { ...prev, oledLines: [], oledFrame: undefined, currentMa: 0 };
     }
 
     case 'seven_seg': {
@@ -419,13 +427,13 @@ export function evaluateComponentBehavior(
       if (powered) {
         return {
           ...prev,
-          tftLines:
-            ctx.oledLines.length > 0 ? ctx.oledLines : ['ILI9341 320x240', 'SPI READY'],
+          tftLines: ctx.tftLines ?? [],
+          tftFrame: ctx.tftFrame,
           lcdBacklight: true,
           currentMa: 42,
         };
       }
-      return { ...prev, tftLines: [], lcdBacklight: false, currentMa: 0 };
+      return { ...prev, tftLines: [], tftFrame: undefined, lcdBacklight: false, currentMa: 0 };
     }
 
     case 'battery':

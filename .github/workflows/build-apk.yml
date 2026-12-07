@@ -372,6 +372,14 @@ jobs:
           fi
           ls -l build/icon.ico
 
+      - name: Bundel arduino-cli.exe dalam installer Windows
+        run: |
+          mkdir -p build/bin
+          curl -fSL --retry 3 "https://downloads.arduino.cc/arduino-cli/arduino-cli_latest_Windows_64bit.zip" -o arduino-cli.zip
+          powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath 'arduino-cli.zip' -DestinationPath 'build/bin' -Force"
+          rm -f arduino-cli.zip build/bin/LICENSE.txt
+          ls -lh build/bin/arduino-cli.exe
+
       - name: Build Windows installer (.exe)
         run: npx electron-builder --win nsis --publish never
 

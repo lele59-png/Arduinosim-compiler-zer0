@@ -14,14 +14,18 @@ import {
 } from '../compiler/arduinoCompiler';
 import { checkLatestRelease, INSTALLED_VERSION_NAME } from '../data/appUpdateChecker';
 import {
+  ANDROID_LIBRARIES_PATH,
   ANDROID_STORAGE_PATH,
   buildStorageFilePath,
   connectAndCreatePhoneStorageFolder,
   ensureOpfsArduinoSimFolder,
   getElectronFs,
   hasConnectedPhoneFolder,
+  loadSavedLibrariesFromStorageFolders,
   loadSavedSketchesFromStorageFolders,
+  removeLibraryFromStorageFolders,
   removeSketchFromStorageFolders,
+  saveLibraryToStorageFolder,
   saveSketchToAndroidFolder,
 } from '../data/deviceStorageFolder';
 import {
@@ -37,6 +41,7 @@ import { BUILTIN_BOARDS } from '../data/boards';
 import { BUILTIN_COMPONENTS } from '../data/builtinComponents';
 import { BUILTIN_EXAMPLES } from '../data/builtinExamples';
 import {
+  createCustomLibraryObject,
   DEFAULT_LIBRARIES,
   detectIncludesInCode,
   parseLibraryZip,
@@ -62,6 +67,7 @@ import {
   requestAndRegisterUsbSerialPort,
   requestUsbSerialPort,
   runUsbDriverActionViaElectron,
+  subscribeCoreInstallProgress,
   subscribeUsbHotplug,
   uploadViaNativeOrBridge,
   type WebSerialPortLike,
@@ -431,10 +437,22 @@ function loadSavedLibraries(): ArduinoLibrary[] {
     const saved = JSON.parse(raw) as ArduinoLibrary[];
     const merged = DEFAULT_LIBRARIES.map((def) => {
       const match = saved.find((s) => s.id === def.id);
-      return match ? { ...def, installed: match.installed, version: match.version } : def;
+      return match
+        ? {
+            ...def,
+            installed: match.installed,
+            version: match.version,
+            files: match.files ?? def.files,
+          }
+        : def;
     });
-    const customOnly = saved.filter((s) => !DEFAULT_LIBRARIES.some((d) => d.id === s.id));
-    return [...merged, ...customOnly];
+    const customOnly = saved
+      .filter((s) => !DEFAULT_LIBRARIES.some((d) => d.id === s.id))
+      .map((s) => ({
+        ...s,
+        simStatus: s.files && s.files.length > 0 ? ('SIMULATED' as const) : s.simStatus,
+      }));
+    return [...customOnly, ...merged];
   } catch {
     return DEFAULT_LIBRARIES;
   }
@@ -620,6 +638,19 @@ export interface IdeContextValue {
   importLibraryZip: (
     file: File
   ) => Promise<{ ok: true; lib: ArduinoLibrary } | { ok: false; error: string }>;
+  createOrUpdateCustomLibrary: (params: {
+    id?: string;
+    name: string;
+    author?: string;
+    version?: string;
+    description?: string;
+    headerName?: string;
+    headerCode: string;
+    cppName?: string;
+    cppCode?: string;
+  }) => Promise<ArduinoLibrary>;
+  deleteCustomLibrary: (libId: string) => void;
+  openLibraryInEditor: (libId: string) => void;
   registerCustomPlugin: (
     jsonStr: string,
     svgStr: string
@@ -656,6 +687,7 @@ export interface IdeContextValue {
   scanUsbPorts: (autoSelectNew?: boolean) => Promise<UsbDeviceBrief[]>;
   refreshHardwareDiagnostics: () => Promise<void>;
   installMissingCore: (coreId: string) => Promise<void>;
+  setupEsp32Ready: () => Promise<void>;
   installUsbDriverAction: (
     mode: 'auto' | 'pick_file' | 'open_devmgmt' | 'open_download',
     hint?: string
@@ -815,6 +847,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bridgeOnline: null,
       missingDriverHints: [],
       missingCore: null,
+      installedCores: [],
     },
 
     activeScreen: 'MAIN_MENU',
@@ -887,6 +920,24 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           // ignore
         }
         return { ...s, savedSketches: merged };
+      });
+    });
+    void loadSavedLibrariesFromStorageFolders().then((diskLibs) => {
+      if (!diskLibs || diskLibs.length === 0) return;
+      setState((s) => {
+        const byName = new Map(s.libraries.map((l) => [l.name.toLowerCase(), l]));
+        const additions: ArduinoLibrary[] = [];
+        for (const dl of diskLibs) {
+          if (!byName.has(dl.name.toLowerCase())) {
+            additions.push({
+              ...dl,
+              simStatus: dl.files && dl.files.length > 0 ? 'SIMULATED' : dl.simStatus,
+              installed: true,
+            });
+          }
+        }
+        if (additions.length === 0) return s;
+        return { ...s, libraries: [...additions, ...s.libraries] };
       });
     });
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
@@ -1052,10 +1103,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         boardVoltage: board.voltage,
         servoAnglesByPin: vm ? vm.servoAnglesByPin : {},
         lcdI2cState: vm ? vm.lcdI2cState : { lines: ['', ''] as [string, string], backlight: false },
+        lcdI2cCustomChars: vm ? vm.lcdI2cCustomChars : [],
         lcdParallelState: vm
           ? vm.lcdParallelState
           : { lines: ['', ''] as [string, string], backlight: false },
+        lcdParallelCustomChars: vm ? vm.lcdParallelCustomChars : [],
         oledLines: vm ? vm.oledLines : [],
+        oledFrame: vm ? vm.oledFrame : undefined,
+        tftLines: vm ? vm.tftLines : [],
+        tftFrame: vm ? vm.tftFrame : undefined,
         buzzerStateByPin: vm ? vm.buzzerStateByPin : {},
         neopixelRgb: vm ? vm.neopixelRgb : undefined,
         dtMs: 0,
@@ -1181,8 +1237,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         boardVoltage: board.voltage,
         servoAnglesByPin: vm.servoAnglesByPin,
         lcdI2cState: vm.lcdI2cState,
+        lcdI2cCustomChars: vm.lcdI2cCustomChars,
         lcdParallelState: vm.lcdParallelState,
+        lcdParallelCustomChars: vm.lcdParallelCustomChars,
         oledLines: vm.oledLines,
+        oledFrame: vm.oledFrame,
+        tftLines: vm.tftLines,
+        tftFrame: vm.tftFrame,
         buzzerStateByPin: vm.buzzerStateByPin,
         neopixelRgb: vm.neopixelRgb,
         dtMs: dt,
@@ -1724,16 +1785,39 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cliPath: diag?.cliPath ?? null,
         bridgeOnline: bridgeOk,
         missingDriverHints: diag?.missingDriverDevices ?? [],
+        installedCores: diag?.installedCores ?? [],
       },
     }));
   }, []);
 
-  // Auto-detect USB ports & check CLI/Bridge readiness while Hardware Upload dialog is open
+  // Auto-detect USB ports, stream core installation progress & check CLI/Bridge readiness while dialog is open
   useEffect(() => {
     if (!state.showHardwareUpload) return;
     void scanUsbPorts(true).then(() => refreshHardwareDiagnostics());
     const unsub = subscribeUsbHotplug(() => {
       void scanUsbPorts(true).then(() => refreshHardwareDiagnostics());
+    });
+    const unsubCoreProgress = subscribeCoreInstallProgress(({ coreId, line }) => {
+      const cleanLine = String(line || '').trim();
+      if (!cleanLine) return;
+      setState((s) => {
+        const lastLog = s.hardware.logs[s.hardware.logs.length - 1];
+        const formatted = `[${coreId}] ${cleanLine}`;
+        const nextLogs =
+          lastLog === formatted ? s.hardware.logs : [...s.hardware.logs.slice(-110), formatted];
+        return {
+          ...s,
+          hardware: {
+            ...s.hardware,
+            progress: {
+              phase: 'SYNC',
+              pct: 55,
+              message: `Memasang ${coreId}: ${cleanLine.slice(0, 96)}`,
+            },
+            logs: nextLogs,
+          },
+        };
+      });
     });
     const hasNativePorts = Boolean(getElectronSerial()?.listPorts);
     const pollId = hasNativePorts
@@ -1743,6 +1827,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : null;
     return () => {
       unsub();
+      unsubCoreProgress();
       if (pollId !== null) window.clearInterval(pollId);
     };
   }, [state.showHardwareUpload, scanUsbPorts, refreshHardwareDiagnostics]);
@@ -3388,17 +3473,94 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       importLibraryZip: async (file) => {
         try {
           const lib = await parseLibraryZip(file);
+          const stored = await saveLibraryToStorageFolder(lib);
+          const storedLib: ArduinoLibrary = {
+            ...lib,
+            folderPath: stored.folderPath || ANDROID_LIBRARIES_PATH,
+          };
           setState((s) => ({
             ...s,
-            libraries: [lib, ...s.libraries.filter((l) => l.id !== lib.id)],
+            libraries: [
+              storedLib,
+              ...s.libraries.filter(
+                (l) => l.id !== storedLib.id && l.name.toLowerCase() !== storedLib.name.toLowerCase()
+              ),
+            ],
           }));
-          return { ok: true, lib };
+          showToast(
+            stateRef.current.lang === 'ms'
+              ? `Library '${storedLib.name}' disimpan dalam folder libraries.`
+              : `Library '${storedLib.name}' saved in libraries folder.`
+          );
+          return { ok: true, lib: storedLib };
         } catch (err) {
           return {
             ok: false,
             error: err instanceof Error ? err.message : t.zipInvalid,
           };
         }
+      },
+      createOrUpdateCustomLibrary: async (params) => {
+        const lib = createCustomLibraryObject(params);
+        const stored = await saveLibraryToStorageFolder(lib);
+        const storedLib: ArduinoLibrary = {
+          ...lib,
+          folderPath: stored.folderPath || ANDROID_LIBRARIES_PATH,
+        };
+        setState((s) => ({
+          ...s,
+          libraries: [
+            storedLib,
+            ...s.libraries.filter(
+              (l) => l.id !== storedLib.id && l.name.toLowerCase() !== storedLib.name.toLowerCase()
+            ),
+          ],
+        }));
+        showToast(
+          stateRef.current.lang === 'ms'
+            ? `Library tersuai '${storedLib.name}' disimpan dalam folder yang sama!`
+            : `Custom library '${storedLib.name}' saved in shared folder!`
+        );
+        return storedLib;
+      },
+      deleteCustomLibrary: (libId) => {
+        const target = stateRef.current.libraries.find((l) => l.id === libId);
+        if (target) {
+          void removeLibraryFromStorageFolders(target.name);
+        }
+        setState((s) => ({
+          ...s,
+          libraries: s.libraries.filter((l) => l.id !== libId),
+        }));
+      },
+      openLibraryInEditor: (libId) => {
+        const lib = stateRef.current.libraries.find((l) => l.id === libId);
+        if (!lib || !lib.files || lib.files.length === 0) return;
+        const codeFiles = lib.files.filter((f) => /\.(h|hpp|cpp|c)$/i.test(f.name));
+        if (codeFiles.length === 0) return;
+        setState((s) => {
+          const nextFiles = [...s.files];
+          let firstIdx = s.activeFileIndex;
+          codeFiles.forEach((cf, idx) => {
+            const existingIdx = nextFiles.findIndex(
+              (nf) => nf.name.toLowerCase() === cf.name.toLowerCase()
+            );
+            if (existingIdx >= 0) {
+              nextFiles[existingIdx] = { name: cf.name, content: cf.content };
+              if (idx === 0) firstIdx = existingIdx;
+            } else {
+              nextFiles.push({ name: cf.name, content: cf.content });
+              if (idx === 0) firstIdx = nextFiles.length - 1;
+            }
+          });
+          return {
+            ...s,
+            files: nextFiles,
+            activeFileIndex: firstIdx,
+            activeModal: null,
+            paneView: s.paneView === 'CIRCUIT' ? 'SPLIT' : s.paneView,
+          };
+        });
       },
       registerCustomPlugin: (jsonStr, svgStr) => {
         try {
@@ -3738,7 +3900,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             progress: {
               phase: 'SYNC',
               pct: 25,
-              message: `Memasang core ${coreId} melalui arduino-cli (mungkin mengambil masa 1-3 minit)...`,
+              message: `Memasang core ${coreId} melalui arduino-cli (mungkin mengambil masa beberapa minit)...`,
             },
             logs: [...s.hardware.logs, `Memasang board core ${coreId}...`],
           },
@@ -3754,6 +3916,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...s.hardware,
               isBusy: false,
               missingCore: null,
+              installedCores:
+                res.installedCores && res.installedCores.length > 0
+                  ? res.installedCores
+                  : Array.from(new Set([...s.hardware.installedCores, coreId])),
               progress: {
                 phase: 'DONE',
                 pct: 100,
@@ -3762,6 +3928,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               logs: [...s.hardware.logs, res.stdout || `Core ${coreId} berjaya dipasang.`],
             },
           }));
+          void refreshHardwareDiagnostics();
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           setState((s) => ({
@@ -3771,6 +3938,93 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               isBusy: false,
               progress: { phase: 'ERROR', pct: 0, message: msg },
               logs: [...s.hardware.logs, `ERR Core: ${msg}`],
+            },
+          }));
+        }
+      },
+      setupEsp32Ready: async () => {
+        setState((s) => ({
+          ...s,
+          hardware: {
+            ...s.hardware,
+            isBusy: true,
+            progress: {
+              phase: 'SYNC',
+              pct: 15,
+              message: 'Menyemak pemacu USB ESP32 & core esp32:esp32...',
+            },
+            logs: [...s.hardware.logs, 'Memulakan persediaan ESP32 (pemacu + arduino-cli core install esp32:esp32)...'],
+          },
+        }));
+        try {
+          let driverMsg = '';
+          if (stateRef.current.hardware.missingDriverHints.length > 0) {
+            const hintJoined = stateRef.current.hardware.missingDriverHints.join(' · ');
+            const drvRes = await runUsbDriverActionViaElectron('auto', hintJoined);
+            driverMsg = drvRes.message || '';
+            await scanUsbPorts(true);
+          }
+
+          const diag = await getNativeElectronDiagnostics();
+          const currentCores = diag?.installedCores ?? stateRef.current.hardware.installedCores;
+          let updatedCores = currentCores;
+          let coreMsg = 'Core esp32:esp32 sudah sedia dipasang.';
+
+          if (diag?.cliAvailable) {
+            if (!currentCores.includes('esp32:esp32')) {
+              setState((s) => ({
+                ...s,
+                hardware: {
+                  ...s.hardware,
+                  progress: {
+                    phase: 'SYNC',
+                    pct: 35,
+                    message: 'Memasang core esp32:esp32 (memerlukan internet pada kali pertama)...',
+                  },
+                },
+              }));
+              const res = await installBoardCoreViaElectron('esp32:esp32');
+              if (!res.success) {
+                throw new Error(res.stderr || 'Gagal memasang core esp32:esp32.');
+              }
+              updatedCores =
+                res.installedCores && res.installedCores.length > 0
+                  ? res.installedCores
+                  : Array.from(new Set([...currentCores, 'esp32:esp32']));
+              coreMsg = 'Core esp32:esp32 berjaya dipasang!';
+            }
+          } else {
+            throw new Error('arduino-cli belum ditemui pada sistem ini.');
+          }
+
+          await scanUsbPorts(true);
+          await refreshHardwareDiagnostics();
+          const combinedMsg = driverMsg ? `${coreMsg} ${driverMsg}` : `${coreMsg} Sedia untuk Compile & Upload.`;
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              missingCore: null,
+              installedCores: updatedCores,
+              progress: {
+                phase: 'DONE',
+                pct: 100,
+                message: combinedMsg,
+              },
+              logs: [...s.hardware.logs, combinedMsg],
+            },
+          }));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await refreshHardwareDiagnostics();
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              progress: { phase: 'ERROR', pct: 0, message: msg },
+              logs: [...s.hardware.logs, `ERR Persediaan ESP32: ${msg}`],
             },
           }));
         }
@@ -4007,7 +4261,47 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
         try {
           const cur = stateRef.current;
-          const { resp, via } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+          let { resp, via } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+          if (!resp.success && resp.missingCore && (await hasNativeElectronCli())) {
+            const neededCore = resp.missingCore;
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                missingCore: neededCore,
+                progress: {
+                  phase: 'SYNC',
+                  pct: 35,
+                  message: `Core ${neededCore} belum dipasang — memasang automatik sekarang...`,
+                },
+                logs: [...s.hardware.logs, `Auto-pasang core ${neededCore}...`],
+              },
+            }));
+            const coreRes = await installBoardCoreViaElectron(neededCore);
+            if (!coreRes.success) {
+              throw new Error(coreRes.stderr || `Gagal memasang core ${neededCore}.`);
+            }
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                missingCore: null,
+                installedCores:
+                  coreRes.installedCores && coreRes.installedCores.length > 0
+                    ? coreRes.installedCores
+                    : Array.from(new Set([...s.hardware.installedCores, neededCore])),
+                progress: {
+                  phase: 'CONNECTING',
+                  pct: 65,
+                  message: `Core ${neededCore} siap! Menyambung semula compile ${selectedBoard.name}...`,
+                },
+                logs: [...s.hardware.logs, `Core ${neededCore} siap. Mengompil semula...`],
+              },
+            }));
+            const retry = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+            resp = retry.resp;
+            via = retry.via;
+          }
           if (!resp.success) {
             if (resp.missingCore) {
               setState((s) => ({
@@ -4039,6 +4333,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ],
             },
           }));
+          void refreshHardwareDiagnostics();
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           setState((s) => ({
@@ -4098,12 +4393,56 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 progress: { phase: 'WRITE', pct: 60, message: `Memuat naik ke ${targetPortPath} melalui arduino-cli...` },
               },
             }));
-            const { resp } = await uploadViaNativeOrBridge(
+            let { resp } = await uploadViaNativeOrBridge(
               cur.hardware.bridgeUrl,
               selectedBoard,
               cur.files,
               targetPortPath
             );
+            if (!resp.success && resp.missingCore && nativeCliReady) {
+              const neededCore = resp.missingCore;
+              setState((s) => ({
+                ...s,
+                hardware: {
+                  ...s.hardware,
+                  missingCore: neededCore,
+                  progress: {
+                    phase: 'SYNC',
+                    pct: 35,
+                    message: `Core ${neededCore} belum dipasang — memasang automatik sebelum upload...`,
+                  },
+                  logs: [...s.hardware.logs, `Auto-pasang core ${neededCore}...`],
+                },
+              }));
+              const coreRes = await installBoardCoreViaElectron(neededCore);
+              if (!coreRes.success) {
+                throw new Error(coreRes.stderr || `Gagal memasang core ${neededCore}.`);
+              }
+              setState((s) => ({
+                ...s,
+                hardware: {
+                  ...s.hardware,
+                  missingCore: null,
+                  installedCores:
+                    coreRes.installedCores && coreRes.installedCores.length > 0
+                      ? coreRes.installedCores
+                      : Array.from(new Set([...s.hardware.installedCores, neededCore])),
+                  progress: {
+                    phase: 'WRITE',
+                    pct: 65,
+                    message: `Core ${neededCore} siap! Memuat naik ke ${targetPortPath}...`,
+                  },
+                  logs: [...s.hardware.logs, `Core ${neededCore} siap. Menyambung muat naik...`],
+                },
+              }));
+              const retry = await uploadViaNativeOrBridge(
+                cur.hardware.bridgeUrl,
+                selectedBoard,
+                cur.files,
+                targetPortPath
+              );
+              resp = retry.resp;
+            }
             if (!resp.success) {
               if (resp.missingCore) {
                 setState((s) => ({
@@ -4118,10 +4457,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               hardware: {
                 ...s.hardware,
                 isBusy: false,
+                missingCore: null,
                 progress: { phase: 'DONE', pct: 100, message: `Muat naik ke ${targetPortPath} selesai!` },
                 logs: [...s.hardware.logs, resp.stdout || `Upload OK -> ${targetPortPath}`],
               },
             }));
+            void refreshHardwareDiagnostics();
             return;
           }
 
@@ -4130,7 +4471,29 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           let offset = cur.hardware.espFlashOffset;
 
           if (cur.hardware.firmwareSource === 'BRIDGE' && !hex && !bin) {
-            const { resp } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+            let { resp } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+            if (!resp.success && resp.missingCore && nativeCliReady) {
+              const neededCore = resp.missingCore;
+              setState((s) => ({
+                ...s,
+                hardware: {
+                  ...s.hardware,
+                  missingCore: neededCore,
+                  progress: {
+                    phase: 'SYNC',
+                    pct: 35,
+                    message: `Core ${neededCore} belum dipasang — memasang automatik sekarang...`,
+                  },
+                  logs: [...s.hardware.logs, `Auto-pasang core ${neededCore}...`],
+                },
+              }));
+              const coreRes = await installBoardCoreViaElectron(neededCore);
+              if (!coreRes.success) {
+                throw new Error(coreRes.stderr || `Gagal memasang core ${neededCore}.`);
+              }
+              const retry = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+              resp = retry.resp;
+            }
             if (!resp.success) {
               if (resp.missingCore) {
                 setState((s) => ({
@@ -4225,12 +4588,56 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         try {
           if (nativeCliReady && selectedBrief?.source === 'ELECTRON_OS' && targetPortPath) {
-            const { resp } = await uploadViaNativeOrBridge(
+            let { resp } = await uploadViaNativeOrBridge(
               cur.hardware.bridgeUrl,
               selectedBoard,
               cur.files,
               targetPortPath
             );
+            if (!resp.success && resp.missingCore) {
+              const neededCore = resp.missingCore;
+              setState((s) => ({
+                ...s,
+                hardware: {
+                  ...s.hardware,
+                  missingCore: neededCore,
+                  progress: {
+                    phase: 'SYNC',
+                    pct: 40,
+                    message: `Core ${neededCore} belum dipasang — memasang automatik sekarang...`,
+                  },
+                  logs: [...s.hardware.logs, `Auto-pasang core ${neededCore}...`],
+                },
+              }));
+              const coreRes = await installBoardCoreViaElectron(neededCore);
+              if (!coreRes.success) {
+                throw new Error(coreRes.stderr || `Gagal memasang core ${neededCore}.`);
+              }
+              setState((s) => ({
+                ...s,
+                hardware: {
+                  ...s.hardware,
+                  missingCore: null,
+                  installedCores:
+                    coreRes.installedCores && coreRes.installedCores.length > 0
+                      ? coreRes.installedCores
+                      : Array.from(new Set([...s.hardware.installedCores, neededCore])),
+                  progress: {
+                    phase: 'WRITE',
+                    pct: 70,
+                    message: `Core ${neededCore} siap! Compile & Upload ke ${selectedBrief.label}...`,
+                  },
+                  logs: [...s.hardware.logs, `Core ${neededCore} siap. Compile & Upload semula...`],
+                },
+              }));
+              const retry = await uploadViaNativeOrBridge(
+                cur.hardware.bridgeUrl,
+                selectedBoard,
+                cur.files,
+                targetPortPath
+              );
+              resp = retry.resp;
+            }
             if (!resp.success) {
               if (resp.missingCore) {
                 setState((s) => ({
@@ -4245,10 +4652,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               hardware: {
                 ...s.hardware,
                 isBusy: false,
+                missingCore: null,
                 progress: { phase: 'DONE', pct: 100, message: `Selesai! Dimuat naik ke ${selectedBrief.label}` },
                 logs: [...s.hardware.logs, `[3/3 Upload OK] ${resp.stdout || targetPortPath}`],
               },
             }));
+            void refreshHardwareDiagnostics();
             return;
           }
 
@@ -4257,7 +4666,30 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           let offset = cur.hardware.espFlashOffset;
 
           if (!hex && !bin) {
-            const { resp, via } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+            let { resp, via } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+            if (!resp.success && resp.missingCore && nativeCliReady) {
+              const neededCore = resp.missingCore;
+              setState((s) => ({
+                ...s,
+                hardware: {
+                  ...s.hardware,
+                  missingCore: neededCore,
+                  progress: {
+                    phase: 'SYNC',
+                    pct: 40,
+                    message: `Core ${neededCore} belum dipasang — memasang automatik sekarang...`,
+                  },
+                  logs: [...s.hardware.logs, `Auto-pasang core ${neededCore}...`],
+                },
+              }));
+              const coreRes = await installBoardCoreViaElectron(neededCore);
+              if (!coreRes.success) {
+                throw new Error(coreRes.stderr || `Gagal memasang core ${neededCore}.`);
+              }
+              const retry = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+              resp = retry.resp;
+              via = retry.via;
+            }
             if (!resp.success) {
               if (resp.missingCore) {
                 setState((s) => ({

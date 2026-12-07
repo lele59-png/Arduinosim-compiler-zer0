@@ -3,12 +3,14 @@ import {
   AlertCircle,
   BookOpen,
   Check,
+  Code2,
   CopyPlus,
   Cpu,
   Download,
   ExternalLink,
   Folder,
   FolderOpen,
+  Pencil,
   Plus,
   Puzzle,
   RefreshCw,
@@ -20,7 +22,13 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { detectIncludesInCode } from '../data/defaultLibraries';
+import {
+  buildCustomLibraryTemplate,
+  detectIncludesInCode,
+  exportLibraryAsZip,
+  sanitizeLibraryIdentifier,
+} from '../data/defaultLibraries';
+import { ANDROID_LIBRARIES_PATH } from '../data/deviceStorageFolder';
 import { useIde } from '../state/useIdeStore';
 import { BREADBOARD_COLOR_OPTIONS } from '../types/models';
 import { EditorAndAutoSaveSettings } from './EditorAndAutoSaveSettings';
@@ -66,6 +74,9 @@ export const ManagersSheet: React.FC = () => {
     toggleInstallLibrary,
     updateLibrary,
     importLibraryZip,
+    createOrUpdateCustomLibrary,
+    deleteCustomLibrary,
+    openLibraryInEditor,
     registerCustomPlugin,
     deleteCustomPlugin,
     setLang,
@@ -85,6 +96,14 @@ export const ManagersSheet: React.FC = () => {
   const [libSearch, setLibSearch] = useState('');
   const [libFilter, setLibFilter] = useState<'ALL' | 'SIMULATED' | 'STUB' | 'UNSUPPORTED'>('ALL');
   const [libMessage, setLibMessage] = useState<string | null>(null);
+  const [showCustomLibForm, setShowCustomLibForm] = useState(false);
+  const [editingLibId, setEditingLibId] = useState<string | undefined>(undefined);
+  const [customLibName, setCustomLibName] = useState('MyCustomLib');
+  const [customLibAuthor, setCustomLibAuthor] = useState('Pengguna ArduinoSim');
+  const [customLibDesc, setCustomLibDesc] = useState('Library tersuai ArduinoSim Droid');
+  const initialTpl = useMemo(() => buildCustomLibraryTemplate('MyCustomLib'), []);
+  const [customLibHeaderCode, setCustomLibHeaderCode] = useState(initialTpl.headerCode);
+  const [customLibCppCode, setCustomLibCppCode] = useState(initialTpl.cppCode);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
   const sketchZipInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -293,7 +312,13 @@ export const ManagersSheet: React.FC = () => {
           {/* ================= LIBRARIES ================= */}
           {state.activeModal === 'LIBRARIES' && (
             <>
-              <p className="text-xs text-slate-500">{t.libsSubtitle}</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-slate-500">{t.libsSubtitle}</p>
+                <span className="text-[11px] font-mono-code text-teal-600 dark:text-teal-400">
+                  {isMs ? 'Folder Bersama:' : 'Shared Folder:'} {ANDROID_LIBRARIES_PATH}
+                </span>
+              </div>
+
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative flex-1 min-w-[180px]">
                   <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -314,7 +339,11 @@ export const ManagersSheet: React.FC = () => {
                     const file = e.target.files?.[0];
                     if (!file) return;
                     const res = await importLibraryZip(file);
-                    setLibMessage(res.ok ? `${t.zipInstalled} (${res.lib.name})` : `${t.zipInvalid} ${res.error}`);
+                    setLibMessage(
+                      res.ok
+                        ? `${t.zipInstalled} (${res.lib.name} → ${res.lib.folderPath ?? ANDROID_LIBRARIES_PATH})`
+                        : `${t.zipInvalid} ${res.error}`
+                    );
                     e.target.value = '';
                   }}
                 />
@@ -326,7 +355,154 @@ export const ManagersSheet: React.FC = () => {
                   <Upload className="w-3.5 h-3.5" />
                   <span>{t.uploadZip}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!showCustomLibForm) {
+                      setEditingLibId(undefined);
+                      const freshName = 'MyCustomLib';
+                      const tpl = buildCustomLibraryTemplate(freshName);
+                      setCustomLibName(freshName);
+                      setCustomLibAuthor('Pengguna ArduinoSim');
+                      setCustomLibDesc('Library tersuai dalam folder yang sama dengan .zip');
+                      setCustomLibHeaderCode(tpl.headerCode);
+                      setCustomLibCppCode(tpl.cppCode);
+                    }
+                    setShowCustomLibForm((v) => !v);
+                  }}
+                  className="h-9 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Buat Library Sendiri' : 'Create Custom Library'}</span>
+                </button>
               </div>
+
+              {showCustomLibForm && (
+                <div className="p-3.5 rounded-xl border border-teal-500/40 bg-[var(--ide-header-surface)] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-teal-600 dark:text-teal-300">
+                      {editingLibId
+                        ? isMs
+                          ? `Edit Library: ${customLibName}`
+                          : `Edit Library: ${customLibName}`
+                        : isMs
+                        ? 'Cipta Library Sendiri (.h & .cpp dalam Folder Bersama)'
+                        : 'Create Custom Library (.h & .cpp in Shared Folder)'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowCustomLibForm(false)}
+                      className="text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-mono-code text-slate-500 mb-1">
+                        {isMs ? 'Nama Library / Kelas' : 'Library / Class Name'}
+                      </label>
+                      <input
+                        type="text"
+                        value={customLibName}
+                        onChange={(e) => {
+                          const nextName = e.target.value;
+                          setCustomLibName(nextName);
+                          if (!editingLibId) {
+                            const tpl = buildCustomLibraryTemplate(nextName);
+                            setCustomLibHeaderCode(tpl.headerCode);
+                            setCustomLibCppCode(tpl.cppCode);
+                          }
+                        }}
+                        className="w-full h-8 px-2.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs font-mono-code"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-mono-code text-slate-500 mb-1">
+                        {isMs ? 'Pengarang' : 'Author'}
+                      </label>
+                      <input
+                        type="text"
+                        value={customLibAuthor}
+                        onChange={(e) => setCustomLibAuthor(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-mono-code text-slate-500 mb-1">
+                        {isMs ? 'Penerangan' : 'Description'}
+                      </label>
+                      <input
+                        type="text"
+                        value={customLibDesc}
+                        onChange={(e) => setCustomLibDesc(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    <div>
+                      <div className="text-[11px] font-mono-code font-semibold text-slate-400 mb-1">
+                        {sanitizeLibraryIdentifier(customLibName)}.h (Header)
+                      </div>
+                      <textarea
+                        value={customLibHeaderCode}
+                        onChange={(e) => setCustomLibHeaderCode(e.target.value)}
+                        rows={8}
+                        spellCheck={false}
+                        className="w-full p-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-[11px] font-mono-code resize-y focus:outline-none focus:border-teal-500"
+                      />
+                    </div>
+                    <div>
+                      <div className="text-[11px] font-mono-code font-semibold text-slate-400 mb-1">
+                        {sanitizeLibraryIdentifier(customLibName)}.cpp (Source)
+                      </div>
+                      <textarea
+                        value={customLibCppCode}
+                        onChange={(e) => setCustomLibCppCode(e.target.value)}
+                        rows={8}
+                        spellCheck={false}
+                        className="w-full p-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-[11px] font-mono-code resize-y focus:outline-none focus:border-teal-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] font-mono-code text-slate-400">
+                      #include &lt;{sanitizeLibraryIdentifier(customLibName)}.h&gt;
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const sym = sanitizeLibraryIdentifier(customLibName);
+                        const saved = await createOrUpdateCustomLibrary({
+                          id: editingLibId,
+                          name: customLibName.trim() || sym,
+                          author: customLibAuthor,
+                          description: customLibDesc,
+                          headerName: `${sym}.h`,
+                          headerCode: customLibHeaderCode,
+                          cppName: `${sym}.cpp`,
+                          cppCode: customLibCppCode,
+                        });
+                        setLibMessage(
+                          isMs
+                            ? `Library '${saved.name}' disimpan ke ${saved.folderPath ?? ANDROID_LIBRARIES_PATH}. Boleh terus guna #include <${saved.headers[0]}>!`
+                            : `Library '${saved.name}' saved to ${saved.folderPath ?? ANDROID_LIBRARIES_PATH}. Ready for #include <${saved.headers[0]}>!`
+                        );
+                        setShowCustomLibForm(false);
+                        setEditingLibId(undefined);
+                      }}
+                      className="h-8 px-3.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{isMs ? 'Simpan Library ke Folder' : 'Save Library to Folder'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {libMessage && (
                 <div className="px-3 py-2 rounded-lg bg-teal-500/15 text-teal-600 dark:text-teal-300 text-xs font-medium">
@@ -388,6 +564,7 @@ export const ManagersSheet: React.FC = () => {
                       detectedHeaders.some((dh) => dh.toLowerCase() === h.toLowerCase())
                     );
                     const hasUpdate = Boolean(lib.availableVersion && lib.availableVersion !== lib.version);
+                    const isCustom = Boolean(lib.isCustomZip || lib.isCustomCreated || (lib.files && lib.files.length > 0));
                     return (
                       <div
                         key={lib.id}
@@ -402,13 +579,18 @@ export const ManagersSheet: React.FC = () => {
                                 IN USE
                               </span>
                             )}
+                            {isCustom && (
+                              <span className="text-[10px] font-mono-code text-sky-500">
+                                {lib.isCustomZip ? '.ZIP' : isMs ? 'TERSUAI' : 'CUSTOM'}
+                              </span>
+                            )}
                             <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                              className={`text-[10px] font-medium ${
                                 lib.simStatus === 'SIMULATED'
-                                  ? 'bg-emerald-500/15 text-emerald-500'
+                                  ? 'text-emerald-500'
                                   : lib.simStatus === 'STUB'
-                                  ? 'bg-amber-500/15 text-amber-500'
-                                  : 'bg-rose-500/15 text-rose-500'
+                                  ? 'text-amber-500'
+                                  : 'text-rose-500'
                               }`}
                             >
                               {lib.simStatus === 'SIMULATED'
@@ -423,9 +605,50 @@ export const ManagersSheet: React.FC = () => {
                           </p>
                           <div className="text-[11px] font-mono-code text-slate-400">
                             {lib.headers.join(', ')} · {lib.author}
+                            {lib.folderPath ? ` · ${lib.folderPath}` : ''}
                           </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {lib.files && lib.files.length > 0 && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const hdr = lib.files?.find((f) => /\.(h|hpp)$/i.test(f.name));
+                                  const cpp = lib.files?.find((f) => /\.(cpp|c)$/i.test(f.name));
+                                  setEditingLibId(lib.id);
+                                  setCustomLibName(lib.name);
+                                  setCustomLibAuthor(lib.author);
+                                  setCustomLibDesc(lib.descriptionMs);
+                                  setCustomLibHeaderCode(hdr?.content ?? '');
+                                  setCustomLibCppCode(cpp?.content ?? '');
+                                  setShowCustomLibForm(true);
+                                }}
+                                title={isMs ? 'Edit Kod Library' : 'Edit Library Code'}
+                                className="px-2 py-1.5 rounded-lg border border-[var(--ide-border-subtle)] hover:border-teal-500 text-xs flex items-center gap-1 cursor-pointer"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>{isMs ? 'Edit' : 'Edit'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openLibraryInEditor(lib.id)}
+                                title={isMs ? 'Buka Fail di Tab Kod' : 'Open Files in Code Tabs'}
+                                className="px-2 py-1.5 rounded-lg border border-[var(--ide-border-subtle)] hover:border-sky-500 text-xs flex items-center gap-1 cursor-pointer"
+                              >
+                                <Code2 className="w-3 h-3" />
+                                <span>{isMs ? 'Buka' : 'Open'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void exportLibraryAsZip(lib)}
+                                title={isMs ? 'Eksport sebagai .ZIP' : 'Export .ZIP'}
+                                className="px-2 py-1.5 rounded-lg border border-[var(--ide-border-subtle)] hover:border-teal-500 text-xs flex items-center gap-1 cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
                           {hasUpdate && lib.installed && (
                             <button
                               type="button"
@@ -433,6 +656,16 @@ export const ManagersSheet: React.FC = () => {
                               className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold cursor-pointer"
                             >
                               {t.update} ({lib.availableVersion})
+                            </button>
+                          )}
+                          {isCustom && (
+                            <button
+                              type="button"
+                              onClick={() => deleteCustomLibrary(lib.id)}
+                              title={isMs ? 'Padam dari Folder' : 'Delete from Folder'}
+                              className="p-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-500 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
                           <button

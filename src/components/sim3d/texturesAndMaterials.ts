@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import type { BoardDefinition, BreadboardColor } from '../../types/models';
+import type { BoardDefinition, BreadboardColor, DisplayFrameBuffer } from '../../types/models';
+import {
+  renderLcdToCanvas,
+  renderOledFrameToCanvas,
+  renderTftFrameToCanvas,
+} from '../../sim/displayRenderer';
 import {
   BB_COLS,
   BB_HEIGHT,
@@ -1444,42 +1449,20 @@ export function drawLcdCanvas(
   w: number,
   h: number,
   lines: [string, string],
-  backlight: boolean
+  backlight: boolean,
+  customChars?: number[][]
 ): void {
-  ctx.fillStyle = backlight ? '#84cc16' : '#2f3d1d';
-  ctx.fillRect(0, 0, w, h);
-
-  const cols = 16;
-  const rows = 2;
-  const cw = (w - 24) / cols;
-  const ch = (h - 24) / rows;
-  ctx.fillStyle = backlight ? 'rgba(15, 23, 42, 0.11)' : 'rgba(0,0,0,0.25)';
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      ctx.fillRect(12 + c * cw + 2, 12 + r * ch + 4, cw - 4, ch - 8);
-    }
-  }
-
-  ctx.fillStyle = backlight ? '#0f172a' : '#84a98c';
-  ctx.font = 'bold 34px "JetBrains Mono", monospace';
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'left';
-  ctx.fillText((lines[0] || '').slice(0, 16), 16, 12 + ch * 0.5);
-  ctx.fillText((lines[1] || '').slice(0, 16), 16, 12 + ch * 1.5);
+  renderLcdToCanvas(ctx, 0, 0, w, h, lines, backlight, customChars);
 }
 
-export function drawOledCanvas(ctx: CanvasRenderingContext2D, w: number, h: number, lines: string[]): void {
-  ctx.fillStyle = '#030712';
-  ctx.fillRect(0, 0, w, h);
-
-  const displayLines = lines.length > 0 ? lines.slice(0, 4) : ['SSD1306 128x64', 'I2C 0x3C Ready'];
-  ctx.font = 'bold 28px "JetBrains Mono", monospace';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  displayLines.forEach((ln, idx) => {
-    ctx.fillStyle = idx === 0 ? '#fde047' : '#38bdf8';
-    ctx.fillText(ln.slice(0, 18), 16, 16 + idx * 34);
-  });
+export function drawOledCanvas(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  lines: string[],
+  frame?: DisplayFrameBuffer
+): void {
+  renderOledFrameToCanvas(ctx, 0, 0, w, h, frame, lines);
 }
 
 export function drawTftCanvas(
@@ -1487,26 +1470,10 @@ export function drawTftCanvas(
   w: number,
   h: number,
   lines: string[],
-  lit: boolean
+  lit: boolean,
+  frame?: DisplayFrameBuffer
 ): void {
-  ctx.fillStyle = lit ? '#0f172a' : '#020617';
-  ctx.fillRect(0, 0, w, h);
-  if (!lit) return;
-
-  ctx.fillStyle = '#0284c7';
-  ctx.fillRect(0, 0, w, 46);
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 24px "JetBrains Mono", monospace';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('ILI9341 2.4" TFT', 16, 24);
-
-  const body = lines.length > 0 ? lines.slice(0, 5) : ['SPI DISPLAY READY', '320 x 240 RGB565'];
-  ctx.font = 'bold 22px "JetBrains Mono", monospace';
-  ctx.fillStyle = '#38bdf8';
-  body.forEach((ln, i) => {
-    ctx.fillText(ln.slice(0, 22), 16, 72 + i * 32);
-  });
+  renderTftFrameToCanvas(ctx, 0, 0, w, h, frame, lines, lit);
 }
 
 export function drawSevenSegCanvas(ctx: CanvasRenderingContext2D, w: number, h: number, bits: number): void {

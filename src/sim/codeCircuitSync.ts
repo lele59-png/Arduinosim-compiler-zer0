@@ -253,7 +253,11 @@ function buildPlan(
     }
   }
 
-  if (src.includes('Adafruit_SSD1306')) {
+  if (
+    src.includes('Adafruit_SSD1306') ||
+    src.includes('U8G2_SSD1306') ||
+    src.includes('U8g2lib')
+  ) {
     parts.push({
       key: 'oled_ssd1306',
       defId: 'oled_ssd1306',
@@ -298,7 +302,11 @@ function buildPlan(
     assignedPins.add(board.i2c.scl);
   }
 
-  if (src.includes('Adafruit_ILI9341') || src.includes('TFT_eSPI')) {
+  if (
+    src.includes('Adafruit_ILI9341') ||
+    src.includes('TFT_eSPI') ||
+    src.includes('Adafruit_ST7735')
+  ) {
     parts.push({
       key: 'tft_ili9341',
       defId: 'tft_ili9341',

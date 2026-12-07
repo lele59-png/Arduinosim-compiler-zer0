@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import type { ArduinoLibrary } from '../types/models';
+import type { ArduinoLibrary, SketchFileTab } from '../types/models';
 
 export const DEFAULT_LIBRARIES: ArduinoLibrary[] = [
   {
@@ -94,11 +94,39 @@ export const DEFAULT_LIBRARIES: ArduinoLibrary[] = [
     category: 'Display',
     headers: ['Adafruit_SSD1306.h'],
     simStatus: 'SIMULATED',
-    descriptionMs: 'Pemacu paparan OLED I2C/SPI 128x64 dengan penimbal piksel langsung.',
-    descriptionEn: 'Driver for 128x64 I2C/SPI OLED displays with live pixel framebuffer.',
+    descriptionMs: 'Pemacu paparan OLED I2C/SPI 128x64 dengan penimbal piksel langsung, gambar bitmap, & animasi.',
+    descriptionEn: 'Driver for 128x64 I2C/SPI OLED displays with pixel framebuffer, bitmaps, & animation.',
     installed: true,
     availableVersion: '2.5.13',
     sampleSnippet: '#include <Adafruit_SSD1306.h>\nAdafruit_SSD1306 display(128, 64, &Wire, -1);',
+  },
+  {
+    id: 'adafruit_ili9341',
+    name: 'Adafruit_ILI9341 & TFT_eSPI',
+    version: '1.6.1',
+    author: 'Adafruit / Bodmer',
+    category: 'Display',
+    headers: ['Adafruit_ILI9341.h', 'TFT_eSPI.h', 'Adafruit_ST7735.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Pemacu paparan warna TFT 320x240 RGB565 dengan teks, bentuk, imej & bingkai video.',
+    descriptionEn: 'Color TFT 320x240 RGB565 display driver supporting text, shapes, images & video frames.',
+    installed: true,
+    availableVersion: '1.6.1',
+    sampleSnippet: '#include <Adafruit_ILI9341.h>\nAdafruit_ILI9341 tft = Adafruit_ILI9341(10, 9);',
+  },
+  {
+    id: 'u8g2',
+    name: 'U8g2',
+    version: '2.35.9',
+    author: 'olikraus',
+    category: 'Display',
+    headers: ['U8g2lib.h', 'U8x8lib.h'],
+    simStatus: 'SIMULATED',
+    descriptionMs: 'Pustaka grafik monokrom untuk OLED SSD1306 dengan drawStr, drawXBMP, & penimbal penuh.',
+    descriptionEn: 'Monochrome graphics library for SSD1306 OLED with drawStr, drawXBMP, & framebuffers.',
+    installed: true,
+    availableVersion: '2.35.9',
+    sampleSnippet: '#include <U8g2lib.h>\nU8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0);',
   },
   {
     id: 'dht_sensor',
@@ -312,21 +340,32 @@ export function findLibraryForHeader(
 export async function parseLibraryZip(file: File): Promise<ArduinoLibrary> {
   const zip = await JSZip.loadAsync(file);
   const headerFiles: string[] = [];
+  const extractedFiles: SketchFileTab[] = [];
   let propsText: string | null = null;
 
   const entries = Object.values(zip.files);
   for (const entry of entries) {
     if (entry.dir) continue;
     const name = entry.name;
+    if (/\/examples\//i.test(name) || /\/test\//i.test(name)) continue;
     const base = name.split('/').pop() ?? name;
-    if (/\.(h|hpp)$/i.test(base)) {
-      headerFiles.push(base);
+    if (/\.(h|hpp|cpp|c)$/i.test(base)) {
+      const content = await entry.async('string');
+      if (!extractedFiles.some((f) => f.name.toLowerCase() === base.toLowerCase())) {
+        extractedFiles.push({ name: base, content });
+      }
+      if (/\.(h|hpp)$/i.test(base)) {
+        headerFiles.push(base);
+      }
     } else if (/library\.properties$/i.test(name)) {
       propsText = await entry.async('string');
+      if (!extractedFiles.some((f) => f.name.toLowerCase() === 'library.properties')) {
+        extractedFiles.push({ name: 'library.properties', content: propsText });
+      }
     }
   }
 
-  const uniqueHeaders = Array.from(new Set(headerFiles.filter(Boolean))).slice(0, 6);
+  const uniqueHeaders = Array.from(new Set(headerFiles.filter(Boolean))).slice(0, 12);
   if (uniqueHeaders.length === 0) {
     throw new Error('NO_HEADERS');
   }
@@ -334,7 +373,7 @@ export async function parseLibraryZip(file: File): Promise<ArduinoLibrary> {
   let libName = file.name.replace(/\.zip$/i, '').replace(/-[\d.]+$/, '');
   let version = '1.0.0';
   let author = 'Custom (.zip)';
-  let description = 'Library installed from local .zip archive.';
+  let description = 'Library dipasang daripada arkib .zip dan disimpan dalam folder yang sama.';
 
   if (propsText) {
     const getProp = (key: string): string | null => {
@@ -348,6 +387,7 @@ export async function parseLibraryZip(file: File): Promise<ArduinoLibrary> {
   }
 
   const safeId = libName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  const mainHeader = uniqueHeaders[0];
   return {
     id: `zip_${safeId}_${Date.now()}`,
     name: libName,
@@ -355,11 +395,160 @@ export async function parseLibraryZip(file: File): Promise<ArduinoLibrary> {
     author,
     category: 'Custom',
     headers: uniqueHeaders,
-    simStatus: 'STUB',
+    simStatus: extractedFiles.length > 0 ? 'SIMULATED' : 'STUB',
     descriptionMs: description,
     descriptionEn: description,
     installed: true,
     availableVersion: version,
     isCustomZip: true,
+    files: extractedFiles,
+    sampleSnippet: `#include <${mainHeader}>`,
   };
 }
+
+export function sanitizeLibraryIdentifier(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_]/g, '_').replace(/^_+|_+$/g, '');
+  if (!cleaned) return 'MyCustomLib';
+  return /^[0-9]/.test(cleaned) ? `Lib_${cleaned}` : cleaned;
+}
+
+export function buildCustomLibraryTemplate(rawName: string): {
+  headerName: string;
+  cppName: string;
+  headerCode: string;
+  cppCode: string;
+} {
+  const sym = sanitizeLibraryIdentifier(rawName);
+  const guard = `${sym.toUpperCase()}_H`;
+  const headerName = `${sym}.h`;
+  const cppName = `${sym}.cpp`;
+
+  const headerCode = `#ifndef ${guard}
+#define ${guard}
+
+#include <Arduino.h>
+
+class ${sym} {
+  public:
+    ${sym}(int pin);
+    void begin();
+    void setHigh();
+    void setLow();
+    int readValue();
+  private:
+    int _pin;
+};
+
+int ${sym.toLowerCase()}Add(int a, int b);
+
+#endif
+`;
+
+  const cppCode = `#include "${headerName}"
+
+${sym}::${sym}(int pin) {
+  _pin = pin;
+}
+
+void ${sym}::begin() {
+  pinMode(_pin, OUTPUT);
+}
+
+void ${sym}::setHigh() {
+  digitalWrite(_pin, HIGH);
+}
+
+void ${sym}::setLow() {
+  digitalWrite(_pin, LOW);
+}
+
+int ${sym}::readValue() {
+  return digitalRead(_pin);
+}
+
+int ${sym.toLowerCase()}Add(int a, int b) {
+  return a + b;
+}
+`;
+
+  return { headerName, cppName, headerCode, cppCode };
+}
+
+export function createCustomLibraryObject(params: {
+  id?: string;
+  name: string;
+  author?: string;
+  version?: string;
+  description?: string;
+  headerName?: string;
+  headerCode: string;
+  cppName?: string;
+  cppCode?: string;
+}): ArduinoLibrary {
+  const sym = sanitizeLibraryIdentifier(params.name);
+  const displayName = params.name.trim() || sym;
+  const headerName = params.headerName?.trim() || `${sym}.h`;
+  const cppName = params.cppName?.trim() || `${sym}.cpp`;
+  const version = params.version?.trim() || '1.0.0';
+  const author = params.author?.trim() || 'Pengguna ArduinoSim';
+  const desc =
+    params.description?.trim() ||
+    `Library tersuai '${displayName}' disimpan dalam folder libraries ArduinoSim Droid.`;
+
+  const props = [
+    `name=${displayName}`,
+    `version=${version}`,
+    `author=${author}`,
+    `maintainer=${author}`,
+    `sentence=${desc}`,
+    `paragraph=${desc}`,
+    `category=Other`,
+    `architectures=*`,
+  ].join('\n');
+
+  const files: SketchFileTab[] = [{ name: headerName, content: params.headerCode }];
+  if (params.cppCode && params.cppCode.trim().length > 0) {
+    files.push({ name: cppName, content: params.cppCode });
+  }
+  files.push({ name: 'library.properties', content: props });
+
+  return {
+    id: params.id || `custom_${sym.toLowerCase()}_${Date.now()}`,
+    name: displayName,
+    version,
+    author,
+    category: 'Custom',
+    headers: [headerName],
+    simStatus: 'SIMULATED',
+    descriptionMs: desc,
+    descriptionEn: desc,
+    installed: true,
+    availableVersion: version,
+    isCustomCreated: true,
+    files,
+    sampleSnippet: `#include <${headerName}>`,
+  };
+}
+
+export async function exportLibraryAsZip(lib: ArduinoLibrary): Promise<void> {
+  const zip = new JSZip();
+  const slug = sanitizeLibraryIdentifier(lib.name);
+  const folder = zip.folder(slug);
+  let files: SketchFileTab[] = lib.files && lib.files.length > 0 ? lib.files : [];
+  if (files.length === 0) {
+    const tpl = buildCustomLibraryTemplate(lib.name);
+    files = [
+      { name: tpl.headerName, content: tpl.headerCode },
+      { name: tpl.cppName, content: tpl.cppCode },
+    ];
+  }
+  files.forEach((f) => folder?.file(f.name, f.content));
+  const blob = await zip.generateAsync({ type: 'blob' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${slug}.zip`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+

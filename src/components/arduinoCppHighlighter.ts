@@ -29,12 +29,20 @@ const ARDUINO_CPP_GRAMMAR = Prism.languages.extend('cpp', {
       : Prism.languages.cpp['class-name']
       ? [Prism.languages.cpp['class-name']]
       : []),
-    /\b(?:String|byte|word|boolean|size_t|uint8_t|uint16_t|uint32_t|int8_t|int16_t|int32_t|Servo|LiquidCrystal|LiquidCrystal_I2C|Adafruit_SSD1306|Adafruit_NeoPixel|DHT|NewPing|MFRC522|Keypad|IRrecv|WiFiClient|PubSubClient|HTTPClient|BluetoothSerial|MPU6050|Adafruit_BME280)\b/,
+    /\b(?:String|byte|word|boolean|size_t|uint8_t|uint16_t|uint32_t|int8_t|int16_t|int32_t|Servo|LiquidCrystal|LiquidCrystal_I2C|Adafruit_SSD1306|Adafruit_GFX|Adafruit_ILI9341|TFT_eSPI|Adafruit_ST7735|U8g2|U8G2_SSD1306_128X64_NONAME_F_HW_I2C|U8G2_SSD1306_128X64_1_HW_I2C|Adafruit_NeoPixel|DHT|NewPing|MFRC522|Keypad|IRrecv|WiFiClient|PubSubClient|HTTPClient|BluetoothSerial|Adafruit_MPU6050|MPU6050|Adafruit_BME280|CRGB)\b/,
+  ],
+  keyword: [
+    ...(Array.isArray(Prism.languages.cpp.keyword)
+      ? Prism.languages.cpp.keyword
+      : Prism.languages.cpp.keyword
+      ? [Prism.languages.cpp.keyword]
+      : []),
+    /\b(?:PROGMEM|IRAM_ATTR|DRAM_ATTR)\b/,
   ],
   builtin:
-    /\b(?:setup|loop|pinMode|digitalWrite|digitalRead|analogRead|analogWrite|dacWrite|ledcSetup|ledcAttachPin|ledcWrite|tone|noTone|pulseIn|shiftOut|shiftIn|delay|delayMicroseconds|millis|micros|map|constrain|min|max|abs|sqrt|pow|sin|cos|random|randomSeed|Serial|Wire|SPI|WiFi|BLEDevice|ESP)\b/,
+    /\b(?:setup|loop|pinMode|digitalWrite|digitalRead|analogRead|analogWrite|dacWrite|ledcSetup|ledcAttachPin|ledcAttach|ledcWrite|ledcWriteTone|tone|noTone|pulseIn|shiftOut|shiftIn|delay|delayMicroseconds|millis|micros|map|constrain|min|max|abs|sqrt|pow|sin|cos|random|randomSeed|pgm_read_byte|pgm_read_word|Serial|Wire|SPI|WiFi|BLEDevice|ESP|begin|init|backlight|noBacklight|clear|home|setCursor|createChar|write|print|println|display|clearDisplay|drawPixel|drawLine|drawFastHLine|drawFastVLine|drawRect|fillRect|drawRoundRect|fillRoundRect|drawCircle|fillCircle|drawTriangle|fillTriangle|drawBitmap|drawXBitmap|drawXBMP|drawRGBBitmap|pushImage|fillScreen|setTextSize|setTextColor|setRotation|invertDisplay|clearBuffer|sendBuffer|firstPage|nextPage|drawStr|drawString|drawCentreString|setFont)\b/,
   constant:
-    /\b(?:HIGH|LOW|INPUT|OUTPUT|INPUT_PULLUP|INPUT_PULLDOWN|LED_BUILTIN|NULL|nullptr|DHT11|DHT22|SSD1306_SWITCHCAPVCC|WHITE|BLACK|WIFI_STA|WIFI_AP|WIFI_AP_STA|WL_CONNECTED|A0|A1|A2|A3|A4|A5|A6|A7|SDA|SCL|MOSI|MISO|SCK|SS)\b/,
+    /\b(?:HIGH|LOW|INPUT|OUTPUT|INPUT_PULLUP|INPUT_PULLDOWN|LED_BUILTIN|NULL|nullptr|DHT11|DHT22|SSD1306_SWITCHCAPVCC|SSD1306_WHITE|SSD1306_BLACK|SSD1306_INVERSE|WHITE|BLACK|INVERSE|U8G2_R0|U8G2_R1|U8G2_R2|U8G2_R3|TFT_BLACK|TFT_WHITE|TFT_RED|TFT_GREEN|TFT_BLUE|TFT_YELLOW|TFT_CYAN|TFT_MAGENTA|TFT_ORANGE|TFT_NAVY|TFT_DARKGREEN|TFT_DARKCYAN|TFT_MAROON|TFT_PURPLE|TFT_OLIVE|TFT_LIGHTGREY|TFT_DARKGREY|TFT_PINK|ILI9341_BLACK|ILI9341_WHITE|ILI9341_RED|ILI9341_GREEN|ILI9341_BLUE|ILI9341_YELLOW|ILI9341_CYAN|ILI9341_MAGENTA|ILI9341_ORANGE|WIFI_STA|WIFI_AP|WIFI_AP_STA|WL_CONNECTED|A0|A1|A2|A3|A4|A5|A6|A7|SDA|SCL|MOSI|MISO|SCK|SS)\b/,
 });
 
 const pyGrammar = Prism.languages.python as Record<

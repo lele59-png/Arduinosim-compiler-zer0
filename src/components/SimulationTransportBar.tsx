@@ -1,5 +1,6 @@
 import React from 'react';
-import { Pause, Play, RotateCcw, SkipForward, Square } from 'lucide-react';
+import { Music, Pause, Play, RotateCcw, SkipForward, Square } from 'lucide-react';
+import { freqToMusicalNote } from '../sim/displayRenderer';
 import { useIde } from '../state/useIdeStore';
 
 export const SimulationTransportBar: React.FC = () => {
@@ -15,6 +16,11 @@ export const SimulationTransportBar: React.FC = () => {
   } = useIde();
 
   const active = state.simRunning && !state.simPaused;
+  const activeToneComp = state.components.find(
+    (c) => c.runtimeState.buzzerOn && c.runtimeState.buzzerFreq > 0
+  );
+  const activeFreq = activeToneComp?.runtimeState.buzzerFreq ?? 0;
+  const activeNote = activeFreq > 0 ? freqToMusicalNote(activeFreq) : '';
 
   return (
     <div className="w-full shrink-0 border-t border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] px-2.5 py-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -74,6 +80,15 @@ export const SimulationTransportBar: React.FC = () => {
           );
         })}
       </div>
+
+      {activeFreq > 0 && (
+        <span className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-500 font-mono-code text-[11px] font-semibold shrink-0">
+          <Music className="w-3 h-3" />
+          <span>
+            {Math.round(activeFreq)} Hz{activeNote ? ` · ${activeNote}` : ''}
+          </span>
+        </span>
+      )}
 
       <span className="ml-auto font-mono-code text-xs text-teal-600 dark:text-teal-400 shrink-0 pl-2">
         {(state.simTimeMs / 1000).toFixed(2)}s

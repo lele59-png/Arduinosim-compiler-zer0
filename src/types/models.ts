@@ -303,6 +303,46 @@ export interface ComponentDefinition {
   accuracyNote?: string | null;
 }
 
+export type DisplayDrawOp =
+  | { op: 'clear'; color?: string }
+  | { op: 'pixel'; x: number; y: number; color: string }
+  | { op: 'line'; x1: number; y1: number; x2: number; y2: number; color: string }
+  | { op: 'rect'; x: number; y: number; w: number; h: number; color: string; fill?: boolean; r?: number }
+  | { op: 'circle'; x: number; y: number; r: number; color: string; fill?: boolean }
+  | {
+      op: 'triangle';
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      x3: number;
+      y3: number;
+      color: string;
+      fill?: boolean;
+    }
+  | { op: 'text'; x: number; y: number; text: string; size: number; color: string; bg?: string }
+  | {
+      op: 'bitmap';
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      bytes: number[];
+      color: string;
+      bg?: string;
+      msbFirst?: boolean;
+    }
+  | { op: 'rgbBitmap'; x: number; y: number; w: number; h: number; pixels: string[] };
+
+export interface DisplayFrameBuffer {
+  width: number;
+  height: number;
+  bgColor: string;
+  inverted?: boolean;
+  revision: number;
+  ops: DisplayDrawOp[];
+}
+
 export interface ComponentRuntimeState {
   brightness: number;
   rgb: [number, number, number];
@@ -327,8 +367,11 @@ export interface ComponentRuntimeState {
   buzzerFreq: number;
   lcdLines: [string, string];
   lcdBacklight: boolean;
+  lcdCustomChars?: number[][];
   oledLines: string[];
+  oledFrame?: DisplayFrameBuffer;
   tftLines: string[];
+  tftFrame?: DisplayFrameBuffer;
   sevenSegBits: number;
   currentMa: number;
   voltageDrop: number;
@@ -446,6 +489,9 @@ export interface ArduinoLibrary {
   installed: boolean;
   availableVersion?: string | null;
   isCustomZip?: boolean;
+  isCustomCreated?: boolean;
+  folderPath?: string;
+  files?: SketchFileTab[];
   sampleSnippet?: string;
 }
 
@@ -614,6 +660,7 @@ export interface HardwareUploadUiState {
   bridgeOnline: boolean | null;
   missingDriverHints: string[];
   missingCore: string | null;
+  installedCores: string[];
 }
 
 export function defaultRuntimeState(params?: ComponentParams): ComponentRuntimeState {

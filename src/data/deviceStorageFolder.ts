@@ -1,8 +1,9 @@
-import type { SavedSketch } from '../types/models';
+import type { ArduinoLibrary, SavedSketch } from '../types/models';
 
 export const ANDROID_PARENT_FOLDER = 'Android';
 export const ARDUINOSIM_DROID_SUBFOLDER = 'ArduinoSim Droid';
 export const ANDROID_STORAGE_PATH = `${ANDROID_PARENT_FOLDER}/${ARDUINOSIM_DROID_SUBFOLDER}`;
+export const ANDROID_LIBRARIES_PATH = `${ANDROID_STORAGE_PATH}/libraries`;
 
 const IDB_NAME = 'arduinosim_droid_storage_db';
 const IDB_STORE = 'fs_handles';
@@ -27,6 +28,12 @@ export interface ElectronFsBridge {
     inoCode?: string;
   }) => Promise<{ ok: boolean; fullPath: string }>;
   deleteStorageSketch?: (fileName: string) => Promise<{ ok: boolean }>;
+  listLibraries?: () => Promise<ArduinoLibrary[]>;
+  writeLibrary?: (payload: {
+    folderName: string;
+    lib: ArduinoLibrary;
+  }) => Promise<{ ok: boolean; folderPath: string }>;
+  deleteLibrary?: (folderName: string) => Promise<{ ok: boolean }>;
   exportFile?: (payload: {
     suggestedName: string;
     content: string;
@@ -489,3 +496,156 @@ export async function saveSketchToAndroidFolder(
     fullPath: `${ANDROID_STORAGE_PATH}/${fileName}`,
   };
 }
+
+export function sanitizeLibraryFolderSlug(name: string): string {
+  return name.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^_+|_+$/g, '') || 'CustomLib';
+}
+
+export async function saveLibraryToStorageFolder(
+  lib: ArduinoLibrary
+): Promise<{ folderPath: string }> {
+  const folderName = sanitizeLibraryFolderSlug(lib.name);
+  const files = lib.files ?? [];
+  const metaPayload = JSON.stringify(
+    { ...lib, folderPath: `${ANDROID_LIBRARIES_PATH}/${folderName}` },
+    null,
+    2
+  );
+
+  // 0. Native Electron Documents/ArduinoSim Droid/libraries/<folderName>
+  const efs = getElectronFs();
+  if (efs?.writeLibrary) {
+    try {
+      const res = await efs.writeLibrary({ folderName, lib });
+      if (res?.ok && res.folderPath) {
+        return { folderPath: res.folderPath };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const writeLibToDirHandle = async (baseDir: FsDirHandleLike) => {
+    const libsDir = await baseDir.getDirectoryHandle('libraries', { create: true });
+    const libDir = await libsDir.getDirectoryHandle(folderName, { create: true });
+    for (const f of files) {
+      const fh = await libDir.getFileHandle(f.name, { create: true });
+      const wr = await fh.createWritable();
+      await wr.write(f.content);
+      await wr.close();
+    }
+    const metaH = await libDir.getFileHandle('.arduinosim.lib.json', { create: true });
+    const metaWr = await metaH.createWritable();
+    await metaWr.write(metaPayload);
+    await metaWr.close();
+  };
+
+  // 1. Always mirror into OPFS Android/ArduinoSim Droid/libraries/<folderName>
+  if (isOpfsAvailable()) {
+    try {
+      const opfsRoot = (await navigator.storage.getDirectory()) as unknown as FsDirHandleLike;
+      const targetDir = await resolveTargetFolderHandle(opfsRoot);
+      await writeLibToDirHandle(targetDir);
+    } catch {
+      // ignore OPFS errors
+    }
+  }
+
+  // 2. Android bridge if running in APK WebView
+  const win = window as unknown as { AndroidStorageBridge?: AndroidBridgeLike };
+  if (win.AndroidStorageBridge?.saveToFolder) {
+    const subPath = `${ANDROID_LIBRARIES_PATH}/${folderName}`;
+    win.AndroidStorageBridge.ensureFolder?.(subPath);
+    for (const f of files) {
+      win.AndroidStorageBridge.saveToFolder(subPath, f.name, f.content);
+    }
+    win.AndroidStorageBridge.saveToFolder(subPath, '.arduinosim.lib.json', metaPayload);
+  }
+
+  // 3. Connected real phone folder
+  try {
+    const rootHandle = await getSavedRootHandle();
+    if (rootHandle && (await ensureWritePermission(rootHandle))) {
+      const targetDir = await resolveTargetFolderHandle(rootHandle);
+      await writeLibToDirHandle(targetDir);
+    }
+  } catch {
+    // ignore revoked handle
+  }
+
+  return { folderPath: `${ANDROID_LIBRARIES_PATH}/${folderName}` };
+}
+
+export async function loadSavedLibrariesFromStorageFolders(): Promise<ArduinoLibrary[]> {
+  const efs = getElectronFs();
+  if (efs?.listLibraries) {
+    try {
+      const list = await efs.listLibraries();
+      if (Array.isArray(list)) return list;
+    } catch {
+      // ignore
+    }
+  }
+
+  const out: ArduinoLibrary[] = [];
+  if (isOpfsAvailable()) {
+    try {
+      const opfsRoot = (await navigator.storage.getDirectory()) as unknown as FsDirHandleLike;
+      const targetDir = await resolveTargetFolderHandle(opfsRoot);
+      const libsDir = await targetDir.getDirectoryHandle('libraries', { create: true });
+      if (typeof libsDir.values === 'function') {
+        for await (const entry of libsDir.values()) {
+          if (entry.kind !== 'directory') continue;
+          try {
+            const subDir = await libsDir.getDirectoryHandle(entry.name);
+            const metaHandle = await subDir.getFileHandle('.arduinosim.lib.json');
+            const file = await metaHandle.getFile?.();
+            if (file) {
+              const parsed = JSON.parse(await file.text()) as ArduinoLibrary;
+              if (parsed && parsed.name) {
+                out.push({
+                  ...parsed,
+                  folderPath: `${ANDROID_LIBRARIES_PATH}/${entry.name}`,
+                });
+              }
+            }
+          } catch {
+            // ignore folder without metadata
+          }
+        }
+      }
+    } catch {
+      // ignore OPFS read errors
+    }
+  }
+  return out;
+}
+
+export async function removeLibraryFromStorageFolders(libName: string): Promise<void> {
+  const folderName = sanitizeLibraryFolderSlug(libName);
+  const efs = getElectronFs();
+  if (efs?.deleteLibrary) {
+    await efs.deleteLibrary(folderName).catch(() => undefined);
+  }
+  if (isOpfsAvailable()) {
+    try {
+      const opfsRoot = (await navigator.storage.getDirectory()) as unknown as FsDirHandleLike;
+      const targetDir = await resolveTargetFolderHandle(opfsRoot);
+      const libsDir = await targetDir.getDirectoryHandle('libraries', { create: false });
+      await libsDir.removeEntry?.(folderName);
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    const rootHandle = await getSavedRootHandle();
+    if (rootHandle && (await ensureWritePermission(rootHandle))) {
+      const targetDir = await resolveTargetFolderHandle(rootHandle);
+      const libsDir = await targetDir.getDirectoryHandle('libraries', { create: false });
+      await libsDir.removeEntry?.(folderName);
+    }
+  } catch {
+    // ignore
+  }
+}
+

@@ -2473,7 +2473,8 @@ export function buildComponent3D(
 
       let prevKey = '';
       updateFn = (nextComp) => {
-        const key = `${nextComp.runtimeState.lcdBacklight}|${nextComp.runtimeState.lcdLines[0]}|${nextComp.runtimeState.lcdLines[1]}`;
+        const customKey = nextComp.runtimeState.lcdCustomChars?.length ?? 0;
+        const key = `${nextComp.runtimeState.lcdBacklight}|${nextComp.runtimeState.lcdLines[0]}|${nextComp.runtimeState.lcdLines[1]}|${customKey}`;
         if (key === prevKey) return;
         prevKey = key;
         drawLcdCanvas(
@@ -2481,7 +2482,8 @@ export function buildComponent3D(
           512,
           176,
           nextComp.runtimeState.lcdLines,
-          nextComp.runtimeState.lcdBacklight
+          nextComp.runtimeState.lcdBacklight,
+          nextComp.runtimeState.lcdCustomChars
         );
         screenTex.needsUpdate = true;
         screenMat.emissiveIntensity = nextComp.runtimeState.lcdBacklight ? 0.65 : 0.05;
@@ -2530,10 +2532,17 @@ export function buildComponent3D(
 
       let prevKey = '';
       updateFn = (nextComp) => {
-        const key = nextComp.runtimeState.oledLines.join('|');
+        const rev = nextComp.runtimeState.oledFrame?.revision ?? 0;
+        const key = `${rev}|${nextComp.runtimeState.oledLines.join('|')}`;
         if (key === prevKey) return;
         prevKey = key;
-        drawOledCanvas(ctx, 384, 192, nextComp.runtimeState.oledLines);
+        drawOledCanvas(
+          ctx,
+          384,
+          192,
+          nextComp.runtimeState.oledLines,
+          nextComp.runtimeState.oledFrame
+        );
         tex.needsUpdate = true;
       };
       break;
@@ -2588,10 +2597,18 @@ export function buildComponent3D(
 
       let prevKey = '';
       updateFn = (nextComp) => {
-        const key = `${nextComp.runtimeState.lcdBacklight}|${nextComp.runtimeState.tftLines.join('|')}`;
+        const rev = nextComp.runtimeState.tftFrame?.revision ?? 0;
+        const key = `${nextComp.runtimeState.lcdBacklight}|${rev}|${nextComp.runtimeState.tftLines.join('|')}`;
         if (key === prevKey) return;
         prevKey = key;
-        drawTftCanvas(ctx, 512, 384, nextComp.runtimeState.tftLines, nextComp.runtimeState.lcdBacklight);
+        drawTftCanvas(
+          ctx,
+          512,
+          384,
+          nextComp.runtimeState.tftLines,
+          nextComp.runtimeState.lcdBacklight,
+          nextComp.runtimeState.tftFrame
+        );
         tex.needsUpdate = true;
       };
       break;

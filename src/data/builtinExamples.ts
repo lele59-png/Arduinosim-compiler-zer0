@@ -2044,6 +2044,176 @@ void loop() {
       ],
     },
   },
+  {
+    id: 'oled_bitmap_video_tone',
+    titleMs: 'OLED Gambar, Animasi Video & Nada Muzik',
+    titleEn: 'OLED Bitmap, Video Animation & Melody Tone',
+    descriptionMs: 'Memaparkan imej bitmap PROGMEM, animasi bingkai bergerak (video) pada OLED SSD1306 bersama melodi nada buzzer.',
+    descriptionEn: 'Renders a PROGMEM bitmap image and animated multi-frame loop on OLED SSD1306 synchronized with buzzer musical notes.',
+    boardId: 'uno',
+    boardIds: [...ARDUINO_AVR_COMMON, ...ESP32_WROOM_FAMILY],
+    family: 'arduino',
+    files: [
+      {
+        name: 'OLED_Animasi_Nada.ino',
+        content: `#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+Adafruit_SSD1306 display(128, 64, &Wire, -1);
+
+// Ikon Gambar 16x16 (PROGMEM Bitmap)
+const unsigned char PROGMEM heartBmp[] = {
+  0x00, 0x00, 0x1C, 0x38, 0x3E, 0x7C, 0x7F, 0xFE,
+  0x7F, 0xFE, 0x7F, 0xFE, 0x3F, 0xFC, 0x1F, 0xF8,
+  0x0F, 0xF0, 0x07, 0xE0, 0x03, 0xC0, 0x01, 0x80,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+};
+
+const int BUZZER_PIN = 8;
+const int notes[] = { NOTE_C4, NOTE_E4, NOTE_G4, NOTE_C5, NOTE_G4, NOTE_E4 };
+int frame = 0;
+
+void setup() {
+  display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  pinMode(BUZZER_PIN, OUTPUT);
+}
+
+void loop() {
+  int freq = notes[frame % 6];
+  tone(BUZZER_PIN, freq, 180);
+
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(WHITE);
+  display.setCursor(2, 2);
+  display.print("ARDUINOSIM VIDEO & NADA");
+
+  display.drawBitmap(6, 22, heartBmp, 16, 16, WHITE);
+  int ballX = 36 + ((frame * 9) % 76);
+  display.drawRect(30, 18, 92, 28, WHITE);
+  display.fillCircle(ballX, 32, 6, WHITE);
+
+  display.setCursor(4, 52);
+  display.print("Freq: ");
+  display.print(freq);
+  display.print(" Hz");
+  display.display();
+
+  frame++;
+  delay(220);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        {
+          instanceId: 'comp_ovt_oled',
+          defId: 'oled_ssd1306',
+          x: 357,
+          y: 396,
+          rotation: 0,
+          params: { address: '0x3C' },
+          runtimeState: defaultRuntimeState({ address: '0x3C' }),
+        },
+        {
+          instanceId: 'comp_ovt_buz',
+          defId: 'buzzer_passive',
+          x: 528,
+          y: 416,
+          rotation: 0,
+          params: { defaultFreqHz: 440 },
+          runtimeState: defaultRuntimeState({ defaultFreqHz: 440 }),
+        },
+      ],
+      wires: [
+        { id: 'wov1', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wov2', fromRef: 'board:5V', toRef: 'bb:BP_3', color: '#ef4444' },
+        { id: 'wov3', fromRef: 'bb:I_7', toRef: 'bb:BN_7', color: '#1e293b' },
+        { id: 'wov4', fromRef: 'bb:I_8', toRef: 'bb:BP_8', color: '#ef4444' },
+        { id: 'wov5', fromRef: 'board:A5', toRef: 'bb:I_9', color: '#eab308' },
+        { id: 'wov6', fromRef: 'board:A4', toRef: 'bb:I_10', color: '#22c55e' },
+        { id: 'wov7', fromRef: 'board:8', toRef: 'bb:I_17', color: '#f97316' },
+        { id: 'wov8', fromRef: 'bb:I_18', toRef: 'bb:BN_18', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'tft_color_graphics',
+    titleMs: 'Paparan Warna TFT ILI9341 (Grafik & Teks)',
+    titleEn: 'TFT ILI9341 Color Graphics & Text',
+    descriptionMs: 'Contoh grafik warna RGB565 pada skrin TFT ILI9341 dengan animasi meter dan teks tepat.',
+    descriptionEn: 'RGB565 color graphics, circles, bars, and crisp text on an ILI9341 TFT display.',
+    boardId: 'uno',
+    boardIds: [...ARDUINO_AVR_COMMON, ...ESP32_WROOM_FAMILY],
+    family: 'arduino',
+    files: [
+      {
+        name: 'TFT_Color_Display.ino',
+        content: `#include <SPI.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_ILI9341.h>
+
+Adafruit_ILI9341 tft(10, 9, 8);
+int pct = 0;
+
+void setup() {
+  tft.begin();
+  tft.setRotation(1);
+}
+
+void loop() {
+  tft.fillScreen(TFT_BLACK);
+  tft.fillRect(0, 0, 320, 42, TFT_BLUE);
+  tft.setTextColor(TFT_WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(14, 14);
+  tft.print("TFT ILI9341 LIVE");
+
+  tft.drawRect(20, 70, 280, 36, TFT_CYAN);
+  tft.fillRect(24, 74, (pct * 272) / 100, 28, TFT_GREEN);
+
+  tft.fillCircle(80, 170, 34, TFT_RED);
+  tft.fillCircle(160, 170, 34, TFT_YELLOW);
+  tft.fillCircle(240, 170, 34, TFT_ORANGE);
+
+  tft.setTextColor(TFT_YELLOW);
+  tft.setCursor(20, 122);
+  tft.print("Nilai: ");
+  tft.print(pct);
+  tft.print("%");
+
+  pct = (pct + 15) % 105;
+  delay(250);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        {
+          instanceId: 'comp_tft_demo',
+          defId: 'tft_ili9341',
+          x: 410,
+          y: 386,
+          rotation: 0,
+          params: {},
+          runtimeState: defaultRuntimeState(),
+        },
+      ],
+      wires: [
+        { id: 'wtf1', fromRef: 'board:5V', toRef: 'bb:BP_3', color: '#ef4444' },
+        { id: 'wtf2', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wtf3', fromRef: 'bb:I_9', toRef: 'bb:BP_9', color: '#ef4444' },
+        { id: 'wtf4', fromRef: 'bb:I_10', toRef: 'bb:BN_10', color: '#1e293b' },
+        { id: 'wtf5', fromRef: 'board:10', toRef: 'bb:I_11', color: '#eab308' },
+        { id: 'wtf6', fromRef: 'board:9', toRef: 'bb:I_13', color: '#38bdf8' },
+        { id: 'wtf7', fromRef: 'board:11', toRef: 'bb:I_14', color: '#22c55e' },
+        { id: 'wtf8', fromRef: 'board:13', toRef: 'bb:I_15', color: '#a855f7' },
+      ],
+    },
+  },
 ];
 
 export function getExamplesForBoard(board: BoardDefinition): BuiltInExample[] {

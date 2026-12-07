@@ -44,6 +44,7 @@ export interface ElectronSerialDiagnostics {
   cliPath?: string | null;
   portCount: number;
   missingDriverDevices?: string[];
+  installedCores?: string[];
 }
 
 export interface ElectronSerialBridge {
@@ -83,6 +84,7 @@ export interface ElectronSerialBridge {
     portsFound?: number;
     message?: string;
   }>;
+  onCoreInstallProgress?: (cb: (data: { coreId: string; line: string }) => void) => () => void;
 }
 
 interface NavigatorWithSerial extends Navigator {
@@ -925,7 +927,7 @@ export async function getNativeElectronDiagnostics(): Promise<ElectronSerialDiag
 
 export async function installBoardCoreViaElectron(
   coreId: string
-): Promise<{ success: boolean; stdout?: string; stderr?: string }> {
+): Promise<{ success: boolean; stdout?: string; stderr?: string; installedCores?: string[] }> {
   const es = getElectronSerial();
   if (!es?.installCore) {
     return {
@@ -934,6 +936,14 @@ export async function installBoardCoreViaElectron(
     };
   }
   return es.installCore(coreId);
+}
+
+export function subscribeCoreInstallProgress(
+  cb: (data: { coreId: string; line: string }) => void
+): () => void {
+  const es = getElectronSerial();
+  if (!es?.onCoreInstallProgress) return () => undefined;
+  return es.onCoreInstallProgress(cb);
 }
 
 export async function runUsbDriverActionViaElectron(
