@@ -1,14 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlignLeft,
   Cable,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Cpu,
   ListOrdered,
   Plus,
   Redo2,
+  Replace,
   Search,
   Undo2,
   Wand2,
@@ -91,17 +93,22 @@ export const CodeEditorPane: React.FC = () => {
     updateFileCode,
     jumpToCodeLine,
     applyDetectedHardware,
+    setPaneView,
   } = useIde();
 
   const activeFile = state.files[state.activeFileIndex] ?? state.files[0];
   const code = activeFile?.content ?? '';
   const isPython = Boolean(activeFile?.name.toLowerCase().endsWith('.py'));
+  const isMs = state.lang === 'ms';
 
   const [showAddFile, setShowAddFile] = useState(false);
   const [newFileName, setNewFileName] = useState('');
   const [showFindBar, setShowFindBar] = useState(false);
+  const [showReplaceRow, setShowReplaceRow] = useState(false);
   const [findQuery, setFindQuery] = useState('');
   const [replaceQuery, setReplaceQuery] = useState('');
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [cursorPos, setCursorPos] = useState(0);
   const [foldedStarts, setFoldedStarts] = useState<number[]>([]);
   const [showHardwareInspector, setShowHardwareInspector] = useState(false);
@@ -118,6 +125,7 @@ export const CodeEditorPane: React.FC = () => {
   const redoStackRef = useRef<string[]>([]);
   const formatTimerRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
 
@@ -129,10 +137,79 @@ export const CodeEditorPane: React.FC = () => {
 
   const lines = useMemo(() => code.split('\n'), [code]);
   const highlightedLines = useMemo(
-    () => highlightCodeLinesWithPrism(code, isPython, showFindBar ? findQuery : ''),
-    [code, isPython, showFindBar, findQuery]
+    () =>
+      highlightCodeLinesWithPrism(
+        code,
+        isPython,
+        showFindBar ? findQuery : '',
+        findCaseSensitive
+      ),
+    [code, isPython, showFindBar, findQuery, findCaseSensitive]
   );
   const lineHeightPx = Math.round(state.fontSize * 1.5);
+
+  const findMatches = useMemo(() => {
+    if (!showFindBar || !findQuery) return [] as Array<{ start: number; end: number }>;
+    const hay = findCaseSensitive ? code : code.toLowerCase();
+    const needle = findCaseSensitive ? findQuery : findQuery.toLowerCase();
+    const out: Array<{ start: number; end: number }> = [];
+    let pos = hay.indexOf(needle, 0);
+    while (pos !== -1) {
+      out.push({ start: pos, end: pos + findQuery.length });
+      pos = hay.indexOf(needle, pos + Math.max(1, needle.length));
+      if (out.length >= 2000) break;
+    }
+    return out;
+  }, [code, findCaseSensitive, findQuery, showFindBar]);
+
+  useEffect(() => {
+    if (findMatches.length === 0) {
+      setActiveMatchIdx(0);
+    } else if (activeMatchIdx >= findMatches.length) {
+      setActiveMatchIdx(0);
+    }
+  }, [activeMatchIdx, findMatches.length]);
+
+  const syncScroll = useCallback(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    if (overlayRef.current) {
+      overlayRef.current.scrollTop = ta.scrollTop;
+      overlayRef.current.scrollLeft = ta.scrollLeft;
+    }
+    if (gutterRef.current) {
+      gutterRef.current.scrollTop = ta.scrollTop;
+    }
+  }, []);
+
+  const revealMatchAt = useCallback(
+    (idx: number, focusTextarea = false) => {
+      if (findMatches.length === 0) return;
+      const safeIdx = ((idx % findMatches.length) + findMatches.length) % findMatches.length;
+      const match = findMatches[safeIdx];
+      setActiveMatchIdx(safeIdx);
+      const ta = textareaRef.current;
+      if (!ta) return;
+      const before = code.slice(0, match.start);
+      const targetLineIdx = before.split('\n').length - 1;
+      ta.scrollTop = Math.max(0, targetLineIdx * lineHeightPx - 64);
+      syncScroll();
+      setCursorPos(match.start);
+      if (focusTextarea) {
+        ta.focus();
+      }
+      ta.setSelectionRange(match.start, match.end);
+    },
+    [code, findMatches, lineHeightPx, syncScroll]
+  );
+
+  const navigateMatch = useCallback(
+    (delta: 1 | -1) => {
+      if (findMatches.length === 0) return;
+      revealMatchAt(activeMatchIdx + delta, false);
+    },
+    [activeMatchIdx, findMatches.length, revealMatchAt]
+  );
 
   // Jump to line on compiler diagnostic click
   useEffect(() => {
@@ -147,18 +224,6 @@ export const CodeEditorPane: React.FC = () => {
     setCursorPos(offset);
     ta.scrollTop = Math.max(0, targetIdx * lineHeightPx - 40);
   }, [lineHeightPx, lines, state.jumpToLine]);
-
-  const syncScroll = () => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    if (overlayRef.current) {
-      overlayRef.current.scrollTop = ta.scrollTop;
-      overlayRef.current.scrollLeft = ta.scrollLeft;
-    }
-    if (gutterRef.current) {
-      gutterRef.current.scrollTop = ta.scrollTop;
-    }
-  };
 
   const applyCodeUpdate = (nextCode: string, nextCursor?: number) => {
     if (nextCode !== code) {
@@ -207,12 +272,41 @@ export const CodeEditorPane: React.FC = () => {
 
   useEffect(() => {
     const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (state.activeScreen !== 'IDE') return;
+      const k = e.key.toLowerCase();
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (k === 'f' || k === 'h')) {
+        if (state.activeModal || state.showKeyboardShortcuts || state.showHardwareUpload || state.showTeaching) {
+          return;
+        }
+        e.preventDefault();
+        if (state.paneView === 'CIRCUIT') {
+          setPaneView('SPLIT');
+        }
+        const ta = textareaRef.current;
+        if (ta) {
+          const sel = code.slice(ta.selectionStart ?? 0, ta.selectionEnd ?? 0);
+          if (sel && !sel.includes('\n') && sel.length <= 80) {
+            setFindQuery(sel);
+          }
+        }
+        setShowFindBar(true);
+        if (k === 'h') {
+          setShowReplaceRow(true);
+        }
+        window.requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
+        return;
+      }
+
       if (
         e.shiftKey &&
         e.altKey &&
         !e.ctrlKey &&
         !e.metaKey &&
-        e.key.toLowerCase() === 'f'
+        k === 'f'
       ) {
         e.preventDefault();
         const formatted = formatArduinoCode(code, isPython);
@@ -242,7 +336,20 @@ export const CodeEditorPane: React.FC = () => {
     return () => {
       window.removeEventListener('keydown', onWindowKeyDown);
     };
-  }, [code, isPython, cursorPos, state.activeFileIndex, updateFileCode]);
+  }, [
+    code,
+    isPython,
+    cursorPos,
+    setPaneView,
+    state.activeFileIndex,
+    state.activeModal,
+    state.activeScreen,
+    state.paneView,
+    state.showHardwareUpload,
+    state.showKeyboardShortcuts,
+    state.showTeaching,
+    updateFileCode,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -307,7 +414,7 @@ export const CodeEditorPane: React.FC = () => {
   }, [foldedStarts, foldableEnds]);
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-[var(--ide-editor-bg)] overflow-hidden">
+    <div className="flex-1 min-h-0 flex flex-col bg-[var(--syntax-editor-bg)] overflow-hidden">
       {/* File Tabs + Undo/Redo/Find */}
       <div className="shrink-0 flex items-center gap-1 px-2 py-1 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
         <div className="flex-1 flex items-center gap-1 overflow-x-auto no-scrollbar">
@@ -433,8 +540,19 @@ export const CodeEditorPane: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setShowFindBar((v) => !v)}
-          title={t.findReplace}
+          onClick={() => {
+            setShowFindBar((v) => {
+              const next = !v;
+              if (next) {
+                window.requestAnimationFrame(() => {
+                  findInputRef.current?.focus();
+                  findInputRef.current?.select();
+                });
+              }
+              return next;
+            });
+          }}
+          title={`${t.findReplace} (Ctrl+F / Ctrl+H)`}
           className={`h-7 w-7 rounded-md flex items-center justify-center cursor-pointer ${
             showFindBar
               ? 'bg-teal-500/15 text-teal-500'
@@ -477,57 +595,148 @@ export const CodeEditorPane: React.FC = () => {
       {/* Find & Replace Bar */}
       {showFindBar && (
         <div className="shrink-0 px-2.5 py-1.5 bg-[var(--ide-panel-surface)] border-b border-[var(--ide-border-subtle)] space-y-1.5 text-xs">
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowReplaceRow((v) => !v)}
+              title={isMs ? 'Tunjuk / Sembunyi Ganti' : 'Toggle Replace (Ctrl+H)'}
+              className={`h-7 w-7 rounded border flex items-center justify-center shrink-0 cursor-pointer ${
+                showReplaceRow
+                  ? 'bg-teal-600/15 border-teal-500/50 text-teal-500'
+                  : 'border-[var(--ide-border-subtle)] text-slate-500 hover:text-slate-200'
+              }`}
+            >
+              <Replace className="w-3.5 h-3.5" />
+            </button>
+
             <input
+              ref={findInputRef}
               type="text"
               value={findQuery}
-              onChange={(e) => setFindQuery(e.target.value)}
-              placeholder={t.findPlaceholder}
-              className="flex-1 min-w-28 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code"
-            />
-            <input
-              type="text"
-              value={replaceQuery}
-              onChange={(e) => setReplaceQuery(e.target.value)}
-              placeholder={t.replacePlaceholder}
-              className="flex-1 min-w-28 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code"
-            />
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                if (!findQuery) return;
-                const idx = code.indexOf(findQuery, cursorPos);
-                const target = idx >= 0 ? idx : code.indexOf(findQuery);
-                if (target >= 0) {
-                  const next =
-                    code.slice(0, target) + replaceQuery + code.slice(target + findQuery.length);
-                  applyCodeUpdate(next, target + replaceQuery.length);
+              onChange={(e) => {
+                setFindQuery(e.target.value);
+                setActiveMatchIdx(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setShowFindBar(false);
+                  textareaRef.current?.focus();
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  navigateMatch(e.shiftKey ? -1 : 1);
                 }
               }}
-              className="px-2.5 py-1 rounded bg-slate-200/70 dark:bg-slate-800/70 font-semibold cursor-pointer"
+              placeholder={t.findPlaceholder}
+              className="flex-1 min-w-32 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code focus:outline-none focus:border-teal-500"
+            />
+
+            <span className="px-2 py-0.5 rounded bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)] font-mono-code text-[11px] tabular-nums text-slate-600 dark:text-slate-300 shrink-0">
+              {findQuery
+                ? findMatches.length > 0
+                  ? `${activeMatchIdx + 1}/${findMatches.length}`
+                  : '0/0'
+                : '0/0'}
+            </span>
+
+            <button
+              type="button"
+              onClick={() => setFindCaseSensitive((v) => !v)}
+              title={isMs ? 'Peka huruf besar/kecil' : 'Match case'}
+              className={`h-7 px-2 rounded border font-mono-code font-bold cursor-pointer shrink-0 ${
+                findCaseSensitive
+                  ? 'bg-teal-600 border-teal-500 text-white'
+                  : 'border-[var(--ide-border-subtle)] text-slate-500 hover:text-slate-200'
+              }`}
             >
-              {t.replaceOne}
+              Aa
             </button>
+
+            <button
+              type="button"
+              disabled={findMatches.length === 0}
+              onClick={() => navigateMatch(-1)}
+              title={isMs ? 'Padanan Sebelumnya (Shift+Enter)' : 'Previous match (Shift+Enter)'}
+              className="h-7 w-7 rounded border border-[var(--ide-border-subtle)] disabled:opacity-35 flex items-center justify-center cursor-pointer"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              disabled={findMatches.length === 0}
+              onClick={() => navigateMatch(1)}
+              title={isMs ? 'Padanan Seterusnya (Enter)' : 'Next match (Enter)'}
+              className="h-7 w-7 rounded border border-[var(--ide-border-subtle)] disabled:opacity-35 flex items-center justify-center cursor-pointer"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+
             <button
               type="button"
               onClick={() => {
-                if (!findQuery || !code.includes(findQuery)) return;
-                applyCodeUpdate(code.split(findQuery).join(replaceQuery));
+                setShowFindBar(false);
+                textareaRef.current?.focus();
               }}
-              className="px-2.5 py-1 rounded bg-teal-600 text-white font-semibold cursor-pointer"
+              title={`${t.close} (Esc)`}
+              className="h-7 w-7 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800/70 text-slate-500 flex items-center justify-center cursor-pointer shrink-0"
             >
-              {t.replaceAll}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowFindBar(false)}
-              className="ml-auto px-2 py-1 text-slate-500 cursor-pointer"
-            >
-              {t.close}
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {showReplaceRow && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="text"
+                value={replaceQuery}
+                onChange={(e) => setReplaceQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setShowFindBar(false);
+                    textareaRef.current?.focus();
+                  }
+                }}
+                placeholder={t.replacePlaceholder}
+                className="flex-1 min-w-32 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code focus:outline-none focus:border-teal-500"
+              />
+              <button
+                type="button"
+                disabled={findMatches.length === 0}
+                onClick={() => {
+                  if (!findQuery || findMatches.length === 0) return;
+                  const targetMatch = findMatches[activeMatchIdx] ?? findMatches[0];
+                  const next =
+                    code.slice(0, targetMatch.start) +
+                    replaceQuery +
+                    code.slice(targetMatch.end);
+                  applyCodeUpdate(next, targetMatch.start + replaceQuery.length);
+                }}
+                className="h-7 px-2.5 rounded bg-slate-200/70 dark:bg-slate-800/70 disabled:opacity-40 font-semibold cursor-pointer"
+              >
+                {t.replaceOne}
+              </button>
+              <button
+                type="button"
+                disabled={findMatches.length === 0}
+                onClick={() => {
+                  if (!findQuery || findMatches.length === 0) return;
+                  let rebuilt = '';
+                  let last = 0;
+                  for (const m of findMatches) {
+                    rebuilt += code.slice(last, m.start) + replaceQuery;
+                    last = m.end;
+                  }
+                  rebuilt += code.slice(last);
+                  applyCodeUpdate(rebuilt);
+                }}
+                className="h-7 px-2.5 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white font-semibold cursor-pointer"
+              >
+                {t.replaceAll}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -551,7 +760,7 @@ export const CodeEditorPane: React.FC = () => {
         {showLineNumbers && (
           <div
             ref={gutterRef}
-            className="w-12 shrink-0 bg-[var(--ide-gutter-bg)] border-r border-[var(--ide-border-subtle)] py-2 select-none overflow-hidden font-mono-code"
+            className="w-12 shrink-0 bg-[var(--syntax-gutter-bg)] border-r border-[var(--ide-border-subtle)] py-2 select-none overflow-hidden font-mono-code"
             style={{ fontSize: `${Math.max(10, state.fontSize - 1)}px` }}
           >
             {lines.map((_, idx) => {
@@ -608,7 +817,7 @@ export const CodeEditorPane: React.FC = () => {
           <div
             ref={overlayRef}
             aria-hidden="true"
-            className="absolute inset-0 py-2 px-3 font-mono-code whitespace-pre pointer-events-none overflow-hidden text-slate-800 dark:text-slate-200"
+            className="absolute inset-0 py-2 px-3 font-mono-code whitespace-pre pointer-events-none overflow-hidden text-[var(--syntax-editor-text)]"
             style={{
               fontSize: `${state.fontSize}px`,
               lineHeight: `${lineHeightPx}px`,
@@ -665,7 +874,7 @@ export const CodeEditorPane: React.FC = () => {
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
-            className="relative z-10 w-full h-full py-2 px-3 bg-transparent text-transparent caret-teal-500 dark:caret-teal-400 font-mono-code whitespace-pre resize-none focus:outline-none overflow-auto selection:bg-teal-500/25"
+            className="relative z-10 w-full h-full py-2 px-3 bg-transparent text-transparent caret-[var(--syntax-editor-caret)] font-mono-code whitespace-pre resize-none focus:outline-none overflow-auto selection:bg-teal-500/25"
             style={{
               fontSize: `${state.fontSize}px`,
               lineHeight: `${lineHeightPx}px`,
@@ -805,11 +1014,27 @@ export const CodeEditorPane: React.FC = () => {
         <span>
           {t.lineLabel} {cursorLine}, {t.colLabel} {cursorCol} · {isPython ? 'MicroPython' : 'Arduino C++'}
         </span>
-        <span className={state.hasUnsaved ? 'text-amber-500 font-semibold' : 'text-emerald-500'}>
+        <span
+          className={
+            state.hasUnsaved
+              ? 'text-amber-500 font-semibold'
+              : state.autoSaveEnabled
+              ? 'text-emerald-500'
+              : 'text-slate-400'
+          }
+        >
           {state.hasUnsaved
             ? t.unsaved
+            : !state.autoSaveEnabled
+            ? isMs
+              ? 'Auto-simpan: Mati'
+              : 'Auto-save: Off'
             : state.lastSavedAt
-            ? t.autoSaved
+            ? `${t.autoSaved} · ${new Date(state.lastSavedAt).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              })}`
             : activeFile?.name ?? ''}
         </span>
       </div>

@@ -77,6 +77,7 @@ export const Simulator3DCanvas: React.FC = () => {
     selectedBoard,
     t,
     setSimViewMode,
+    returnToMainWorkspace,
     updateComponentRuntime,
     moveComponent,
     snapComponentToHole,
@@ -1314,7 +1315,26 @@ export const Simulator3DCanvas: React.FC = () => {
       <div className="relative flex-1 min-h-0 overflow-hidden">
         <div
           ref={mountRef}
-          onContextMenu={(e) => e.preventDefault()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            const three = threeRef.current;
+            const el = mountRef.current;
+            if (!three || !el) return;
+            const rect = el.getBoundingClientRect();
+            const ndc = new THREE.Vector2(
+              ((e.clientX - rect.left) / rect.width) * 2 - 1,
+              -((e.clientY - rect.top) / rect.height) * 2 + 1
+            );
+            const raycaster = new THREE.Raycaster();
+            raycaster.setFromCamera(ndc, three.camera);
+            const targets: THREE.Object3D[] = [three.breadboardGroup, three.componentsGroup];
+            if (three.boardHandle?.group) targets.push(three.boardHandle.group);
+            if (three.wiresGroup) targets.push(three.wiresGroup);
+            const hits = raycaster.intersectObjects(targets, true);
+            if (hits.length === 0) {
+              returnToMainWorkspace();
+            }
+          }}
           className={`w-full h-full ${
             pointerMode === 'MOVE'
               ? 'cursor-move'

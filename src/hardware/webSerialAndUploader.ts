@@ -38,15 +38,72 @@ export interface WebSerialPortLike {
   writable: WritableStream<Uint8Array> | null;
 }
 
+export interface ElectronSerialBridge {
+  isElectron?: boolean;
+  listPorts?: () => Promise<
+    Array<{
+      path: string;
+      label: string;
+      vendorId?: number;
+      productId?: number;
+      manufacturer?: string;
+    }>
+  >;
+  hasArduinoCli?: () => Promise<{ available: boolean; path?: string | null }>;
+  compileSketch?: (payload: {
+    fqbn: string;
+    files: Array<{ name: string; content: string }>;
+  }) => Promise<RemoteCompileResponse>;
+  uploadSketch?: (payload: {
+    fqbn: string;
+    port: string;
+    files: Array<{ name: string; content: string }>;
+  }) => Promise<RemoteCompileResponse>;
+  selectPortPreference?: (portIdOrLabel: string) => Promise<boolean>;
+}
+
 interface NavigatorWithSerial extends Navigator {
   serial?: {
     requestPort(options?: { filters?: Array<{ usbVendorId?: number; usbProductId?: number }> }): Promise<WebSerialPortLike>;
     getPorts(): Promise<WebSerialPortLike[]>;
+    addEventListener?(type: 'connect' | 'disconnect', listener: () => void): void;
+    removeEventListener?(type: 'connect' | 'disconnect', listener: () => void): void;
   };
+}
+
+export function getElectronSerial(): ElectronSerialBridge | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as { electronSerial?: ElectronSerialBridge };
+  return w.electronSerial?.isElectron ? w.electronSerial : null;
 }
 
 export function isWebSerialSupported(): boolean {
   return typeof navigator !== 'undefined' && 'serial' in navigator;
+}
+
+export function describeUsbHardware(vendorId?: number, productId?: number): string {
+  const vidHex = vendorId ? `0x${vendorId.toString(16).toUpperCase().padStart(4, '0')}` : '';
+  const pidHex = productId ? `0x${productId.toString(16).toUpperCase().padStart(4, '0')}` : '';
+  let chip = '';
+  if (vendorId === 0x2341 || vendorId === 0x2a03) chip = 'Arduino Official';
+  else if (vendorId === 0x1a86) chip = 'CH340 / CH341 USB-UART';
+  else if (vendorId === 0x10c4) chip = 'CP210x Silicon Labs';
+  else if (vendorId === 0x0403) chip = 'FTDI FT232R USB-UART';
+  else if (vendorId === 0x303a) chip = 'Espressif ESP32 USB-JTAG';
+  else if (vendorId === 0x2e8a) chip = 'Raspberry Pi Pico (RP2040)';
+  else if (vendorId === 0x1b4f) chip = 'SparkFun USB';
+  else if (vendorId === 0x239a) chip = 'Adafruit USB';
+
+  if (chip && vidHex) return `${chip} (${vidHex}${pidHex ? `:${pidHex}` : ''})`;
+  if (vidHex) return `USB Serial (${vidHex}${pidHex ? `:${pidHex}` : ''})`;
+  return 'USB Serial Device';
+}
+
+const webSerialPortMap = new Map<string, WebSerialPortLike>();
+
+export function getWebSerialPortById(portId: string | null | undefined): WebSerialPortLike | null {
+  if (!portId) return null;
+  return webSerialPortMap.get(portId) ?? null;
 }
 
 export async function listGrantedUsbPorts(): Promise<{
@@ -57,14 +114,17 @@ export async function listGrantedUsbPorts(): Promise<{
   const nav = navigator as NavigatorWithSerial;
   try {
     const ports = await nav.serial!.getPorts();
+    webSerialPortMap.clear();
     const briefs: UsbDeviceBrief[] = ports.map((p, idx) => {
       const info = p.getInfo?.() ?? {};
-      const vid = info.usbVendorId ? `0x${info.usbVendorId.toString(16).toUpperCase().padStart(4, '0')}` : 'USB';
-      const pid = info.usbProductId ? `0x${info.usbProductId.toString(16).toUpperCase().padStart(4, '0')}` : '';
+      const id = `web:${idx}`;
+      webSerialPortMap.set(id, p);
       return {
-        label: `Serial #${idx + 1} (${vid}${pid ? `:${pid}` : ''})`,
+        id,
+        label: `Port USB #${idx + 1} · ${describeUsbHardware(info.usbVendorId, info.usbProductId)}`,
         vendorId: info.usbVendorId,
         productId: info.usbProductId,
+        source: 'WEB_SERIAL',
       };
     });
     return { ports, briefs };
@@ -73,12 +133,89 @@ export async function listGrantedUsbPorts(): Promise<{
   }
 }
 
-export async function requestUsbSerialPort(): Promise<WebSerialPortLike> {
+export async function listAllDetectedUsbPorts(): Promise<UsbDeviceBrief[]> {
+  const results: UsbDeviceBrief[] = [];
+  const es = getElectronSerial();
+  if (es?.listPorts) {
+    try {
+      const osPorts = await es.listPorts();
+      for (const p of osPorts) {
+        const hwDesc = describeUsbHardware(p.vendorId, p.productId);
+        const label = p.label && p.label !== p.path
+          ? `${p.path} · ${p.label}`
+          : p.vendorId
+          ? `${p.path} · ${hwDesc}`
+          : `${p.path}${p.manufacturer ? ` · ${p.manufacturer}` : ''}`;
+        results.push({
+          id: `os:${p.path}`,
+          label,
+          portPath: p.path,
+          vendorId: p.vendorId,
+          productId: p.productId,
+          manufacturer: p.manufacturer,
+          source: 'ELECTRON_OS',
+        });
+      }
+    } catch {
+      // ignore OS port listing error
+    }
+  }
+
+  const web = await listGrantedUsbPorts();
+  for (const wb of web.briefs) {
+    results.push(wb);
+  }
+  return results;
+}
+
+export function subscribeUsbHotplug(onChange: () => void): () => void {
+  if (!isWebSerialSupported()) return () => undefined;
+  const nav = navigator as NavigatorWithSerial;
+  const serial = nav.serial;
+  if (!serial?.addEventListener) return () => undefined;
+  serial.addEventListener('connect', onChange);
+  serial.addEventListener('disconnect', onChange);
+  return () => {
+    serial.removeEventListener?.('connect', onChange);
+    serial.removeEventListener?.('disconnect', onChange);
+  };
+}
+
+export async function requestUsbSerialPort(preferredLabel?: string): Promise<WebSerialPortLike> {
   if (!isWebSerialSupported()) {
     throw new Error('Web Serial API tidak disokong oleh pelayar ini. Gunakan Chrome/Edge desktop atau Android Chrome dengan WebUSB/Bridge.');
   }
+  const es = getElectronSerial();
+  if (preferredLabel && es?.selectPortPreference) {
+    await es.selectPortPreference(preferredLabel).catch(() => false);
+  }
   const nav = navigator as NavigatorWithSerial;
   return nav.serial!.requestPort();
+}
+
+export async function requestAndRegisterUsbSerialPort(
+  preferredLabel?: string
+): Promise<{ port: WebSerialPortLike; id: string; brief: UsbDeviceBrief }> {
+  const port = await requestUsbSerialPort(preferredLabel);
+  const { ports, briefs } = await listGrantedUsbPorts();
+  const idx = ports.indexOf(port);
+  if (idx >= 0 && briefs[idx]) {
+    return { port, id: briefs[idx].id, brief: briefs[idx] };
+  }
+  const fallbackId = `web:picked:${Date.now()}`;
+  const info = port.getInfo?.() ?? {};
+  webSerialPortMap.set(fallbackId, port);
+  return {
+    port,
+    id: fallbackId,
+    brief: {
+      id: fallbackId,
+      label: `Port USB · ${describeUsbHardware(info.usbVendorId, info.usbProductId)}`,
+      vendorId: info.usbVendorId,
+      productId: info.usbProductId,
+      source: 'WEB_SERIAL',
+    },
+  };
 }
 
 export function parseIntelHex(hexText: string): ParsedHexFirmware {
@@ -705,6 +842,53 @@ export async function readBoardMemoryWebSerial(
     await reader.stop();
     await port.close().catch(() => undefined);
   }
+}
+
+export async function hasNativeElectronCli(): Promise<boolean> {
+  const es = getElectronSerial();
+  if (!es?.hasArduinoCli) return false;
+  try {
+    const res = await es.hasArduinoCli();
+    return Boolean(res?.available);
+  } catch {
+    return false;
+  }
+}
+
+export async function compileViaNativeOrBridge(
+  bridgeUrl: string,
+  board: BoardDefinition,
+  files: SketchFileTab[]
+): Promise<{ resp: RemoteCompileResponse; via: 'ELECTRON_CLI' | 'HTTP_BRIDGE' }> {
+  const es = getElectronSerial();
+  if (es?.compileSketch && (await hasNativeElectronCli())) {
+    const resp = await es.compileSketch({
+      fqbn: board.fqbn,
+      files: files.map((f) => ({ name: f.name, content: f.content })),
+    });
+    return { resp, via: 'ELECTRON_CLI' };
+  }
+  const resp = await compileViaArduinoCliBridge(bridgeUrl, board, files);
+  return { resp, via: 'HTTP_BRIDGE' };
+}
+
+export async function uploadViaNativeOrBridge(
+  bridgeUrl: string,
+  board: BoardDefinition,
+  files: SketchFileTab[],
+  portPath: string
+): Promise<{ resp: RemoteCompileResponse; via: 'ELECTRON_CLI' | 'HTTP_BRIDGE' }> {
+  const es = getElectronSerial();
+  if (es?.uploadSketch && (await hasNativeElectronCli())) {
+    const resp = await es.uploadSketch({
+      fqbn: board.fqbn,
+      port: portPath,
+      files: files.map((f) => ({ name: f.name, content: f.content })),
+    });
+    return { resp, via: 'ELECTRON_CLI' };
+  }
+  const resp = await uploadViaArduinoCliBridge(bridgeUrl, board, files, portPath);
+  return { resp, via: 'HTTP_BRIDGE' };
 }
 
 export async function compileViaArduinoCliBridge(

@@ -121,14 +121,18 @@ function flattenPrismTokens(
   return out;
 }
 
-function applyFindHighlight(spans: HighlightSpan[], query: string): HighlightSpan[] {
+function applyFindHighlight(
+  spans: HighlightSpan[],
+  query: string,
+  caseSensitive = false
+): HighlightSpan[] {
   if (!query) return spans;
-  const qLower = query.toLowerCase();
+  const qNeedle = caseSensitive ? query : query.toLowerCase();
   const out: HighlightSpan[] = [];
   for (const sp of spans) {
-    const lower = sp.text.toLowerCase();
+    const haystack = caseSensitive ? sp.text : sp.text.toLowerCase();
     let idx = 0;
-    let pos = lower.indexOf(qLower, idx);
+    let pos = haystack.indexOf(qNeedle, idx);
     if (pos === -1) {
       out.push(sp);
       continue;
@@ -139,7 +143,7 @@ function applyFindHighlight(spans: HighlightSpan[], query: string): HighlightSpa
       }
       out.push({ text: sp.text.slice(pos, pos + query.length), type: 'match' });
       idx = pos + query.length;
-      pos = lower.indexOf(qLower, idx);
+      pos = haystack.indexOf(qNeedle, idx);
     }
     if (idx < sp.text.length) {
       out.push({ text: sp.text.slice(idx), type: sp.type });
@@ -151,7 +155,8 @@ function applyFindHighlight(spans: HighlightSpan[], query: string): HighlightSpa
 export function highlightCodeLinesWithPrism(
   code: string,
   isPython: boolean,
-  findQuery = ''
+  findQuery = '',
+  caseSensitive = false
 ): HighlightSpan[][] {
   const grammar = isPython ? ARDUINO_PY_GRAMMAR : ARDUINO_CPP_GRAMMAR;
   const tokens = Prism.tokenize(code, grammar);
@@ -178,13 +183,14 @@ export function highlightCodeLinesWithPrism(
   }
 
   if (!findQuery) return lines;
-  return lines.map((lineSpans) => applyFindHighlight(lineSpans, findQuery));
+  return lines.map((lineSpans) => applyFindHighlight(lineSpans, findQuery, caseSensitive));
 }
 
 export function highlightArduinoLine(
   line: string,
   isPython: boolean,
-  findQuery = ''
+  findQuery = '',
+  caseSensitive = false
 ): HighlightSpan[] {
-  return highlightCodeLinesWithPrism(line, isPython, findQuery)[0] ?? [];
+  return highlightCodeLinesWithPrism(line, isPython, findQuery, caseSensitive)[0] ?? [];
 }

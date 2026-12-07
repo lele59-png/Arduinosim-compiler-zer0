@@ -184,8 +184,10 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({
     e.dataTransfer.setData('application/x-arduinosim-component', def.id);
     e.dataTransfer.setData('text/plain', def.id);
     e.dataTransfer.effectAllowed = 'copy';
-    setPreviewDefId(def.id);
-    onDragComponentChange?.(def.id);
+    window.requestAnimationFrame(() => {
+      setPreviewDefId(def.id);
+      onDragComponentChange?.(def.id);
+    });
   };
 
   const handleComponentDragEnd = () => {

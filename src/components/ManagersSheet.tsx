@@ -23,6 +23,7 @@ import {
 import { detectIncludesInCode } from '../data/defaultLibraries';
 import { useIde } from '../state/useIdeStore';
 import { BREADBOARD_COLOR_OPTIONS } from '../types/models';
+import { EditorAndAutoSaveSettings } from './EditorAndAutoSaveSettings';
 
 const DEFAULT_PLUGIN_JSON = `{
   "id": "custom_uv_sensor",
@@ -906,6 +907,8 @@ export const ManagersSheet: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              <EditorAndAutoSaveSettings />
 
               <label className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between cursor-pointer">
                 <span className="text-xs font-semibold">{t.buzzerSound}</span>

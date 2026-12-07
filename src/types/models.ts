@@ -1,5 +1,114 @@
 export type LanguageCode = 'ms' | 'en';
 export type ThemeMode = 'DARK' | 'LIGHT' | 'BLACK_RED';
+export type SyntaxThemeId =
+  | 'DEFAULT'
+  | 'MONOKAI'
+  | 'DRACULA'
+  | 'SOLARIZED_DARK'
+  | 'SOLARIZED_LIGHT'
+  | 'NORD'
+  | 'ONE_DARK';
+
+export interface SyntaxThemeMeta {
+  id: SyntaxThemeId;
+  labelEn: string;
+  labelMs: string;
+  bgHex: string;
+  textHex: string;
+  keywordHex: string;
+  functionHex: string;
+  stringHex: string;
+  commentHex: string;
+  numberHex: string;
+}
+
+export const SYNTAX_THEME_OPTIONS: SyntaxThemeMeta[] = [
+  {
+    id: 'DEFAULT',
+    labelEn: 'Studio Adaptive',
+    labelMs: 'Asal Studio',
+    bgHex: '#0d1522',
+    textHex: '#e2e8f0',
+    keywordHex: '#c084fc',
+    functionHex: '#38bdf8',
+    stringHex: '#34d399',
+    commentHex: '#64748b',
+    numberHex: '#fb923c',
+  },
+  {
+    id: 'MONOKAI',
+    labelEn: 'Monokai',
+    labelMs: 'Monokai',
+    bgHex: '#272822',
+    textHex: '#f8f8f2',
+    keywordHex: '#f92672',
+    functionHex: '#a6e22e',
+    stringHex: '#e6db74',
+    commentHex: '#75715e',
+    numberHex: '#ae81ff',
+  },
+  {
+    id: 'DRACULA',
+    labelEn: 'Dracula',
+    labelMs: 'Dracula',
+    bgHex: '#282a36',
+    textHex: '#f8f8f2',
+    keywordHex: '#ff79c6',
+    functionHex: '#50fa7b',
+    stringHex: '#f1fa8c',
+    commentHex: '#6272a4',
+    numberHex: '#bd93f9',
+  },
+  {
+    id: 'SOLARIZED_DARK',
+    labelEn: 'Solarized Dark',
+    labelMs: 'Solarized Gelap',
+    bgHex: '#002b36',
+    textHex: '#93a1a1',
+    keywordHex: '#859900',
+    functionHex: '#268bd2',
+    stringHex: '#2aa198',
+    commentHex: '#586e75',
+    numberHex: '#d33682',
+  },
+  {
+    id: 'SOLARIZED_LIGHT',
+    labelEn: 'Solarized Light',
+    labelMs: 'Solarized Cerah',
+    bgHex: '#fdf6e3',
+    textHex: '#586e75',
+    keywordHex: '#859900',
+    functionHex: '#268bd2',
+    stringHex: '#2aa198',
+    commentHex: '#93a1a1',
+    numberHex: '#d33682',
+  },
+  {
+    id: 'NORD',
+    labelEn: 'Nord',
+    labelMs: 'Nord',
+    bgHex: '#2e3440',
+    textHex: '#eceff4',
+    keywordHex: '#81a1c1',
+    functionHex: '#88c0d0',
+    stringHex: '#a3be8c',
+    commentHex: '#616e88',
+    numberHex: '#b48ead',
+  },
+  {
+    id: 'ONE_DARK',
+    labelEn: 'One Dark',
+    labelMs: 'One Dark',
+    bgHex: '#282c34',
+    textHex: '#abb2bf',
+    keywordHex: '#c678dd',
+    functionHex: '#61afef',
+    stringHex: '#98c379',
+    commentHex: '#5c6370',
+    numberHex: '#d19a66',
+  },
+];
+
 export type BreadboardColor = 'WHITE' | 'BLACK' | 'BLUE' | 'GREEN';
 
 export const BREADBOARD_COLOR_OPTIONS: Array<{
@@ -473,13 +582,18 @@ export interface UploadProgress {
 }
 
 export interface UsbDeviceBrief {
+  id: string;
   label: string;
+  portPath?: string;
   vendorId?: number;
   productId?: number;
+  manufacturer?: string;
+  source: 'WEB_SERIAL' | 'ELECTRON_OS';
 }
 
 export interface HardwareUploadUiState {
   connectedPortLabel: string | null;
+  selectedUsbPortId: string | null;
   bridgeUrl: string;
   bridgePort: string;
   uploadBaud: number;

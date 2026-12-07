@@ -36,7 +36,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { ANDROID_STORAGE_PATH } from '../data/deviceStorageFolder';
+import { ANDROID_STORAGE_PATH, getElectronFs } from '../data/deviceStorageFolder';
 import { BUILTIN_EXAMPLES, getExamplesForBoard } from '../data/builtinExamples';
 import {
   INSTALLED_VERSION_CODE,
@@ -55,6 +55,7 @@ import {
   type SavedSketch,
 } from '../types/models';
 import { CircuitThumbnailSvg } from './CircuitThumbnailSvg';
+import { EditorAndAutoSaveSettings } from './EditorAndAutoSaveSettings';
 
 const POPULAR_TEMPLATE_IDS = [
   'blink',
@@ -93,6 +94,7 @@ export const MainMenuScreen: React.FC = () => {
     selectedBoard,
     t,
     setActiveScreen,
+    returnToMainWorkspace,
     setMainMenuSection,
     selectBoard,
     storageFolderLinked,
@@ -104,6 +106,7 @@ export const MainMenuScreen: React.FC = () => {
     duplicateSavedSketch,
     deleteSavedSketch,
     importSimulatorFile,
+    importNativeProjectFile,
     requestLoadExample,
     requestLoadRecent,
     requestCreateNewSketch,
@@ -485,6 +488,16 @@ export const MainMenuScreen: React.FC = () => {
         <div className="flex items-center gap-1 min-w-[52px] sm:min-w-[88px]">
           <button
             type="button"
+            onClick={returnToMainWorkspace}
+            title={isMs ? 'Kembali ke Kod & Simulator' : 'Back to Code & Simulator'}
+            aria-label={isMs ? 'Kembali ke Kod & Simulator' : 'Back to Code & Simulator'}
+            className="h-9 px-2.5 rounded-lg bg-teal-600/15 hover:bg-teal-600/25 border border-teal-500/35 text-teal-600 dark:text-teal-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <Code2 className="w-4 h-4 shrink-0" />
+            <span className="hidden md:inline">{isMs ? 'Ruang Kerja' : 'Workspace'}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => {
               if (state.mainMenuSection !== 'FILES') {
                 setMainMenuSection('FILES');
@@ -649,7 +662,13 @@ export const MainMenuScreen: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => importInputRef.current?.click()}
+                    onClick={() => {
+                      if (getElectronFs()?.openProjectFile) {
+                        void importNativeProjectFile();
+                      } else {
+                        importInputRef.current?.click();
+                      }
+                    }}
                     title={isMs ? 'Import Fail (.ino / .zip / .json)' : 'Import File (.ino / .zip / .json)'}
                     aria-label="Import file"
                     className="h-10 w-10 rounded-lg flex items-center justify-center text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 cursor-pointer"
@@ -854,17 +873,18 @@ export const MainMenuScreen: React.FC = () => {
                   )}
                 </button>
 
-                {state.hasUnsaved && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveScreen('IDE')}
-                    className="text-xs font-semibold text-teal-600 dark:text-teal-400 hover:underline flex items-center gap-1 cursor-pointer"
-                  >
-                    <span>
-                      {isMs ? `Sambung: ${state.sketchName}*` : `Resume: ${state.sketchName}*`}
-                    </span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={returnToMainWorkspace}
+                  className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  <span>
+                    {isMs
+                      ? `Kembali ke Ruang Kerja: ${state.sketchName}${state.hasUnsaved ? '*' : ''}`
+                      : `Back to Workspace: ${state.sketchName}${state.hasUnsaved ? '*' : ''}`}
+                  </span>
+                </button>
               </div>
 
               {/* Full-Width Elongated Simulator File List (Tersenarai Memanjang) */}
@@ -908,6 +928,8 @@ export const MainMenuScreen: React.FC = () => {
                             onClick={() => {
                               if (multiSelectMode) {
                                 toggleMultiSelectId(sk.id);
+                              } else if (isActive) {
+                                returnToMainWorkspace();
                               } else {
                                 requestLoadRecent(sk);
                               }
@@ -919,6 +941,8 @@ export const MainMenuScreen: React.FC = () => {
                                 e.preventDefault();
                                 if (multiSelectMode) {
                                   toggleMultiSelectId(sk.id);
+                                } else if (isActive) {
+                                  returnToMainWorkspace();
                                 } else {
                                   requestLoadRecent(sk);
                                 }
@@ -2222,6 +2246,8 @@ export const MainMenuScreen: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              <EditorAndAutoSaveSettings />
 
               <label className="p-3.5 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] flex items-center justify-between cursor-pointer">
                 <span className="text-xs font-semibold">{t.buzzerSound}</span>

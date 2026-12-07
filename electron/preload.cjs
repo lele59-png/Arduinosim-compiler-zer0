@@ -1,0 +1,21 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('electronFS', {
+  isElectron: true,
+  getStorageInfo: () => ipcRenderer.invoke('fs:get-storage-info'),
+  openProjectFile: () => ipcRenderer.invoke('fs:open-project-file'),
+  openFolder: () => ipcRenderer.invoke('fs:open-folder'),
+  listStorageSketches: () => ipcRenderer.invoke('fs:list-storage-sketches'),
+  writeStorageSketch: (payload) => ipcRenderer.invoke('fs:write-storage-sketch', payload),
+  deleteStorageSketch: (fileName) => ipcRenderer.invoke('fs:delete-storage-sketch', fileName),
+  exportFile: (payload) => ipcRenderer.invoke('fs:export-file', payload),
+});
+
+contextBridge.exposeInMainWorld('electronSerial', {
+  isElectron: true,
+  listPorts: () => ipcRenderer.invoke('serial:list-ports'),
+  hasArduinoCli: () => ipcRenderer.invoke('serial:has-arduino-cli'),
+  compileSketch: (payload) => ipcRenderer.invoke('serial:compile-sketch', payload),
+  uploadSketch: (payload) => ipcRenderer.invoke('serial:upload-sketch', payload),
+  selectPortPreference: (portId) => ipcRenderer.invoke('serial:select-port-preference', portId),
+});

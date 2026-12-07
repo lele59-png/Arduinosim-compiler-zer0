@@ -71,6 +71,16 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     titleMs: 'Carian & Ruang Kerja',
     items: [
       {
+        keys: ['Ctrl', 'F'],
+        labelEn: 'Find text in active code editor',
+        labelMs: 'Cari teks dalam editor kod aktif',
+      },
+      {
+        keys: ['Ctrl', 'H'],
+        labelEn: 'Find and Replace in active code editor',
+        labelMs: 'Cari dan Ganti dalam editor kod aktif',
+      },
+      {
         keys: ['Ctrl', 'Shift', 'F'],
         labelEn: 'Find across all files in project',
         labelMs: 'Cari teks merentasi semua fail projek',
@@ -80,6 +90,12 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
         altKeys: ['Enter'],
         labelEn: 'Navigate & jump to matched search line',
         labelMs: 'Navigasi & lompat ke baris padanan carian',
+      },
+      {
+        keys: ['Mouse Wheel'],
+        altKeys: ['Drag / ← →'],
+        labelEn: 'Scroll top IDE toolbar horizontally',
+        labelMs: 'Tatal bar alat IDE di bahagian atas secara mendatar',
       },
       {
         keys: ['←', '→'],
@@ -121,6 +137,18 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
         labelMs: 'Buat semula tindakan breadboard',
       },
       {
+        keys: ['Ctrl', 'C'],
+        altKeys: ['Ctrl', 'X'],
+        labelEn: 'Copy or Cut selected component on canvas (2D)',
+        labelMs: 'Salin (Copy) atau Potong (Cut) komponen dipilih (2D)',
+      },
+      {
+        keys: ['Ctrl', 'V'],
+        altKeys: ['Ctrl', 'D'],
+        labelEn: 'Paste copied component or Duplicate selected component (2D)',
+        labelMs: 'Tampal (Paste) atau Duplikasi komponen dipilih (2D)',
+      },
+      {
         keys: ['Delete'],
         altKeys: ['Backspace'],
         labelEn: 'Remove selected component or wire (2D)',
@@ -130,6 +158,11 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
         keys: ['Enter'],
         labelEn: 'Add previewed component from palette search',
         labelMs: 'Tambah komponen pratonton daripada carian palet',
+      },
+      {
+        keys: ['Drag & Drop'],
+        labelEn: 'Drag library parts onto breadboard, or drop .ino/.zip/.arduinosim.json files',
+        labelMs: 'Seret komponen pustaka ke breadboard, atau lepas fail projek .ino/.zip',
       },
       {
         keys: ['Esc'],
@@ -153,8 +186,8 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       },
       {
         keys: ['Right-Click'],
-        labelEn: 'Open component or wire context menu (2D)',
-        labelMs: 'Buka menu konteks komponen atau wayar (2D)',
+        labelEn: 'On part: Copy/Cut/Paste/Duplicate/Delete · Outside breadboard & MCU: Return to Code + Simulator',
+        labelMs: 'Pada komponen: Copy/Cut/Paste/Duplicate/Padam · Luar breadboard & MCU: Kembali ke Kod + Simulator',
       },
       {
         keys: ['Mouse Wheel'],

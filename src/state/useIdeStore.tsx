@@ -18,7 +18,9 @@ import {
   buildStorageFilePath,
   connectAndCreatePhoneStorageFolder,
   ensureOpfsArduinoSimFolder,
+  getElectronFs,
   hasConnectedPhoneFolder,
+  loadSavedSketchesFromStorageFolders,
   removeSketchFromStorageFolders,
   saveSketchToAndroidFolder,
 } from '../data/deviceStorageFolder';
@@ -42,17 +44,22 @@ import {
 import { getTranslation, type TranslationDictionary } from '../data/i18n';
 import {
   buildRp2040Uf2,
-  compileViaArduinoCliBridge,
+  compileViaNativeOrBridge,
   decodeBase64Bytes,
   flashAvrStk500v1WebSerial,
   flashEspSlipWebSerial,
   getDiagnosticBlinkHex,
+  getElectronSerial,
+  getWebSerialPortById,
+  hasNativeElectronCli,
   isWebSerialSupported,
-  listGrantedUsbPorts,
+  listAllDetectedUsbPorts,
   parseIntelHex,
   readBoardMemoryWebSerial,
+  requestAndRegisterUsbSerialPort,
   requestUsbSerialPort,
-  uploadViaArduinoCliBridge,
+  subscribeUsbHotplug,
+  uploadViaNativeOrBridge,
   type WebSerialPortLike,
 } from '../hardware/webSerialAndUploader';
 import { ArduinoVM, type WirelessSimEvent } from '../sim/arduinoVm';
@@ -110,7 +117,9 @@ import {
   type SimViewMode,
   type SketchFileTab,
   type StickyNoteColor,
+  type SyntaxThemeId,
   type ThemeMode,
+  type UsbDeviceBrief,
   type WireConnection,
   type WirelessPacket,
   type WirelessSimState,
@@ -123,6 +132,7 @@ const STORAGE_LIBS_KEY = 'arduinosim_libraries_v1';
 const STORAGE_PLUGINS_KEY = 'arduinosim_custom_plugins_v1';
 const STORAGE_PREFS_KEY = 'arduinosim_prefs_v1';
 const STORAGE_GITHUB_KEY = 'arduinosim_github_v1';
+const STORAGE_AUTOSAVE_DRAFT_KEY = 'arduinosim_active_draft_v1';
 
 export interface GithubAccountState {
   token: string;
@@ -193,11 +203,14 @@ function pushUndoEntry(
 export interface IdeState {
   lang: LanguageCode;
   theme: ThemeMode;
+  syntaxTheme: SyntaxThemeId;
   breadboardColor: BreadboardColor;
   showComponentLabels: boolean;
   fontSize: number;
   layoutMode: LayoutMode;
   buzzerAudio: boolean;
+  autoSaveEnabled: boolean;
+  autoSaveIntervalSec: number;
   paneView: ActivePane;
   simViewMode: SimViewMode;
   isFullscreenLandscape: boolean;
@@ -267,11 +280,14 @@ export interface IdeState {
 interface PrefsSnapshot {
   lang: LanguageCode;
   theme: ThemeMode;
+  syntaxTheme: SyntaxThemeId;
   breadboardColor: BreadboardColor;
   showComponentLabels: boolean;
   fontSize: number;
   layoutMode: LayoutMode;
   buzzerAudio: boolean;
+  autoSaveEnabled: boolean;
+  autoSaveIntervalSec: number;
   githubRepo: string;
 }
 
@@ -281,6 +297,45 @@ function loadPrefs(): Partial<PrefsSnapshot> {
     return raw ? (JSON.parse(raw) as Partial<PrefsSnapshot>) : {};
   } catch {
     return {};
+  }
+}
+
+interface ActiveDraftSnapshot {
+  sketchId: string;
+  sketchName: string;
+  boardId: string;
+  files: SketchFileTab[];
+  circuit: {
+    components: PlacedComponent[];
+    wires: WireConnection[];
+    notes?: CircuitNote[];
+  };
+  currentSaveLocation: SaveLocation;
+  savedAt: number;
+}
+
+function loadActiveDraftSnapshot(): ActiveDraftSnapshot | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_AUTOSAVE_DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ActiveDraftSnapshot>;
+    if (!parsed || !Array.isArray(parsed.files) || parsed.files.length === 0) return null;
+    return {
+      sketchId: parsed.sketchId || `sketch_${Date.now()}`,
+      sketchName: parsed.sketchName || 'AutoRecoveredSketch',
+      boardId: parsed.boardId || 'uno',
+      files: parsed.files.map((f) => ({ name: String(f.name || 'sketch.ino'), content: String(f.content ?? '') })),
+      circuit: {
+        components: Array.isArray(parsed.circuit?.components) ? parsed.circuit.components : [],
+        wires: Array.isArray(parsed.circuit?.wires) ? parsed.circuit.wires : [],
+        notes: Array.isArray(parsed.circuit?.notes) ? parsed.circuit.notes : [],
+      },
+      currentSaveLocation:
+        parsed.currentSaveLocation === 'STORAGE_ARDUINOSIM' ? 'STORAGE_ARDUINOSIM' : 'APK',
+      savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -433,6 +488,7 @@ export interface IdeContextValue {
   codeAnalysis: DetectedHardwareSummary;
 
   setActiveScreen: (screen: ActiveScreen) => void;
+  returnToMainWorkspace: () => void;
   setMainMenuSection: (section: MainMenuSection) => void;
   openMainMenuSection: (section: MainMenuSection) => void;
 
@@ -468,6 +524,7 @@ export interface IdeContextValue {
   copyComponent: (instanceId: string) => void;
   cutComponent: (instanceId: string) => void;
   pasteComponent: () => string | null;
+  pasteComponentAt: (worldX?: number, worldY?: number) => string | null;
   duplicateComponent: (instanceId: string) => string | null;
   moveComponent: (
     instanceId: string,
@@ -542,6 +599,7 @@ export interface IdeContextValue {
   exportCurrentSketchZip: () => Promise<void>;
   importSketchZip: (file: File) => Promise<void>;
   importSimulatorFile: (file: File) => Promise<void>;
+  importNativeProjectFile: () => Promise<boolean>;
   requestLoadExample: (
     example: BuiltInExample,
     targetBoardId?: string,
@@ -566,12 +624,15 @@ export interface IdeContextValue {
 
   setLang: (lang: LanguageCode) => void;
   setTheme: (theme: ThemeMode) => void;
+  setSyntaxTheme: (syntaxTheme: SyntaxThemeId) => void;
   setBreadboardColor: (color: BreadboardColor) => void;
   setShowComponentLabels: (show: boolean) => void;
   toggleComponentLabels: () => void;
   setFontSize: (size: number) => void;
   setLayoutMode: (mode: LayoutMode) => void;
   setBuzzerAudio: (enabled: boolean) => void;
+  setAutoSaveEnabled: (enabled: boolean) => void;
+  setAutoSaveIntervalSec: (seconds: number) => void;
   setGithubRepo: (repo: string) => void;
   checkForAppUpdates: (repoOverride?: string) => Promise<void>;
 
@@ -588,6 +649,8 @@ export interface IdeContextValue {
   }) => Promise<boolean>;
   importInoFromGithub: (repo: string, branch: string, filePath: string) => Promise<boolean>;
 
+  scanUsbPorts: (autoSelectNew?: boolean) => Promise<UsbDeviceBrief[]>;
+  selectUsbPort: (portId: string) => void;
   refreshUsbDevices: () => Promise<void>;
   setBridgeUrl: (url: string) => void;
   setBridgePort: (port: string) => void;
@@ -599,6 +662,7 @@ export interface IdeContextValue {
   loadFirmwareFromFile: (file: File) => Promise<void>;
   runHardwareCompileOnly: () => Promise<void>;
   runHardwareUpload: (mode: 'normal' | 'avr_blink_test' | 'esp_probe_only') => Promise<void>;
+  runVerifyCompileAndUpload: () => Promise<void>;
   exportFirmwareDownload: () => void;
 
   clearStatusMessage: () => void;
@@ -608,31 +672,64 @@ const IdeContext = createContext<IdeContextValue | null>(null);
 
 export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialPrefs = useMemo(() => loadPrefs(), []);
+  const initialDraft = useMemo(() => loadActiveDraftSnapshot(), []);
   const firstExample = BUILTIN_EXAMPLES[0];
-  const defaultBoard = BUILTIN_BOARDS.find((b) => b.id === firstExample.boardId) ?? BUILTIN_BOARDS[0];
+  const initialBoard = useMemo(() => {
+    const wantedId = initialDraft?.boardId ?? firstExample.boardId;
+    return BUILTIN_BOARDS.find((b) => b.id === wantedId) ?? BUILTIN_BOARDS[0];
+  }, [initialDraft, firstExample.boardId]);
   const initialPlugins = useMemo(() => loadCustomPlugins(), []);
   const initialDefs = useMemo(() => [...BUILTIN_COMPONENTS, ...initialPlugins], [initialPlugins]);
+
+  const initialComponents = useMemo(
+    () =>
+      (initialDraft ? initialDraft.circuit.components : firstExample.circuit.components).map((c) => ({
+        ...c,
+        params: { ...c.params },
+        runtimeState: { ...c.runtimeState },
+      })),
+    [initialDraft, firstExample.circuit.components]
+  );
+
+  const initialWires = useMemo(
+    () =>
+      (initialDraft ? initialDraft.circuit.wires : firstExample.circuit.wires).map((w) => ({
+        ...w,
+      })),
+    [initialDraft, firstExample.circuit.wires]
+  );
+
+  const initialNotes = useMemo(
+    () =>
+      (initialDraft ? initialDraft.circuit.notes ?? [] : firstExample.circuit.notes ?? []).map((n) => ({
+        ...n,
+      })),
+    [initialDraft, firstExample.circuit.notes]
+  );
 
   const initialNetlist = useMemo(
     () =>
       solveCircuitNetlist(
-        defaultBoard,
-        firstExample.circuit.components,
+        initialBoard,
+        initialComponents,
         initialDefs,
-        firstExample.circuit.wires,
+        initialWires,
         {}
       ),
-    [defaultBoard, firstExample.circuit.components, firstExample.circuit.wires, initialDefs]
+    [initialBoard, initialComponents, initialDefs, initialWires]
   );
 
   const [state, setState] = useState<IdeState>(() => ({
     lang: initialPrefs.lang ?? 'ms',
     theme: initialPrefs.theme ?? 'DARK',
+    syntaxTheme: initialPrefs.syntaxTheme ?? 'DEFAULT',
     breadboardColor: initialPrefs.breadboardColor ?? 'WHITE',
     showComponentLabels: initialPrefs.showComponentLabels ?? true,
     fontSize: initialPrefs.fontSize ?? 14,
     layoutMode: initialPrefs.layoutMode ?? 'AUTO',
     buzzerAudio: initialPrefs.buzzerAudio ?? true,
+    autoSaveEnabled: initialPrefs.autoSaveEnabled ?? true,
+    autoSaveIntervalSec: initialPrefs.autoSaveIntervalSec ?? 15,
     paneView: 'SPLIT',
     simViewMode: 'VIEW_2D',
     isFullscreenLandscape: false,
@@ -642,9 +739,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showKeyboardShortcuts: false,
     showHardwareUpload: false,
 
-    sketchId: `sketch_${Date.now()}`,
-    sketchName: firstExample.titleEn,
-    selectedBoardId: defaultBoard.id,
+    sketchId: initialDraft?.sketchId ?? `sketch_${Date.now()}`,
+    sketchName: initialDraft?.sketchName ?? firstExample.titleEn,
+    selectedBoardId: initialBoard.id,
     boards: BUILTIN_BOARDS,
     definitions: initialDefs,
     libraries: loadSavedLibraries(),
@@ -652,15 +749,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     recentSketches: [],
     storageSketches: [],
     discardedUnsavedSketches: [],
-    files: firstExample.files.map((f) => ({ ...f })),
+    files: (initialDraft ? initialDraft.files : firstExample.files).map((f) => ({ ...f })),
     activeFileIndex: 0,
     hasUnsaved: false,
-    lastSavedAt: null,
-    currentSaveLocation: 'APK',
+    lastSavedAt: initialDraft?.savedAt ?? null,
+    currentSaveLocation: initialDraft?.currentSaveLocation ?? 'APK',
 
-    components: firstExample.circuit.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
-    wires: firstExample.circuit.wires.map((w) => ({ ...w })),
-    notes: (firstExample.circuit.notes ?? []).map((n) => ({ ...n })),
+    components: initialComponents,
+    wires: initialWires,
+    notes: initialNotes,
     circuitUndoStack: [],
     circuitRedoStack: [],
     clipboardComponent: null,
@@ -687,6 +784,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     wireless: { ...INITIAL_WIRELESS_STATE },
     hardware: {
       connectedPortLabel: null,
+      selectedUsbPortId: null,
       bridgeUrl: 'http://127.0.0.1:8765',
       bridgePort: '/dev/ttyUSB0',
       uploadBaud: 115200,
@@ -699,7 +797,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isBusy: false,
       progress: null,
       logs: [],
-      usbSupported: isWebSerialSupported(),
+      usbSupported: isWebSerialSupported() || Boolean(getElectronSerial()),
       usbDevices: [],
       memoryReport: null,
     },
@@ -754,10 +852,28 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [storageFolderLinked, setStorageFolderLinked] = useState(false);
 
-  // Provision `Android/ArduinoSim Droid` storage folder on startup & silently check for updates
+  // Provision storage folder, load disk/OPFS sketches, & silently check for updates
   useEffect(() => {
     void ensureOpfsArduinoSimFolder();
     void hasConnectedPhoneFolder().then((ok) => setStorageFolderLinked(ok));
+    void loadSavedSketchesFromStorageFolders().then((diskSketches) => {
+      if (!diskSketches || diskSketches.length === 0) return;
+      setState((s) => {
+        const existingIds = new Set(s.savedSketches.map((x) => x.id));
+        const existingSlugs = new Set(s.savedSketches.map((x) => `${x.name.toLowerCase()}::${x.saveLocation}`));
+        const additions = diskSketches.filter(
+          (d) => !existingIds.has(d.id) && !existingSlugs.has(`${d.name.toLowerCase()}::${d.saveLocation}`)
+        );
+        if (additions.length === 0) return s;
+        const merged = [...additions, ...s.savedSketches];
+        try {
+          localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+        return { ...s, savedSketches: merged };
+      });
+    });
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
       void checkLatestRelease(stateRef.current.githubRepo)
         .then((info) => {
@@ -769,7 +885,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Apply root theme class cleanly
+  // Apply root theme and syntax highlighting scheme cleanly
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('dark', 'theme-black-red');
@@ -778,7 +894,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else if (state.theme === 'BLACK_RED') {
       root.classList.add('dark', 'theme-black-red');
     }
-  }, [state.theme]);
+    if (state.syntaxTheme && state.syntaxTheme !== 'DEFAULT') {
+      root.dataset.syntaxTheme = state.syntaxTheme;
+    } else {
+      delete root.dataset.syntaxTheme;
+    }
+  }, [state.theme, state.syntaxTheme]);
 
   // Persist user preferences
   useEffect(() => {
@@ -786,11 +907,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const prefs: PrefsSnapshot = {
         lang: state.lang,
         theme: state.theme,
+        syntaxTheme: state.syntaxTheme,
         breadboardColor: state.breadboardColor,
         showComponentLabels: state.showComponentLabels,
         fontSize: state.fontSize,
         layoutMode: state.layoutMode,
         buzzerAudio: state.buzzerAudio,
+        autoSaveEnabled: state.autoSaveEnabled,
+        autoSaveIntervalSec: state.autoSaveIntervalSec,
         githubRepo: state.githubRepo,
       };
       localStorage.setItem(STORAGE_PREFS_KEY, JSON.stringify(prefs));
@@ -800,11 +924,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [
     state.lang,
     state.theme,
+    state.syntaxTheme,
     state.breadboardColor,
     state.showComponentLabels,
     state.fontSize,
     state.layoutMode,
     state.buzzerAudio,
+    state.autoSaveEnabled,
+    state.autoSaveIntervalSec,
     state.githubRepo,
   ]);
 
@@ -1241,51 +1368,136 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [stopSimulation]);
 
   // Saving helpers
-  const persistCurrentSketch = useCallback((location: SaveLocation) => {
+  const persistActiveDraftSnapshot = useCallback((savedAtOverride?: number) => {
     const cur = stateRef.current;
-    const savedItem: SavedSketch = {
-      id: cur.sketchId,
-      name: cur.sketchName,
+    const savedAt = savedAtOverride ?? Date.now();
+    const draft: ActiveDraftSnapshot = {
+      sketchId: cur.sketchId,
+      sketchName: cur.sketchName,
       boardId: cur.selectedBoardId,
       files: cur.files.map((f) => ({ ...f })),
       circuit: {
-        components: cur.components.map((c) => ({ ...c })),
+        components: cur.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
         wires: cur.wires.map((w) => ({ ...w })),
         notes: cur.notes.map((n) => ({ ...n })),
       },
-      updatedAt: Date.now(),
-      saveLocation: location,
-      storagePath:
-        location === 'STORAGE_ARDUINOSIM'
-          ? buildStorageFilePath(cur.sketchName)
-          : null,
+      currentSaveLocation: cur.currentSaveLocation === 'UNSAVED_DISCARDED' ? 'APK' : cur.currentSaveLocation,
+      savedAt,
     };
-    const nextList = [savedItem, ...cur.savedSketches.filter((s) => s.id !== savedItem.id)];
     try {
-      localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(nextList));
+      localStorage.setItem(STORAGE_AUTOSAVE_DRAFT_KEY, JSON.stringify(draft));
     } catch {
-      // ignore storage errors
+      // ignore storage quota errors
     }
-    if (location === 'STORAGE_ARDUINOSIM') {
-      void saveSketchToAndroidFolder(savedItem);
-    }
-    setState((s) => ({
-      ...s,
-      savedSketches: nextList,
-      hasUnsaved: false,
-      lastSavedAt: Date.now(),
-      currentSaveLocation: location,
-    }));
+    return savedAt;
   }, []);
 
-  // Auto-save debounce
+  const persistCurrentSketch = useCallback(
+    (location: SaveLocation) => {
+      const cur = stateRef.current;
+      const effectiveLocation: SaveLocation =
+        location === 'UNSAVED_DISCARDED' ? 'APK' : location;
+      const now = Date.now();
+      const savedItem: SavedSketch = {
+        id: cur.sketchId,
+        name: cur.sketchName,
+        boardId: cur.selectedBoardId,
+        files: cur.files.map((f) => ({ ...f })),
+        circuit: {
+          components: cur.components.map((c) => ({ ...c })),
+          wires: cur.wires.map((w) => ({ ...w })),
+          notes: cur.notes.map((n) => ({ ...n })),
+        },
+        updatedAt: now,
+        saveLocation: effectiveLocation,
+        storagePath:
+          effectiveLocation === 'STORAGE_ARDUINOSIM'
+            ? buildStorageFilePath(cur.sketchName)
+            : null,
+      };
+      const nextList = [savedItem, ...cur.savedSketches.filter((s) => s.id !== savedItem.id)];
+      try {
+        localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(nextList));
+      } catch {
+        // ignore storage errors
+      }
+      persistActiveDraftSnapshot(now);
+      if (effectiveLocation === 'STORAGE_ARDUINOSIM') {
+        void saveSketchToAndroidFolder(savedItem);
+      }
+      setState((s) => ({
+        ...s,
+        savedSketches: nextList,
+        hasUnsaved: false,
+        lastSavedAt: now,
+        currentSaveLocation: effectiveLocation,
+      }));
+    },
+    [persistActiveDraftSnapshot]
+  );
+
+  // Short edit-debounce auto-save to active storage location + draft
   useEffect(() => {
-    if (!state.hasUnsaved) return;
+    if (!state.autoSaveEnabled || !state.hasUnsaved) return;
     const id = window.setTimeout(() => {
       persistCurrentSketch(stateRef.current.currentSaveLocation);
     }, 2200);
     return () => window.clearTimeout(id);
-  }, [state.hasUnsaved, state.files, state.components, state.wires, state.notes, persistCurrentSketch]);
+  }, [
+    state.autoSaveEnabled,
+    state.hasUnsaved,
+    state.files,
+    state.components,
+    state.wires,
+    state.notes,
+    persistCurrentSketch,
+  ]);
+
+  // Periodic background auto-save timer (interval configurable in Settings)
+  useEffect(() => {
+    if (!state.autoSaveEnabled) return;
+    const intervalMs = Math.max(5000, (state.autoSaveIntervalSec || 15) * 1000);
+    const id = window.setInterval(() => {
+      const cur = stateRef.current;
+      if (!cur.autoSaveEnabled) return;
+      if (cur.hasUnsaved) {
+        persistCurrentSketch(cur.currentSaveLocation);
+      } else {
+        persistActiveDraftSnapshot();
+      }
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [
+    state.autoSaveEnabled,
+    state.autoSaveIntervalSec,
+    persistCurrentSketch,
+    persistActiveDraftSnapshot,
+  ]);
+
+  // Flush active sketch draft & storage on tab hide / app exit to prevent data loss
+  useEffect(() => {
+    const flushOnExit = () => {
+      const cur = stateRef.current;
+      if (!cur.autoSaveEnabled) return;
+      persistActiveDraftSnapshot();
+      if (cur.hasUnsaved) {
+        persistCurrentSketch(cur.currentSaveLocation);
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushOnExit();
+      }
+    };
+    window.addEventListener('beforeunload', flushOnExit);
+    window.addEventListener('pagehide', flushOnExit);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushOnExit);
+      window.removeEventListener('pagehide', flushOnExit);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [persistActiveDraftSnapshot, persistCurrentSketch]);
 
   const applyPendingAction = useCallback(
     (action: PendingUnsavedAction) => {
@@ -1400,6 +1612,108 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [selectedBoard, stopSimulation]
   );
 
+  const importSimulatorFileRef = useRef<((file: File) => Promise<void>) | null>(null);
+
+  // Global desktop/web file drop for .arduinosim.json / .ino / .zip (ignores component drag-drop)
+  useEffect(() => {
+    const isProjectFileDrag = (e: DragEvent) => {
+      const types = Array.from(e.dataTransfer?.types ?? []);
+      if (types.includes('application/x-arduinosim-component')) return false;
+      return types.includes('Files');
+    };
+    const onDragOver = (e: DragEvent) => {
+      if (isProjectFileDrag(e)) {
+        e.preventDefault();
+      }
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!isProjectFileDrag(e)) return;
+      const files = e.dataTransfer?.files;
+      if (!files || files.length === 0) return;
+      const file = files[0];
+      if (!/\.(arduinosim\.json|json|ino|cpp|c|h|py|zip)$/i.test(file.name)) return;
+      e.preventDefault();
+      void importSimulatorFileRef.current?.(file);
+    };
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
+
+  const scanUsbPorts = useCallback(async (autoSelectNew = true): Promise<UsbDeviceBrief[]> => {
+    const detected = await listAllDetectedUsbPorts();
+    const prevHw = stateRef.current.hardware;
+    const prevIds = new Set(prevHw.usbDevices.map((d) => d.id));
+    const newlyPlugged = detected.find((d) => !prevIds.has(d.id));
+    const stillSelected = detected.find((d) => d.id === prevHw.selectedUsbPortId);
+
+    const chosen =
+      (autoSelectNew && newlyPlugged) ||
+      stillSelected ||
+      (autoSelectNew && detected.length > 0 ? detected[0] : undefined);
+
+    if (chosen) {
+      const webPort = getWebSerialPortById(chosen.id);
+      if (webPort) activeUsbPortRef.current = webPort;
+      if (chosen.portPath) {
+        void getElectronSerial()?.selectPortPreference?.(chosen.portPath);
+      } else {
+        void getElectronSerial()?.selectPortPreference?.(chosen.label);
+      }
+    } else if (detected.length === 0) {
+      activeUsbPortRef.current = null;
+    }
+
+    const listChanged =
+      detected.length !== prevHw.usbDevices.length ||
+      detected.some((d, idx) => prevHw.usbDevices[idx]?.id !== d.id);
+
+    setState((s) => {
+      const nextLogs =
+        newlyPlugged && !s.hardware.logs.slice(-2).some((l) => l.includes(newlyPlugged.label))
+          ? [...s.hardware.logs, `USB terkesan automatik: ${newlyPlugged.label}`]
+          : s.hardware.logs;
+      if (!listChanged && chosen?.id === s.hardware.selectedUsbPortId && nextLogs === s.hardware.logs) {
+        return s;
+      }
+      return {
+        ...s,
+        hardware: {
+          ...s.hardware,
+          usbDevices: detected,
+          selectedUsbPortId: chosen ? chosen.id : null,
+          connectedPortLabel: chosen ? chosen.label : null,
+          bridgePort: chosen?.portPath ? chosen.portPath : s.hardware.bridgePort,
+          logs: nextLogs,
+        },
+      };
+    });
+
+    return detected;
+  }, []);
+
+  // Auto-detect USB ports while Hardware Upload dialog is open
+  useEffect(() => {
+    if (!state.showHardwareUpload) return;
+    void scanUsbPorts(true);
+    const unsub = subscribeUsbHotplug(() => {
+      void scanUsbPorts(true);
+    });
+    const hasNativePorts = Boolean(getElectronSerial()?.listPorts);
+    const pollId = hasNativePorts
+      ? window.setInterval(() => {
+          void scanUsbPorts(true);
+        }, 1800)
+      : null;
+    return () => {
+      unsub();
+      if (pollId !== null) window.clearInterval(pollId);
+    };
+  }, [state.showHardwareUpload, scanUsbPorts]);
+
   // Actions object
   const value = useMemo<IdeContextValue>(
     () => ({
@@ -1410,6 +1724,16 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       codeAnalysis,
 
       setActiveScreen: (screen) => setState((s) => ({ ...s, activeScreen: screen })),
+      returnToMainWorkspace: () =>
+        setState((s) => ({
+          ...s,
+          activeScreen: 'IDE',
+          isFullscreenLandscape: false,
+          paneView: 'SPLIT',
+          serialHidden: false,
+          serialCollapsed: false,
+          activeModal: null,
+        })),
       setMainMenuSection: (section) => setState((s) => ({ ...s, mainMenuSection: section })),
       openMainMenuSection: (section) =>
         setState((s) => ({ ...s, activeScreen: 'MAIN_MENU', mainMenuSection: section, activeModal: null })),
@@ -1455,7 +1779,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
       },
       selectBoard: (boardId) =>
-        setState((s) => ({ ...s, selectedBoardId: boardId, hasUnsaved: true })),
+        setState((s) => {
+          const recommendedBaud = boardId === 'nano' ? 57600 : 115200;
+          const keepCustomBaud = s.hardware.uploadBaud !== 57600 && s.hardware.uploadBaud !== 115200;
+          return {
+            ...s,
+            selectedBoardId: boardId,
+            hasUnsaved: true,
+            hardware: {
+              ...s.hardware,
+              uploadBaud: keepCustomBaud ? s.hardware.uploadBaud : recommendedBaud,
+            },
+          };
+        }),
 
       selectFileTab: (index) => setState((s) => ({ ...s, activeFileIndex: index })),
       addSketchFile: (rawName) => {
@@ -1614,6 +1950,66 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             def && onBreadboard
               ? findFreeBreadboardPlacement(def, s.components, s.definitions, clip.rotation ?? 0)
               : [clip.x + 32, clip.y + 32];
+          const autoLabel = getNextAutoLabel(def, s.components, s.definitions);
+          const pasted: PlacedComponent = {
+            ...clip,
+            instanceId: newId,
+            label: autoLabel,
+            x: px,
+            y: py,
+            runtimeState: defaultRuntimeState(clip.params),
+          };
+          const nextComps = [...s.components, pasted];
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        });
+        return newId;
+      },
+      pasteComponentAt: (worldX, worldY) => {
+        const clip = stateRef.current.clipboardComponent;
+        if (!clip) return null;
+        const newId = `comp_${clip.defId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        setState((s) => {
+          const def = s.definitions.find((d) => d.id === clip.defId);
+          let px: number;
+          let py: number;
+          if (worldX !== undefined && worldY !== undefined && def) {
+            const rawX = worldX - def.width / 2;
+            const rawY = worldY - def.height / 2;
+            const candidate: PlacedComponent = {
+              ...clip,
+              instanceId: newId,
+              x: rawX,
+              y: rawY,
+              rotation: clip.rotation ?? 0,
+              params: { ...clip.params },
+              runtimeState: defaultRuntimeState(clip.params),
+            };
+            const snap = snapComponentToBreadboardGrid(candidate, def, 28);
+            px = snap.x;
+            py = snap.y;
+          } else {
+            const onBreadboard = def ? Boolean(findBestBreadboardSnap(clip, def, 6)) : false;
+            [px, py] =
+              def && onBreadboard
+                ? findFreeBreadboardPlacement(def, s.components, s.definitions, clip.rotation ?? 0)
+                : [clip.x + 32, clip.y + 32];
+          }
           const autoLabel = getNextAutoLabel(def, s.components, s.definitions);
           const pasted: PlacedComponent = {
             ...clip,
@@ -2815,6 +3211,23 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         });
       },
+      importNativeProjectFile: async () => {
+        const efs = getElectronFs();
+        if (!efs?.openProjectFile) return false;
+        const picked = await efs.openProjectFile();
+        if (!picked) return false;
+        let fileObj: File;
+        if (picked.isBinary && picked.base64) {
+          const binStr = atob(picked.base64);
+          const bytes = new Uint8Array(binStr.length);
+          for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+          fileObj = new File([bytes], picked.name, { type: 'application/zip' });
+        } else {
+          fileObj = new File([picked.text ?? ''], picked.name, { type: 'text/plain' });
+        }
+        await importSimulatorFileRef.current?.(fileObj);
+        return true;
+      },
       requestLoadExample: (example, targetBoardId, customName) => {
         if (stateRef.current.hasUnsaved) {
           setState((s) => ({
@@ -2959,6 +3372,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setLang: (lang) => setState((s) => ({ ...s, lang })),
       setTheme: (theme) => setState((s) => ({ ...s, theme })),
+      setSyntaxTheme: (syntaxTheme) => setState((s) => ({ ...s, syntaxTheme })),
       setBreadboardColor: (breadboardColor) => setState((s) => ({ ...s, breadboardColor })),
       setShowComponentLabels: (showComponentLabels) =>
         setState((s) => ({ ...s, showComponentLabels })),
@@ -2967,6 +3381,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setFontSize: (fontSize) => setState((s) => ({ ...s, fontSize })),
       setLayoutMode: (layoutMode) => setState((s) => ({ ...s, layoutMode })),
       setBuzzerAudio: (buzzerAudio) => setState((s) => ({ ...s, buzzerAudio })),
+      setAutoSaveEnabled: (autoSaveEnabled) => setState((s) => ({ ...s, autoSaveEnabled })),
+      setAutoSaveIntervalSec: (autoSaveIntervalSec) =>
+        setState((s) => ({
+          ...s,
+          autoSaveIntervalSec: Math.max(5, Math.min(300, autoSaveIntervalSec)),
+        })),
       setGithubRepo: (githubRepo) => setState((s) => ({ ...s, githubRepo })),
       checkForAppUpdates: async (repoOverride) => {
         const repo = repoOverride ?? stateRef.current.githubRepo;
@@ -3236,22 +3656,46 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       },
 
+      scanUsbPorts,
+      selectUsbPort: (portId: string) => {
+        const cur = stateRef.current;
+        const match = cur.hardware.usbDevices.find((d) => d.id === portId);
+        if (!match) return;
+        const webPort = getWebSerialPortById(portId);
+        if (webPort) {
+          activeUsbPortRef.current = webPort;
+        } else if (match.source === 'ELECTRON_OS') {
+          activeUsbPortRef.current = null;
+        }
+        void getElectronSerial()?.selectPortPreference?.(match.portPath || match.label);
+        setState((s) => ({
+          ...s,
+          hardware: {
+            ...s.hardware,
+            selectedUsbPortId: match.id,
+            connectedPortLabel: match.label,
+            bridgePort: match.portPath || s.hardware.bridgePort,
+            logs: [...s.hardware.logs, `Port dipilih: ${match.label}`],
+          },
+        }));
+      },
       refreshUsbDevices: async () => {
         try {
-          const port = await requestUsbSerialPort();
+          const { port, id, brief } = await requestAndRegisterUsbSerialPort(
+            stateRef.current.hardware.bridgePort || stateRef.current.hardware.connectedPortLabel || undefined
+          );
           activeUsbPortRef.current = port;
-          const { briefs } = await listGrantedUsbPorts();
-          const info = port.getInfo?.() ?? {};
-          const lbl = info.usbVendorId
-            ? `USB 0x${info.usbVendorId.toString(16).toUpperCase()}`
-            : 'Web Serial Port';
+          const detected = await listAllDetectedUsbPorts();
+          const hasBrief = detected.some((d) => d.id === id);
+          const finalDevices = hasBrief ? detected : [brief, ...detected];
           setState((s) => ({
             ...s,
             hardware: {
               ...s.hardware,
-              connectedPortLabel: lbl,
-              usbDevices: briefs,
-              logs: [...s.hardware.logs, `Port dipilih: ${lbl}`],
+              selectedUsbPortId: id,
+              connectedPortLabel: brief.label,
+              usbDevices: finalDevices,
+              logs: [...s.hardware.logs, `Port USB disambung: ${brief.label}`],
             },
           }));
         } catch (err) {
@@ -3259,7 +3703,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             hardware: {
               ...s.hardware,
-              logs: [...s.hardware.logs, `USB Error: ${err instanceof Error ? err.message : String(err)}`],
+              logs: [...s.hardware.logs, `USB: ${err instanceof Error ? err.message : String(err)}`],
             },
           }));
         }
@@ -3275,13 +3719,18 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setFirmwareSource: (firmwareSource) =>
         setState((s) => ({ ...s, hardware: { ...s.hardware, firmwareSource } })),
       readBoardMemoryOtg: async () => {
-        let port = activeUsbPortRef.current;
-        if (!port) {
-          port = await requestUsbSerialPort();
-          activeUsbPortRef.current = port;
-        }
-        setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: true } }));
         try {
+          let port =
+            activeUsbPortRef.current ??
+            getWebSerialPortById(stateRef.current.hardware.selectedUsbPortId);
+          if (!port) {
+            const picked = await requestAndRegisterUsbSerialPort(
+              stateRef.current.hardware.bridgePort || undefined
+            );
+            port = picked.port;
+            activeUsbPortRef.current = port;
+          }
+          setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: true } }));
           const report = await readBoardMemoryWebSerial(
             port,
             selectedBoard,
@@ -3317,11 +3766,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           hardware: {
             ...s.hardware,
             verifySnapshot: res.success ? `OK (${res.flashBytes} B)` : `${res.errors.length} error(s)`,
+            progress: res.success
+              ? { phase: 'DONE', pct: 33, message: `Semak Kod OK (${res.flashBytes} B Flash, ${res.sramBytes} B SRAM)` }
+              : { phase: 'ERROR', pct: 0, message: res.errors[0]?.message ?? 'Ralat sintaks kod' },
             logs: [
               ...s.hardware.logs,
               res.success
-                ? `Verify OK: ${res.flashBytes} B flash, ${res.sramBytes} B SRAM`
-                : `Verify Gagal: ${res.errors[0]?.message ?? 'Ralat sintaks'}`,
+                ? `Semak OK: ${res.flashBytes} B flash, ${res.sramBytes} B SRAM`
+                : `Semak Gagal: ${res.errors[0]?.message ?? 'Ralat sintaks'}`,
             ],
           },
         }));
@@ -3357,11 +3809,18 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       },
       runHardwareCompileOnly: async () => {
-        setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: true } }));
+        setState((s) => ({
+          ...s,
+          hardware: {
+            ...s.hardware,
+            isBusy: true,
+            progress: { phase: 'CONNECTING', pct: 25, message: `Mengompil untuk ${selectedBoard.name} (${selectedBoard.fqbn})...` },
+          },
+        }));
         try {
           const cur = stateRef.current;
-          const resp = await compileViaArduinoCliBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
-          if (!resp.success) throw new Error(resp.stderr || 'Kompilasi Bridge gagal.');
+          const { resp, via } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+          if (!resp.success) throw new Error(resp.stderr || 'Kompilasi gagal.');
           const bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
           setState((s) => ({
             ...s,
@@ -3372,8 +3831,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               compiledBin: bin,
               espFlashOffset: resp.binOffset ?? s.hardware.espFlashOffset,
               customFileName: resp.fileName ?? null,
-              progress: { phase: 'DONE', pct: 100, message: `Kompilasi selesai (${resp.fileName ?? 'firmware'})` },
-              logs: [...s.hardware.logs, resp.stdout || 'Bridge compile OK'],
+              progress: {
+                phase: 'DONE',
+                pct: 100,
+                message: `Compile selesai (${via === 'ELECTRON_CLI' ? 'arduino-cli' : 'Bridge'}): ${resp.fileName ?? 'firmware'}`,
+              },
+              logs: [
+                ...s.hardware.logs,
+                resp.stdout || `Compile OK (${via === 'ELECTRON_CLI' ? 'arduino-cli tempatan' : 'Bridge'})`,
+              ],
             },
           }));
         } catch (err) {
@@ -3393,8 +3859,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const cur = stateRef.current;
         setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: true } }));
         try {
+          const selectedBrief = cur.hardware.usbDevices.find((d) => d.id === cur.hardware.selectedUsbPortId);
+
           if (mode === 'avr_blink_test') {
-            const port = activeUsbPortRef.current ?? (await requestUsbSerialPort());
+            const port =
+              activeUsbPortRef.current ??
+              getWebSerialPortById(cur.hardware.selectedUsbPortId) ??
+              (await requestAndRegisterUsbSerialPort(selectedBrief?.portPath || cur.hardware.bridgePort)).port;
             activeUsbPortRef.current = port;
             const parsed = parseIntelHex(getDiagnosticBlinkHex(selectedBoard));
             await flashAvrStk500v1WebSerial(port, parsed, cur.hardware.uploadBaud, (progress) =>
@@ -3405,7 +3876,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           if (mode === 'esp_probe_only') {
-            const port = activeUsbPortRef.current ?? (await requestUsbSerialPort());
+            const port =
+              activeUsbPortRef.current ??
+              getWebSerialPortById(cur.hardware.selectedUsbPortId) ??
+              (await requestAndRegisterUsbSerialPort(selectedBrief?.portPath || cur.hardware.bridgePort)).port;
             activeUsbPortRef.current = port;
             await readBoardMemoryWebSerial(port, selectedBoard, 115200, (progress) =>
               setState((s) => ({ ...s, hardware: { ...s.hardware, progress } }))
@@ -3414,21 +3888,33 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return;
           }
 
-          if (cur.hardware.firmwareSource === 'BRIDGE_DIRECT') {
-            const resp = await uploadViaArduinoCliBridge(
+          const nativeCliReady = await hasNativeElectronCli();
+          const targetPortPath = selectedBrief?.portPath || cur.hardware.bridgePort;
+          if (
+            cur.hardware.firmwareSource === 'BRIDGE_DIRECT' ||
+            (nativeCliReady && selectedBrief?.source === 'ELECTRON_OS' && targetPortPath)
+          ) {
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                progress: { phase: 'WRITE', pct: 60, message: `Memuat naik ke ${targetPortPath} melalui arduino-cli...` },
+              },
+            }));
+            const { resp } = await uploadViaNativeOrBridge(
               cur.hardware.bridgeUrl,
               selectedBoard,
               cur.files,
-              cur.hardware.bridgePort
+              targetPortPath
             );
-            if (!resp.success) throw new Error(resp.stderr || 'Upload Bridge gagal.');
+            if (!resp.success) throw new Error(resp.stderr || 'Muat naik gagal.');
             setState((s) => ({
               ...s,
               hardware: {
                 ...s.hardware,
                 isBusy: false,
-                progress: { phase: 'DONE', pct: 100, message: 'Dimuat naik melalui Bridge arduino-cli!' },
-                logs: [...s.hardware.logs, resp.stdout || 'Bridge upload OK'],
+                progress: { phase: 'DONE', pct: 100, message: `Muat naik ke ${targetPortPath} selesai!` },
+                logs: [...s.hardware.logs, resp.stdout || `Upload OK -> ${targetPortPath}`],
               },
             }));
             return;
@@ -3439,15 +3925,21 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           let offset = cur.hardware.espFlashOffset;
 
           if (cur.hardware.firmwareSource === 'BRIDGE' && !hex && !bin) {
-            const resp = await compileViaArduinoCliBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
-            if (!resp.success) throw new Error(resp.stderr || 'Kompilasi Bridge gagal.');
+            const { resp } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+            if (!resp.success) throw new Error(resp.stderr || 'Kompilasi gagal.');
             hex = resp.hex ?? null;
             bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
             offset = resp.binOffset ?? offset;
           }
 
-          const port = activeUsbPortRef.current ?? (await requestUsbSerialPort());
-          activeUsbPortRef.current = port;
+          let port =
+            activeUsbPortRef.current ??
+            getWebSerialPortById(cur.hardware.selectedUsbPortId);
+          if (!port) {
+            const picked = await requestAndRegisterUsbSerialPort(selectedBrief?.portPath || cur.hardware.bridgePort);
+            port = picked.port;
+            activeUsbPortRef.current = port;
+          }
 
           if (hex) {
             const parsed = parseIntelHex(hex);
@@ -3459,8 +3951,151 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               setState((s) => ({ ...s, hardware: { ...s.hardware, progress } }))
             );
           } else {
-            throw new Error('Tiada firmware .hex atau .bin. Gunakan Compile Bridge atau muat fail tempatan.');
+            throw new Error('Tiada firmware .hex atau .bin. Tekan Compile dahulu atau muatkan fail .hex/.bin.');
           }
+          setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: false } }));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              progress: { phase: 'ERROR', pct: 0, message: msg },
+              logs: [...s.hardware.logs, `ERR: ${msg}`],
+            },
+          }));
+        }
+      },
+      runVerifyCompileAndUpload: async () => {
+        setState((s) => ({
+          ...s,
+          hardware: {
+            ...s.hardware,
+            isBusy: true,
+            progress: { phase: 'SYNC', pct: 10, message: `1/3 Menyemak kod untuk ${selectedBoard.name}...` },
+            logs: [...s.hardware.logs, `[1/3 Semak] Memulakan semakan kod (${selectedBoard.name})...`],
+          },
+        }));
+
+        const verifyRes = verifyCode();
+        if (!verifyRes.success) {
+          const errMsg = verifyRes.errors[0]?.message ?? 'Terdapat ralat sintaks dalam kod.';
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              verifySnapshot: `${verifyRes.errors.length} error(s)`,
+              progress: { phase: 'ERROR', pct: 0, message: `Semak gagal: ${errMsg}` },
+              logs: [...s.hardware.logs, `ERR Semak: ${errMsg}`],
+            },
+          }));
+          return;
+        }
+
+        const cur = stateRef.current;
+        const selectedBrief = cur.hardware.usbDevices.find((d) => d.id === cur.hardware.selectedUsbPortId);
+        const nativeCliReady = await hasNativeElectronCli();
+        const targetPortPath = selectedBrief?.portPath || cur.hardware.bridgePort;
+
+        setState((s) => ({
+          ...s,
+          hardware: {
+            ...s.hardware,
+            verifySnapshot: `OK (${verifyRes.flashBytes} B)`,
+            progress: { phase: 'CONNECTING', pct: 35, message: `2/3 Mengompil kod (${selectedBoard.fqbn})...` },
+            logs: [...s.hardware.logs, `[2/3 Compile] Mengompil untuk ${selectedBoard.fqbn}...`],
+          },
+        }));
+
+        try {
+          if (nativeCliReady && selectedBrief?.source === 'ELECTRON_OS' && targetPortPath) {
+            const { resp } = await uploadViaNativeOrBridge(
+              cur.hardware.bridgeUrl,
+              selectedBoard,
+              cur.files,
+              targetPortPath
+            );
+            if (!resp.success) throw new Error(resp.stderr || 'Compile/Upload arduino-cli gagal.');
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                isBusy: false,
+                progress: { phase: 'DONE', pct: 100, message: `Selesai! Dimuat naik ke ${selectedBrief.label}` },
+                logs: [...s.hardware.logs, `[3/3 Upload OK] ${resp.stdout || targetPortPath}`],
+              },
+            }));
+            return;
+          }
+
+          let hex = cur.hardware.firmwareSource === 'FILE' ? cur.hardware.compiledHex : null;
+          let bin = cur.hardware.firmwareSource === 'FILE' ? cur.hardware.compiledBin : null;
+          let offset = cur.hardware.espFlashOffset;
+
+          if (!hex && !bin) {
+            const { resp, via } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+            if (!resp.success) throw new Error(resp.stderr || 'Kompilasi gagal.');
+            hex = resp.hex ?? null;
+            bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
+            offset = resp.binOffset ?? offset;
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                compiledHex: hex,
+                compiledBin: bin,
+                espFlashOffset: offset,
+                customFileName: resp.fileName ?? null,
+                progress: { phase: 'WRITE', pct: 60, message: `3/3 Memuat naik firmware (${via === 'ELECTRON_CLI' ? 'arduino-cli' : 'Bridge'})...` },
+                logs: [...s.hardware.logs, `[3/3 Upload] Firmware siap (${resp.fileName ?? 'hex/bin'}). Menghantar ke board...`],
+              },
+            }));
+          }
+
+          if (cur.hardware.firmwareSource === 'BRIDGE_DIRECT' && targetPortPath) {
+            const { resp } = await uploadViaNativeOrBridge(
+              cur.hardware.bridgeUrl,
+              selectedBoard,
+              cur.files,
+              targetPortPath
+            );
+            if (!resp.success) throw new Error(resp.stderr || 'Upload Bridge gagal.');
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                isBusy: false,
+                progress: { phase: 'DONE', pct: 100, message: `Selesai! Dimuat naik ke ${targetPortPath}` },
+                logs: [...s.hardware.logs, resp.stdout || `Upload OK -> ${targetPortPath}`],
+              },
+            }));
+            return;
+          }
+
+          let port =
+            activeUsbPortRef.current ??
+            getWebSerialPortById(stateRef.current.hardware.selectedUsbPortId);
+          if (!port) {
+            const picked = await requestAndRegisterUsbSerialPort(selectedBrief?.portPath || cur.hardware.bridgePort);
+            port = picked.port;
+            activeUsbPortRef.current = port;
+          }
+
+          if (hex) {
+            const parsed = parseIntelHex(hex);
+            await flashAvrStk500v1WebSerial(port, parsed, stateRef.current.hardware.uploadBaud, (progress) =>
+              setState((s) => ({ ...s, hardware: { ...s.hardware, progress } }))
+            );
+          } else if (bin) {
+            await flashEspSlipWebSerial(port, bin, offset, (progress) =>
+              setState((s) => ({ ...s, hardware: { ...s.hardware, progress } }))
+            );
+          } else {
+            throw new Error('Tiada output .hex/.bin terhasil selepas compile.');
+          }
+
           setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: false } }));
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -3514,12 +4149,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clearStatusMessage,
       persistCurrentSketch,
       applyPendingAction,
+      scanUsbPorts,
       showToast,
       appendSerialLine,
       handleWirelessEvent,
       recomputeStaticNetlist,
     ]
   );
+
+  importSimulatorFileRef.current = value.importSimulatorFile;
 
   // Keep includes list evaluated cleanly if helper needed anywhere
   void detectIncludesInCode;

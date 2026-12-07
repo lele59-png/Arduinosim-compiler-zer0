@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Code2,
   Columns2,
   Cpu,
@@ -12,6 +14,7 @@ import {
   HardDrive,
   Home,
   Keyboard,
+  LayoutGrid,
   Maximize2,
   Pause,
   Play,
@@ -44,6 +47,7 @@ export const IdeTopBar: React.FC = () => {
     selectedBoard,
     t,
     openMainMenuSection,
+    returnToMainWorkspace,
     setActiveModal,
     setShowTeaching,
     setShowKeyboardShortcuts,
@@ -68,11 +72,58 @@ export const IdeTopBar: React.FC = () => {
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [selectedMatchIdx, setSelectedMatchIdx] = useState(0);
   const [overviewOpen, setOverviewOpen] = useState(false);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
 
+  const toolbarScrollRef = useRef<HTMLDivElement | null>(null);
+  const dragScrollStateRef = useRef<{
+    active: boolean;
+    startX: number;
+    startScrollLeft: number;
+    moved: boolean;
+  }>({ active: false, startX: 0, startScrollLeft: 0, moved: false });
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const overviewContainerRef = useRef<HTMLDivElement | null>(null);
   const desktopInputRef = useRef<HTMLInputElement | null>(null);
   const mobileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const updateToolbarScrollButtons = useCallback(() => {
+    const el = toolbarScrollRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    const el = toolbarScrollRef.current;
+    if (!el) return;
+    updateToolbarScrollButtons();
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 2) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (delta !== 0) {
+        el.scrollLeft += delta;
+        e.preventDefault();
+        updateToolbarScrollButtons();
+      }
+    };
+    const onScroll = () => updateToolbarScrollButtons();
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('scroll', onScroll, { passive: true });
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateToolbarScrollButtons) : null;
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('scroll', onScroll);
+      ro?.disconnect();
+    };
+  }, [updateToolbarScrollButtons]);
+
+  const scrollToolbarBy = useCallback((dx: number) => {
+    const el = toolbarScrollRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dx, behavior: 'smooth' });
+  }, []);
 
   const projectOverview = useMemo(() => {
     let totalLines = 0;
@@ -321,8 +372,70 @@ export const IdeTopBar: React.FC = () => {
   };
 
   return (
-    <header className="shrink-0 w-full bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] px-2.5 py-1.5 flex items-center justify-between gap-2 select-none relative z-30">
-      <div className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar">
+    <header className="shrink-0 w-full min-w-0 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] px-2 py-1.5 flex items-center justify-between gap-1.5 select-none relative z-30">
+      <div className="flex-1 min-w-0 flex items-center gap-1 relative">
+        {canScrollLeft && (
+          <button
+            type="button"
+            onClick={() => scrollToolbarBy(-220)}
+            title={isMs ? 'Tatal bar alat ke kiri' : 'Scroll toolbar left'}
+            aria-label="Scroll toolbar left"
+            className="h-7 w-6 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] hover:border-teal-500 flex items-center justify-center shrink-0 shadow-xs cursor-pointer"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+        )}
+        <div
+          ref={toolbarScrollRef}
+          tabIndex={0}
+          aria-label={isMs ? 'Bar alat IDE (tatal tetikus / anak panah kiri-kanan)' : 'IDE Toolbar (scroll with wheel, drag, or arrow keys)'}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            const el = toolbarScrollRef.current;
+            if (!el) return;
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              scrollToolbarBy(140);
+            } else if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              scrollToolbarBy(-140);
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              el.scrollTo({ left: 0, behavior: 'smooth' });
+            } else if (e.key === 'End') {
+              e.preventDefault();
+              el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
+            }
+          }}
+          onPointerDown={(e) => {
+            if (e.button !== 0 || (e.target as HTMLElement).closest('button,input')) return;
+            const el = toolbarScrollRef.current;
+            if (!el) return;
+            dragScrollStateRef.current = {
+              active: true,
+              startX: e.clientX,
+              startScrollLeft: el.scrollLeft,
+              moved: false,
+            };
+          }}
+          onPointerMove={(e) => {
+            const st = dragScrollStateRef.current;
+            if (!st.active) return;
+            const dx = e.clientX - st.startX;
+            if (Math.abs(dx) > 4) st.moved = true;
+            if (st.moved && toolbarScrollRef.current) {
+              toolbarScrollRef.current.scrollLeft = st.startScrollLeft - dx;
+              updateToolbarScrollButtons();
+            }
+          }}
+          onPointerUp={() => {
+            dragScrollStateRef.current.active = false;
+          }}
+          onPointerCancel={() => {
+            dragScrollStateRef.current.active = false;
+          }}
+          className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar focus:outline-none focus-visible:ring-1 focus-visible:ring-teal-500 rounded-lg"
+        >
       {/* Main Menu Button */}
       <button
         type="button"
@@ -483,6 +596,18 @@ export const IdeTopBar: React.FC = () => {
         <span className="hidden lg:inline">{t.fullscreenLandscape}</span>
       </button>
 
+      </div>
+        {canScrollRight && (
+          <button
+            type="button"
+            onClick={() => scrollToolbarBy(220)}
+            title={isMs ? 'Tatal bar alat ke kanan' : 'Scroll toolbar right'}
+            aria-label="Scroll toolbar right"
+            className="h-7 w-6 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] hover:border-teal-500 flex items-center justify-center shrink-0 shadow-xs cursor-pointer"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
       {/* Find in Project (Global Sketch Search) */}
@@ -892,6 +1017,24 @@ export const IdeTopBar: React.FC = () => {
       </div>
 
       <div className="flex items-center gap-1 shrink-0 pl-1 border-l border-[var(--ide-border-subtle)]/70">
+        <button
+          type="button"
+          onClick={returnToMainWorkspace}
+          title={
+            isMs
+              ? 'Kembali ke Ruang Kerja Utama (Kod + Konsol + Simulator)'
+              : 'Return to Main Split View (Code + Console + Simulator)'
+          }
+          aria-label={isMs ? 'Paparan Utama' : 'Main Workspace'}
+          className={`h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer ${
+            state.paneView === 'SPLIT' && !state.serialHidden && !state.isFullscreenLandscape
+              ? 'text-teal-500 bg-teal-500/15'
+              : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+          }`}
+        >
+          <LayoutGrid className="w-4 h-4" />
+        </button>
+
         <button
           type="button"
           onClick={saveSimulatorToApk}

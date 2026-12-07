@@ -8,6 +8,31 @@ const IDB_NAME = 'arduinosim_droid_storage_db';
 const IDB_STORE = 'fs_handles';
 const ROOT_HANDLE_KEY = 'phone_storage_root';
 
+export interface ElectronFsBridge {
+  isElectron?: boolean;
+  getStorageInfo?: () => Promise<{ folderPath: string }>;
+  openProjectFile?: () => Promise<{
+    name: string;
+    path: string;
+    isBinary: boolean;
+    base64?: string;
+    text?: string;
+  } | null>;
+  openFolder?: () => Promise<{ folderPath: string }>;
+  listStorageSketches?: () => Promise<SavedSketch[]>;
+  writeStorageSketch?: (payload: {
+    fileName: string;
+    payload: string;
+    inoFileName?: string;
+    inoCode?: string;
+  }) => Promise<{ ok: boolean; fullPath: string }>;
+  deleteStorageSketch?: (fileName: string) => Promise<{ ok: boolean }>;
+  exportFile?: (payload: {
+    suggestedName: string;
+    content: string;
+  }) => Promise<{ canceled: boolean; fullPath?: string }>;
+}
+
 interface FsDirHandleLike {
   name: string;
   queryPermission?: (desc?: { mode?: 'read' | 'readwrite' }) => Promise<'granted' | 'denied' | 'prompt'>;
@@ -15,9 +40,17 @@ interface FsDirHandleLike {
   getDirectoryHandle: (name: string, options?: { create?: boolean }) => Promise<FsDirHandleLike>;
   getFileHandle: (name: string, options?: { create?: boolean }) => Promise<FsFileHandleLike>;
   removeEntry?: (name: string) => Promise<void>;
+  values?: () => AsyncIterable<FsEntryLike>;
+}
+
+interface FsEntryLike {
+  kind: 'file' | 'directory';
+  name: string;
+  getFile?: () => Promise<File>;
 }
 
 interface FsFileHandleLike {
+  getFile?: () => Promise<File>;
   createWritable: () => Promise<{
     write: (data: string) => Promise<void>;
     close: () => Promise<void>;
@@ -27,6 +60,18 @@ interface FsFileHandleLike {
 interface AndroidBridgeLike {
   saveToFolder?: (folder: string, fileName: string, content: string) => boolean | void;
   ensureFolder?: (folder: string) => boolean | void;
+}
+
+export function getElectronFs(): ElectronFsBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { electronFS?: ElectronFsBridge }).electronFS;
+}
+
+function isOpfsAvailable(): boolean {
+  if (typeof window !== 'undefined' && window.location?.protocol === 'file:') {
+    return false;
+  }
+  return typeof navigator !== 'undefined' && Boolean(navigator.storage?.getDirectory);
 }
 
 export function sanitizeSketchSlug(name: string): string {
@@ -99,10 +144,6 @@ async function ensureWritePermission(handle: FsDirHandleLike): Promise<boolean> 
   }
 }
 
-/**
- * Ensures the nested folder `Android/ArduinoSim Droid` exists inside a directory handle.
- * If user directly picked `Android` or `ArduinoSim Droid`, handles both smartly without duplicating.
- */
 async function resolveTargetFolderHandle(baseHandle: FsDirHandleLike): Promise<FsDirHandleLike> {
   const lower = baseHandle.name.trim().toLowerCase();
   if (lower === ARDUINOSIM_DROID_SUBFOLDER.toLowerCase()) {
@@ -115,14 +156,21 @@ async function resolveTargetFolderHandle(baseHandle: FsDirHandleLike): Promise<F
   return androidDir.getDirectoryHandle(ARDUINOSIM_DROID_SUBFOLDER, { create: true });
 }
 
-/**
- * Ensures the app's sandboxed Origin Private File System always creates `Android/ArduinoSim Droid`.
- */
 export async function ensureOpfsArduinoSimFolder(): Promise<boolean> {
+  const efs = getElectronFs();
+  if (efs?.getStorageInfo) {
+    try {
+      await efs.getStorageInfo();
+      return true;
+    } catch {
+      // fall through
+    }
+  }
   try {
-    if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return false;
-    const opfsRoot = (await navigator.storage.getDirectory()) as unknown as FsDirHandleLike;
-    await resolveTargetFolderHandle(opfsRoot);
+    if (isOpfsAvailable()) {
+      const opfsRoot = (await navigator.storage.getDirectory()) as unknown as FsDirHandleLike;
+      await resolveTargetFolderHandle(opfsRoot);
+    }
 
     const win = window as unknown as { AndroidStorageBridge?: AndroidBridgeLike };
     win.AndroidStorageBridge?.ensureFolder?.(ANDROID_STORAGE_PATH);
@@ -134,7 +182,7 @@ export async function ensureOpfsArduinoSimFolder(): Promise<boolean> {
 
 async function writeSketchToOpfs(fileName: string, payload: string, inoFileName?: string, inoCode?: string): Promise<void> {
   try {
-    if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return;
+    if (!isOpfsAvailable()) return;
     const opfsRoot = (await navigator.storage.getDirectory()) as unknown as FsDirHandleLike;
     const targetDir = await resolveTargetFolderHandle(opfsRoot);
 
@@ -154,11 +202,59 @@ async function writeSketchToOpfs(fileName: string, payload: string, inoFileName?
   }
 }
 
+export async function loadSavedSketchesFromStorageFolders(): Promise<SavedSketch[]> {
+  const efs = getElectronFs();
+  if (efs?.listStorageSketches) {
+    try {
+      const list = await efs.listStorageSketches();
+      if (Array.isArray(list)) return list;
+    } catch {
+      // ignore
+    }
+  }
+
+  const out: SavedSketch[] = [];
+  if (isOpfsAvailable()) {
+    try {
+      const opfsRoot = (await navigator.storage.getDirectory()) as unknown as FsDirHandleLike;
+      const targetDir = await resolveTargetFolderHandle(opfsRoot);
+      if (typeof targetDir.values === 'function') {
+        for await (const entry of targetDir.values()) {
+          if (entry.kind === 'file' && entry.name.toLowerCase().endsWith('.arduinosim.json') && entry.getFile) {
+            try {
+              const f = await entry.getFile();
+              const parsed = JSON.parse(await f.text()) as SavedSketch;
+              if (parsed && Array.isArray(parsed.files)) {
+                out.push({
+                  ...parsed,
+                  saveLocation: 'STORAGE_ARDUINOSIM',
+                  storagePath: `${ANDROID_STORAGE_PATH}/${entry.name}`,
+                });
+              }
+            } catch {
+              // ignore corrupt file
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore OPFS read failure
+    }
+  }
+  return out;
+}
+
 export async function removeSketchFromStorageFolders(sketchName: string): Promise<void> {
   const slug = sanitizeSketchSlug(sketchName);
   const fileName = `${slug}.arduinosim.json`;
+
+  const efs = getElectronFs();
+  if (efs?.deleteStorageSketch) {
+    await efs.deleteStorageSketch(fileName).catch(() => undefined);
+  }
+
   try {
-    if (typeof navigator !== 'undefined' && navigator.storage?.getDirectory) {
+    if (isOpfsAvailable()) {
       const opfsRoot = (await navigator.storage.getDirectory()) as unknown as FsDirHandleLike;
       const targetDir = await resolveTargetFolderHandle(opfsRoot);
       await targetDir.removeEntry?.(fileName);
@@ -179,19 +275,34 @@ export async function removeSketchFromStorageFolders(sketchName: string): Promis
 }
 
 export async function hasConnectedPhoneFolder(): Promise<boolean> {
+  const efs = getElectronFs();
+  if (efs?.isElectron) return true;
   const handle = await getSavedRootHandle();
   return Boolean(handle);
 }
 
-/**
- * Prompts user (when supported) to select their device Internal Storage / root folder,
- * then automatically creates `Android/ArduinoSim Droid/` inside it and saves the handle.
- */
 export async function connectAndCreatePhoneStorageFolder(): Promise<{
   connected: boolean;
   folderPath: string;
   error?: string;
 }> {
+  const efs = getElectronFs();
+  if (efs?.openFolder) {
+    try {
+      const info = await efs.openFolder();
+      return {
+        connected: true,
+        folderPath: info?.folderPath || ANDROID_STORAGE_PATH,
+      };
+    } catch (err) {
+      return {
+        connected: false,
+        folderPath: ANDROID_STORAGE_PATH,
+        error: err instanceof Error ? err.message : 'Folder error',
+      };
+    }
+  }
+
   await ensureOpfsArduinoSimFolder();
   const win = window as unknown as {
     showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite'; id?: string }) => Promise<FsDirHandleLike>;
@@ -235,13 +346,6 @@ export async function connectAndCreatePhoneStorageFolder(): Promise<{
   }
 }
 
-/**
- * Writes a simulator project file (.arduinosim.json + .ino) into `Android/ArduinoSim Droid`:
- * 1. Always writes to OPFS `Android/ArduinoSim Droid/`.
- * 2. Calls Android Native WebView bridge if present.
- * 3. Writes directly to connected phone directory handle if granted (or prompts if `promptIfUnlinked`).
- * 4. Falls back to browser download only if `allowDownloadFallback` is true and no directory handle exists.
- */
 export async function saveSketchToAndroidFolder(
   sketch: SavedSketch,
   options: { promptIfUnlinked?: boolean; allowDownloadFallback?: boolean } = {}
@@ -256,7 +360,29 @@ export async function saveSketchToAndroidFolder(
   const inoFileName = inoFile ? `${slug}.ino` : undefined;
   const payload = JSON.stringify(sketch, null, 2);
 
-  // 1. Always persist in OPFS Android/ArduinoSim Droid folder
+  // 0. Native Electron Documents/ArduinoSim Droid storage
+  const efs = getElectronFs();
+  if (efs?.writeStorageSketch) {
+    try {
+      const res = await efs.writeStorageSketch({
+        fileName,
+        payload,
+        inoFileName,
+        inoCode: inoFile?.content,
+      });
+      if (res?.ok) {
+        return {
+          mode: 'DEVICE_FOLDER',
+          fileName,
+          fullPath: res.fullPath,
+        };
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 1. Always persist in OPFS Android/ArduinoSim Droid folder (when origin supports OPFS)
   await writeSketchToOpfs(fileName, payload, inoFileName, inoFile?.content);
 
   // 2. Android WebView native bridge if available inside APK wrapper
@@ -318,6 +444,16 @@ export async function saveSketchToAndroidFolder(
 
   // 4. Explicit file save / download fallback when requested
   if (options.allowDownloadFallback) {
+    if (efs?.exportFile) {
+      const exp = await efs.exportFile({ suggestedName: fileName, content: payload });
+      if (!exp.canceled) {
+        return {
+          mode: 'DOWNLOAD',
+          fileName,
+          fullPath: exp.fullPath || `${ANDROID_STORAGE_PATH}/${fileName}`,
+        };
+      }
+    }
     if (typeof win.showSaveFilePicker === 'function') {
       const handle = await win.showSaveFilePicker({
         suggestedName: fileName,

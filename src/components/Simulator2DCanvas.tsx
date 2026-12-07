@@ -10,6 +10,7 @@ import {
   Crosshair,
   Grid3x3,
   Hand,
+  LayoutGrid,
   Maximize2,
   MoreHorizontal,
   Pencil,
@@ -144,11 +145,13 @@ export const Simulator2DCanvas: React.FC = () => {
     selectedBoard,
     t,
     setSimViewMode,
+    returnToMainWorkspace,
     toggleComponentLabels,
     addComponent,
     copyComponent,
     cutComponent,
     pasteComponent,
+    pasteComponentAt,
     duplicateComponent,
     moveComponent,
     snapComponentToHole,
@@ -210,6 +213,7 @@ export const Simulator2DCanvas: React.FC = () => {
 
   const [showPalette, setShowPalette] = useState(false);
   const [draggingPaletteDefId, setDraggingPaletteDefId] = useState<string | null>(null);
+  const draggingPaletteDefIdRef = useRef<string | null>(null);
   const [dropPreview, setDropPreview] = useState<{
     defId: string;
     x: number;
@@ -1419,6 +1423,36 @@ export const Simulator2DCanvas: React.FC = () => {
             redoCircuit();
             return;
           }
+          if (key === 'c' && !e.shiftKey && selectedCompId) {
+            e.preventDefault();
+            copyComponent(selectedCompId);
+            return;
+          }
+          if (key === 'x' && !e.shiftKey && selectedCompId) {
+            e.preventDefault();
+            cutComponent(selectedCompId);
+            setSelectedCompId(null);
+            setShowCompMenu(false);
+            return;
+          }
+          if (key === 'v' && !e.shiftKey && state.clipboardComponent) {
+            e.preventDefault();
+            const pastedId = pasteComponent();
+            if (pastedId) {
+              setSelectedCompId(pastedId);
+              setSelectedWireId(null);
+            }
+            return;
+          }
+          if (key === 'd' && !e.shiftKey && selectedCompId) {
+            e.preventDefault();
+            const dupId = duplicateComponent(selectedCompId);
+            if (dupId) {
+              setSelectedCompId(dupId);
+              setSelectedWireId(null);
+            }
+            return;
+          }
         }
 
         if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1465,10 +1499,14 @@ export const Simulator2DCanvas: React.FC = () => {
       window.removeEventListener('blur', onBlur);
     };
   }, [
+    copyComponent,
+    cutComponent,
+    duplicateComponent,
     editingNoteId,
     editingPropsCompId,
     inspectorCallout,
     noteMode,
+    pasteComponent,
     redoCircuit,
     removeComponent,
     removeNote,
@@ -1477,6 +1515,7 @@ export const Simulator2DCanvas: React.FC = () => {
     selectedNoteId,
     selectedWireId,
     state.activeModal,
+    state.clipboardComponent,
     state.pendingUnsavedAction,
     state.showHardwareUpload,
     state.showKeyboardShortcuts,
@@ -2152,6 +2191,16 @@ export const Simulator2DCanvas: React.FC = () => {
     }
   };
 
+  const isInsideBoardOrBreadboard = (wx: number, wy: number) =>
+    (wx >= BB_ORIGIN_X - 18 &&
+      wx <= BB_ORIGIN_X + BB_WIDTH + 18 &&
+      wy >= BB_ORIGIN_Y - 18 &&
+      wy <= BB_ORIGIN_Y + BB_HEIGHT + 18) ||
+    (wx >= BOARD_X - 24 &&
+      wx <= BOARD_X + BOARD_W + 24 &&
+      wy >= BOARD_Y - 24 &&
+      wy <= BOARD_Y + BOARD_H + 24);
+
   const handleContextMenu: React.MouseEventHandler<HTMLCanvasElement> = (e) => {
     e.preventDefault();
     if (wiringFromRef) {
@@ -2178,6 +2227,11 @@ export const Simulator2DCanvas: React.FC = () => {
       setSelectedWireId(wireId);
       setSelectedCompId(null);
       setSelectedNoteId(null);
+    } else if (!isInsideBoardOrBreadboard(wx, wy)) {
+      // Right-clicking outside the Breadboard & Microcontroller returns to Code + Below-Code + Simulator view
+      setContextMenu(null);
+      returnToMainWorkspace();
+      return;
     }
     setContextMenu({ x: sx, y: sy, worldX: wx, worldY: wy, compId, wireId, noteId });
   };
@@ -2234,6 +2288,7 @@ export const Simulator2DCanvas: React.FC = () => {
   const commitPaletteDropAtClient = useCallback(
     (defId: string, clientX: number, clientY: number) => {
       setDropPreview(null);
+      draggingPaletteDefIdRef.current = null;
       setDraggingPaletteDefId(null);
       const canvas = canvasRef.current;
       if (!canvas) return false;
@@ -2263,42 +2318,50 @@ export const Simulator2DCanvas: React.FC = () => {
     [addComponent, screenToWorld, snapGridEnabled, state.definitions]
   );
 
-  const isComponentDragEvent = (dt: DataTransfer) =>
-    dt.types.includes('application/x-arduinosim-component') ||
-    (dt.types.includes('text/plain') && Boolean(draggingPaletteDefId)) ||
-    Boolean(draggingPaletteDefId);
+  const isComponentDragEvent = (dt: DataTransfer) => {
+    const activeDragId = draggingPaletteDefIdRef.current ?? draggingPaletteDefId;
+    return (
+      dt.types.includes('application/x-arduinosim-component') ||
+      (dt.types.includes('text/plain') && Boolean(activeDragId)) ||
+      Boolean(activeDragId)
+    );
+  };
 
-  const handleCanvasDragEnter: React.DragEventHandler<HTMLCanvasElement> = (e) => {
+  const handleCanvasDragEnter: React.DragEventHandler<HTMLElement> = (e) => {
     if (!isComponentDragEvent(e.dataTransfer)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
   };
 
-  const handleCanvasDragOver: React.DragEventHandler<HTMLCanvasElement> = (e) => {
+  const handleCanvasDragOver: React.DragEventHandler<HTMLElement> = (e) => {
     if (!isComponentDragEvent(e.dataTransfer)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
-    if (draggingPaletteDefId) {
-      setDropPreview(computeDropPreview(draggingPaletteDefId, e.clientX, e.clientY));
+    const activeDragId = draggingPaletteDefIdRef.current ?? draggingPaletteDefId;
+    if (activeDragId) {
+      setDropPreview(computeDropPreview(activeDragId, e.clientX, e.clientY));
     }
   };
 
-  const handleCanvasDragLeave: React.DragEventHandler<HTMLCanvasElement> = (e) => {
+  const handleCanvasDragLeave: React.DragEventHandler<HTMLElement> = (e) => {
     if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
     setDropPreview(null);
   };
 
-  const handleCanvasDrop: React.DragEventHandler<HTMLCanvasElement> = (e) => {
+  const handleCanvasDrop: React.DragEventHandler<HTMLElement> = (e) => {
+    const activeDragId = draggingPaletteDefIdRef.current ?? draggingPaletteDefId;
     const droppedDefId =
       e.dataTransfer.getData('application/x-arduinosim-component') ||
       e.dataTransfer.getData('text/plain') ||
-      draggingPaletteDefId;
+      activeDragId;
     if (!droppedDefId) {
       setDropPreview(null);
+      draggingPaletteDefIdRef.current = null;
       setDraggingPaletteDefId(null);
       return;
     }
     e.preventDefault();
+    e.stopPropagation();
     commitPaletteDropAtClient(droppedDefId, e.clientX, e.clientY);
   };
 
@@ -2956,7 +3019,14 @@ export const Simulator2DCanvas: React.FC = () => {
       )}
 
       {/* Canvas + Component Palette Drawer */}
-      <div ref={containerRef} className="relative flex-1 min-h-0 overflow-hidden">
+      <div
+        ref={containerRef}
+        onDragEnter={handleCanvasDragEnter}
+        onDragOver={handleCanvasDragOver}
+        onDragLeave={handleCanvasDragLeave}
+        onDrop={handleCanvasDrop}
+        className="relative flex-1 min-h-0 overflow-hidden"
+      >
         <canvas
           ref={canvasRef}
           tabIndex={0}
@@ -2980,10 +3050,6 @@ export const Simulator2DCanvas: React.FC = () => {
           onTouchEnd={handleTouchEnd}
           onTouchCancel={handleTouchEnd}
           onContextMenu={handleContextMenu}
-          onDragEnter={handleCanvasDragEnter}
-          onDragOver={handleCanvasDragOver}
-          onDragLeave={handleCanvasDragLeave}
-          onDrop={handleCanvasDrop}
           className={`w-full h-full block touch-none focus:outline-none ${
             isPanning
               ? 'cursor-grabbing'
@@ -3009,10 +3075,10 @@ export const Simulator2DCanvas: React.FC = () => {
         {contextMenu && (
           <div
             style={{
-              left: Math.max(8, Math.min(contextMenu.x, Math.max(8, canvasSize.w - 185))),
-              top: Math.max(8, Math.min(contextMenu.y, Math.max(8, canvasSize.h - 190))),
+              left: Math.max(8, Math.min(contextMenu.x, Math.max(8, canvasSize.w - 205))),
+              top: Math.max(8, Math.min(contextMenu.y, Math.max(8, canvasSize.h - 260))),
             }}
-            className="absolute z-30 w-44 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-xl py-1 text-xs"
+            className="absolute z-30 w-48 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-xl py-1 text-xs"
           >
             {contextMenu.compId && (
               <>
@@ -3022,7 +3088,7 @@ export const Simulator2DCanvas: React.FC = () => {
                     setEditingPropsCompId(contextMenu.compId!);
                     setContextMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left font-semibold text-teal-600 dark:text-teal-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-1.5"
+                  className="w-full px-3 py-1.5 text-left font-semibold text-teal-600 dark:text-teal-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
                   <span>{isMs ? 'Sifat...' : 'Properties...'}</span>
@@ -3034,9 +3100,35 @@ export const Simulator2DCanvas: React.FC = () => {
                     copyComponent(contextMenu.compId!);
                     setContextMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer"
+                  className="w-full px-3 py-1.5 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
                 >
-                  Copy
+                  <ClipboardCopy className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Copy</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    cutComponent(contextMenu.compId!);
+                    setSelectedCompId(null);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
+                >
+                  <Scissors className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Cut</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!state.clipboardComponent}
+                  onClick={() => {
+                    const id = pasteComponentAt(contextMenu.worldX, contextMenu.worldY);
+                    if (id) setSelectedCompId(id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left disabled:opacity-40 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Paste</span>
                 </button>
                 <button
                   type="button"
@@ -3045,9 +3137,10 @@ export const Simulator2DCanvas: React.FC = () => {
                     if (id) setSelectedCompId(id);
                     setContextMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer"
+                  className="w-full px-3 py-1.5 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
                 >
-                  Duplicate
+                  <CopyPlus className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Duplicate</span>
                 </button>
                 <button
                   type="button"
@@ -3055,10 +3148,12 @@ export const Simulator2DCanvas: React.FC = () => {
                     rotateComponent(contextMenu.compId!);
                     setContextMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer"
+                  className="w-full px-3 py-1.5 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
                 >
-                  {t.rotateComponent}
+                  <RotateCw className="w-3.5 h-3.5 text-slate-400" />
+                  <span>{t.rotateComponent}</span>
                 </button>
+                <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
                 <button
                   type="button"
                   onClick={() => {
@@ -3066,9 +3161,10 @@ export const Simulator2DCanvas: React.FC = () => {
                     setSelectedCompId(null);
                     setContextMenu(null);
                   }}
-                  className="w-full px-3 py-1.5 text-left text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                  className="w-full px-3 py-1.5 text-left text-rose-500 hover:bg-rose-500/15 cursor-pointer flex items-center gap-2 font-semibold"
                 >
-                  {t.removeComponent}
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Padam' : t.removeComponent}</span>
                 </button>
               </>
             )}
@@ -3130,6 +3226,20 @@ export const Simulator2DCanvas: React.FC = () => {
             )}
             {!contextMenu.compId && !contextMenu.wireId && !contextMenu.noteId && (
               <>
+                {state.clipboardComponent && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = pasteComponentAt(contextMenu.worldX, contextMenu.worldY);
+                      if (id) setSelectedCompId(id);
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 text-left font-semibold text-sky-600 dark:text-sky-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5" />
+                    <span>{isMs ? 'Tampal (Paste) Di Sini' : 'Paste Here'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -3139,7 +3249,7 @@ export const Simulator2DCanvas: React.FC = () => {
                     setEditingNoteId(id);
                     setEditingNoteDraft('');
                   }}
-                  className="w-full px-3 py-1.5 text-left font-semibold text-amber-600 dark:text-amber-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-1.5"
+                  className="w-full px-3 py-1.5 text-left font-semibold text-amber-600 dark:text-amber-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
                 >
                   <StickyNote className="w-3.5 h-3.5" />
                   <span>{isMs ? 'Tambah Nota Di Sini' : 'Add Sticky Note Here'}</span>
@@ -3150,10 +3260,22 @@ export const Simulator2DCanvas: React.FC = () => {
                     setContextMenu(null);
                     void handleExportCircuitPng();
                   }}
-                  className="w-full px-3 py-1.5 text-left font-medium text-teal-600 dark:text-teal-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-1.5"
+                  className="w-full px-3 py-1.5 text-left font-medium text-teal-600 dark:text-teal-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
                 >
                   <Camera className="w-3.5 h-3.5" />
                   <span>{isMs ? 'Eksport Litar (PNG)' : 'Export Circuit (PNG)'}</span>
+                </button>
+                <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    returnToMainWorkspace();
+                  }}
+                  className="w-full px-3 py-1.5 text-left font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Kembali ke Kod + Simulator' : 'Return to Code + Simulator'}</span>
                 </button>
               </>
             )}
@@ -3488,6 +3610,7 @@ export const Simulator2DCanvas: React.FC = () => {
           <ComponentLibraryPane
             onClose={() => setShowPalette(false)}
             onDragComponentChange={(defId) => {
+              draggingPaletteDefIdRef.current = defId;
               setDraggingPaletteDefId(defId);
               if (!defId) setDropPreview(null);
             }}
