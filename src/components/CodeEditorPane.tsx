@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -27,6 +27,10 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import {
+  analyzeSymbolAndSyntaxDiagnostics,
+  type UnifiedDiagnosticItem,
+} from '../compiler/arduinoCompiler';
 import { getExpectedMainSketchFileName } from '../hardware/webSerialAndUploader';
 import { useIde } from '../state/useIdeStore';
 import { formatArduinoCode } from './arduinoCodeFormatter';
@@ -43,14 +47,27 @@ const BASE_AUTOCOMPLETE_WORDS = [
   'digitalRead(',
   'analogRead(',
   'analogWrite(',
+  'ledcAttach(',
+  'ledcWrite(',
   'dacWrite(',
   'delay(',
+  'delayMicroseconds(',
   'millis()',
+  'micros()',
+  'Serial.begin(115200);',
   'Serial.begin(9600);',
   'Serial.println(',
   'Serial.print(',
+  'Serial.printf(',
+  'Serial.available()',
+  'Serial.read()',
   'Wire.begin();',
+  'SPI.begin();',
   'WiFi.begin(',
+  'WiFi.mode(WIFI_STA);',
+  'WiFi.status() == WL_CONNECTED',
+  'WiFi.localIP()',
+  'ESP.restart();',
   'Servo',
   'LiquidCrystal_I2C',
   'Adafruit_SSD1306',
@@ -71,6 +88,7 @@ const BASE_AUTOCOMPLETE_WORDS = [
   'lcd.createChar(',
   'lcd.setCursor(',
   'PROGMEM',
+  'IRAM_ATTR',
   'HIGH',
   'LOW',
   'OUTPUT',
@@ -87,9 +105,327 @@ const BASE_AUTOCOMPLETE_WORDS = [
   'constrain(',
   'tone(',
   'noTone(',
+  'attachInterrupt(',
   'Pin(',
   'time.sleep(',
 ];
+
+interface EditorSuggestionItem {
+  label: string;
+  insertText: string;
+}
+
+interface EditorSuggestionContext {
+  triggerLabel: string;
+  replaceStart: number;
+  items: EditorSuggestionItem[];
+}
+
+const MEMBER_OPTIONS_BY_TYPE: Record<string, string[]> = {
+  Serial: [
+    'begin(115200);',
+    'println(',
+    'print(',
+    'printf(',
+    'available()',
+    'read()',
+    "readStringUntil('\\n')",
+    'write(',
+    'flush();',
+  ],
+  WiFi: [
+    'begin(ssid, password);',
+    'mode(WIFI_STA);',
+    'status() == WL_CONNECTED',
+    'localIP()',
+    'softAP(ssid, pass);',
+    'RSSI()',
+    'macAddress()',
+    'disconnect();',
+  ],
+  ESP: [
+    'restart();',
+    'getFreeHeap()',
+    'getChipModel()',
+    'getCpuFreqMHz()',
+    'deepSleep(1000000ULL);',
+  ],
+  Wire: [
+    'begin();',
+    'beginTransmission(0x3C);',
+    'write(',
+    'endTransmission();',
+    'requestFrom(addr, qty);',
+    'available()',
+    'read()',
+  ],
+  SPI: [
+    'begin();',
+    'beginTransaction(SPISettings(1000000, MSBFIRST, SPI_MODE0));',
+    'transfer(',
+    'endTransaction();',
+    'setFrequency(',
+  ],
+  Adafruit_SSD1306: [
+    'begin(SSD1306_SWITCHCAPVCC, 0x3C)',
+    'clearDisplay();',
+    'display();',
+    'setTextSize(1);',
+    'setTextColor(WHITE);',
+    'setCursor(0, 0);',
+    'println(',
+    'drawBitmap(',
+    'fillCircle(',
+    'drawRect(',
+  ],
+  TFT_eSPI: [
+    'init();',
+    'fillScreen(TFT_BLACK);',
+    'setTextColor(TFT_WHITE, TFT_BLACK);',
+    'setCursor(0, 0);',
+    'drawString(',
+    'drawRGBBitmap(',
+    'fillCircle(',
+    'drawRect(',
+  ],
+  LiquidCrystal_I2C: [
+    'init();',
+    'backlight();',
+    'clear();',
+    'setCursor(0, 0);',
+    'print(',
+    'createChar(',
+  ],
+  Servo: [
+    'attach(pin);',
+    'write(90);',
+    'writeMicroseconds(1500);',
+    'read()',
+    'attached()',
+    'detach();',
+  ],
+  DHT: [
+    'begin();',
+    'readTemperature()',
+    'readHumidity()',
+    'computeHeatIndex(t, h, false)',
+  ],
+  Adafruit_NeoPixel: [
+    'begin();',
+    'show();',
+    'clear();',
+    'setPixelColor(0, strip.Color(255, 0, 0));',
+    'setBrightness(50);',
+    'Color(255, 0, 0)',
+  ],
+  EEPROM: [
+    'begin(512);',
+    'read(0)',
+    'write(0, val);',
+    'commit();',
+    'get(0, data);',
+    'put(0, data);',
+  ],
+  Preferences: [
+    'begin("app", false);',
+    'putInt("key", 0);',
+    'getInt("key", 0)',
+    'putString("key", "val");',
+    'getString("key", "")',
+    'end();',
+  ],
+  WiFiClient: [
+    'connect(host, port)',
+    'connected()',
+    'available()',
+    'read()',
+    'print(',
+    'println(',
+    'stop();',
+  ],
+  PubSubClient: [
+    'setServer(broker, 1883);',
+    'setCallback(callback);',
+    'connect("esp32Client")',
+    'connected()',
+    'publish("topic", "msg");',
+    'subscribe("topic");',
+    'loop();',
+  ],
+  HTTPClient: [
+    'begin(url);',
+    'GET()',
+    'POST(payload)',
+    'getString()',
+    'end();',
+  ],
+  String: [
+    'length()',
+    'trim();',
+    'toInt()',
+    'toFloat()',
+    'c_str()',
+    'indexOf(',
+    'substring(',
+    'equals(',
+    'startsWith(',
+  ],
+  LittleFS: [
+    'begin(true)',
+    'open("/data.txt", "r")',
+    'open("/data.txt", "w")',
+    'exists("/data.txt")',
+    'remove("/data.txt")',
+  ],
+  SPIFFS: [
+    'begin(true)',
+    'open("/data.txt", "r")',
+    'exists("/data.txt")',
+    'format()',
+  ],
+  SD: [
+    'begin(SS)',
+    'open("/log.txt", FILE_WRITE)',
+    'exists("/log.txt")',
+    'mkdir("/logs")',
+  ],
+  File: [
+    'available()',
+    'read()',
+    'readString()',
+    'println(',
+    'print(',
+    'close();',
+    'size()',
+  ],
+  WebServer: [
+    'on("/", handleRoot);',
+    'begin();',
+    'handleClient();',
+    'send(200, "text/plain", "OK");',
+    'arg("plain")',
+  ],
+  BluetoothSerial: [
+    'begin("ESP32_BT");',
+    'available()',
+    'read()',
+    'println(',
+    'print(',
+    'hasClient()',
+  ],
+  JsonDocument: [
+    'clear();',
+    '["sensor"] = ',
+    'as<String>()',
+    'containsKey("key")',
+  ],
+  RTC_DS3231: [
+    'begin()',
+    'now()',
+    'lostPower()',
+    'adjust(DateTime(F(__DATE__), F(__TIME__)));',
+  ],
+  DateTime: [
+    'year()',
+    'month()',
+    'day()',
+    'hour()',
+    'minute()',
+    'second()',
+  ],
+  MFRC522: [
+    'PCD_Init();',
+    'PICC_IsNewCardPresent()',
+    'PICC_ReadCardSerial()',
+    'PICC_HaltA();',
+  ],
+  HX711: [
+    'begin(doutPin, sckPin);',
+    'is_ready()',
+    'tare();',
+    'get_units(10)',
+    'set_scale(',
+  ],
+  IPAddress: [
+    'toString()',
+  ],
+  std: [
+    'string',
+    'vector<',
+    'min(',
+    'max(',
+    'to_string(',
+  ],
+};
+
+const INSTANCE_NAME_TO_TYPE: Record<string, string> = {
+  Serial: 'Serial',
+  Serial1: 'Serial',
+  Serial2: 'Serial',
+  SerialBT: 'BluetoothSerial',
+  WiFi: 'WiFi',
+  ESP: 'ESP',
+  Wire: 'Wire',
+  Wire1: 'Wire',
+  SPI: 'SPI',
+  LittleFS: 'LittleFS',
+  SPIFFS: 'SPIFFS',
+  SD: 'SD',
+  display: 'Adafruit_SSD1306',
+  oled: 'Adafruit_SSD1306',
+  tft: 'TFT_eSPI',
+  lcd: 'LiquidCrystal_I2C',
+  servo: 'Servo',
+  myServo: 'Servo',
+  dht: 'DHT',
+  strip: 'Adafruit_NeoPixel',
+  pixels: 'Adafruit_NeoPixel',
+  EEPROM: 'EEPROM',
+  prefs: 'Preferences',
+  preferences: 'Preferences',
+  client: 'WiFiClient',
+  mqtt: 'PubSubClient',
+  http: 'HTTPClient',
+  server: 'WebServer',
+  doc: 'JsonDocument',
+  rtc: 'RTC_DS3231',
+  rfid: 'MFRC522',
+  mfrc522: 'MFRC522',
+  scale: 'HX711',
+  file: 'File',
+};
+
+const PAREN_ARGS_BY_CALLEE: Record<string, string[]> = {
+  pinMode: ['LED_BUILTIN, OUTPUT);', '2, OUTPUT);', '4, INPUT_PULLUP);', '13, INPUT);'],
+  digitalWrite: ['LED_BUILTIN, HIGH);', 'LED_BUILTIN, LOW);', '2, HIGH);', '2, LOW);'],
+  digitalRead: ['PIN_BTN) == LOW', '4)', '2)'],
+  analogRead: ['34)', 'A0)', '35)'],
+  analogWrite: ['2, 128);', '2, 255);', '2, 0);'],
+  ledcAttach: ['2, 5000, 8);', 'pin, freq, 8);'],
+  ledcWrite: ['2, 128);', '2, 255);', '2, 0);'],
+  delay: ['1000);', '500);', '100);', '10);'],
+  delayMicroseconds: ['10);', '50);', '100);'],
+  'Serial.begin': ['115200);', '9600);', '57600);', '38400);'],
+  'Serial.println': ['"Siap!");', 'analogRead(A0));', 'WiFi.localIP());', 'millis());'],
+  'Serial.print': ['"Nilai: ");', 'val);'],
+  'WiFi.begin': ['"NamaWiFi", "KataLaluan");', 'ssid, password);'],
+  'Wire.begin': ['21, 22);', ');'],
+  if: [
+    'Serial.available() > 0)',
+    'digitalRead(PIN) == LOW)',
+    'WiFi.status() == WL_CONNECTED)',
+    'millis() - prevMs >= 1000)',
+  ],
+  while: [
+    'WiFi.status() != WL_CONNECTED)',
+    'Serial.available() > 0)',
+    'true)',
+  ],
+  for: [
+    'int i = 0; i < 10; i++)',
+    'int i = 0; i <= 255; i += 5)',
+  ],
+};
 
 function tokenClassName(type: HighlightTokenType): string {
   switch (type) {
@@ -441,15 +777,77 @@ export const CodeEditorPane: React.FC = () => {
     };
   }, []);
 
-  const { cursorLine, cursorCol, wordPrefix } = useMemo(() => {
+  const { cursorLine, cursorCol } = useMemo(() => {
     const pos = Math.max(0, Math.min(code.length, cursorPos));
     const before = code.slice(0, pos);
     const ln = (before.match(/\n/g)?.length ?? 0) + 1;
     const lastNl = before.lastIndexOf('\n');
     const col = pos - lastNl;
-    const m = before.match(/[A-Za-z_#][A-Za-z0-9_.<]*$/);
-    return { cursorLine: ln, cursorCol: col, wordPrefix: m ? m[0] : '' };
+    return { cursorLine: ln, cursorCol: col };
   }, [code, cursorPos]);
+
+  const { declaredVarTypes, sketchUserSymbols } = useMemo(() => {
+    const map: Record<string, string> = { ...INSTANCE_NAME_TO_TYPE };
+    const symbols = new Set<string>();
+    const combinedCode = state.files.map((f) => f.content).join('\n');
+    const typePattern =
+      /\b(Servo|LiquidCrystal_I2C|LiquidCrystal|Adafruit_SSD1306|Adafruit_ILI9341|Adafruit_ST7735|TFT_eSPI|DHT|Adafruit_NeoPixel|Preferences|WiFiClient|PubSubClient|HTTPClient|WebServer|BluetoothSerial|HardwareSerial|JsonDocument|StaticJsonDocument|RTC_DS3231|MFRC522|HX711|File|IPAddress|String)\s+([A-Za-z_][A-Za-z0-9_]*)\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = typePattern.exec(combinedCode)) !== null) {
+      const rawType = m[1];
+      const varName = m[2];
+      symbols.add(varName);
+      if (rawType === 'HardwareSerial') map[varName] = 'Serial';
+      else if (rawType === 'LiquidCrystal') map[varName] = 'LiquidCrystal_I2C';
+      else if (rawType === 'Adafruit_ILI9341' || rawType === 'Adafruit_ST7735') map[varName] = 'TFT_eSPI';
+      else if (rawType === 'StaticJsonDocument') map[varName] = 'JsonDocument';
+      else map[varName] = rawType;
+    }
+
+    const defOrFnPattern =
+      /(?:^\s*#define\s+([A-Za-z_][A-Za-z0-9_]{2,})|\b(?:void|int|float|double|bool|boolean|String|long|uint8_t|uint16_t|uint32_t)\s+([A-Za-z_][A-Za-z0-9_]{2,})\s*\()/gm;
+    while ((m = defOrFnPattern.exec(combinedCode)) !== null) {
+      const name = m[1] || m[2];
+      if (name && name !== 'setup' && name !== 'loop') {
+        symbols.add(m[2] ? `${name}(` : name);
+      }
+    }
+
+    return { declaredVarTypes: map, sketchUserSymbols: Array.from(symbols).slice(0, 40) };
+  }, [state.files]);
+
+  const installedHeaderNames = useMemo(() => {
+    const installedFromMgr = state.libraries.flatMap((lib) => (lib.installed ? lib.headers : []));
+    const baseHeaders = [
+      'Arduino.h',
+      'WiFi.h',
+      'Wire.h',
+      'SPI.h',
+      'HTTPClient.h',
+      'WebServer.h',
+      'LittleFS.h',
+      'SPIFFS.h',
+      'SD.h',
+      'EEPROM.h',
+      'Preferences.h',
+      'BluetoothSerial.h',
+      'Servo.h',
+      'ESP32Servo.h',
+      'LiquidCrystal_I2C.h',
+      'Adafruit_SSD1306.h',
+      'Adafruit_GFX.h',
+      'TFT_eSPI.h',
+      'DHT.h',
+      'Adafruit_NeoPixel.h',
+      'ArduinoJson.h',
+      'RTClib.h',
+      'MFRC522.h',
+      'FastLED.h',
+      'OneWire.h',
+      'DallasTemperature.h',
+    ];
+    return Array.from(new Set([...installedFromMgr, ...baseHeaders]));
+  }, [state.libraries]);
 
   const dynamicAutocompleteWords = useMemo(() => {
     const libSuggestions: string[] = [];
@@ -463,25 +861,377 @@ export const CodeEditorPane: React.FC = () => {
         if (cleanCls) libSuggestions.push(cleanCls);
       }
     });
-    return Array.from(new Set([...BASE_AUTOCOMPLETE_WORDS, ...libSuggestions]));
-  }, [state.libraries]);
+    return Array.from(new Set([...sketchUserSymbols, ...BASE_AUTOCOMPLETE_WORDS, ...libSuggestions]));
+  }, [sketchUserSymbols, state.libraries]);
 
-  const suggestions = useMemo(() => {
-    if (wordPrefix.length < 2) return [];
-    const low = wordPrefix.toLowerCase();
-    return dynamicAutocompleteWords
-      .filter((w) => w.toLowerCase().startsWith(low) && w.toLowerCase() !== low)
-      .slice(0, 7);
-  }, [dynamicAutocompleteWords, wordPrefix]);
+  const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState(0);
 
-  const fileErrors = useMemo(() => {
+  const suggestionContext = useMemo<EditorSuggestionContext | null>(() => {
+    const pos = Math.max(0, Math.min(code.length, cursorPos));
+    const before = code.slice(0, pos);
+    const after = code.slice(pos);
+    const currentLineStart = before.lastIndexOf('\n') + 1;
+    const lineBeforeCursor = before.slice(currentLineStart);
+
+    if (isPython) {
+      const pyImportMatch = lineBeforeCursor.match(/(?:^|\s)(?:from\s+machine\s+import|import)\s*([A-Za-z0-9_]*)$/);
+      if (pyImportMatch) {
+        const typed = pyImportMatch[1].toLowerCase();
+        const pyMods = ['machine', 'time', 'Pin', 'PWM', 'ADC', 'I2C', 'SPI', 'network', 'dht', 'neopixel'];
+        const items = pyMods
+          .filter((m) => !typed || m.toLowerCase().startsWith(typed))
+          .slice(0, 7)
+          .map((m) => ({ label: m, insertText: m }));
+        if (items.length > 0) {
+          return {
+            triggerLabel: 'MicroPython import',
+            replaceStart: pos - pyImportMatch[1].length,
+            items,
+          };
+        }
+      }
+      const pyDotMatch = lineBeforeCursor.match(/([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]*)$/);
+      if (pyDotMatch) {
+        const [, objName, prefix] = pyDotMatch;
+        const mapByObj: Record<string, string[]> = {
+          time: ['sleep(1)', 'sleep_ms(500)', 'ticks_ms()', 'ticks_diff('],
+          machine: ['Pin(', 'PWM(', 'ADC(', 'I2C(', 'reset()'],
+          Pin: ['OUT', 'IN', 'PULL_UP'],
+          led: ['on()', 'off()', 'value(1)', 'value(0)', 'toggle()'],
+          pwm: ['freq(5000)', 'duty_u16(32768)', 'deinit()'],
+          adc: ['read_u16()', 'read()'],
+        };
+        const opts = mapByObj[objName] ?? ['on()', 'off()', 'value(', 'read()', 'sleep('];
+        const low = prefix.toLowerCase();
+        const items = opts
+          .filter((o) => !low || o.toLowerCase().startsWith(low))
+          .slice(0, 7)
+          .map((o) => ({ label: `.${o}`, insertText: o }));
+        if (items.length > 0) {
+          return {
+            triggerLabel: `${objName}.`,
+            replaceStart: pos - prefix.length,
+            items,
+          };
+        }
+      }
+    }
+
+    // 1. #include <...> angle bracket symbol
+    const incAngleMatch = lineBeforeCursor.match(/#\s*include\s*<([^>\n]*)$/);
+    if (incAngleMatch) {
+      const typed = incAngleMatch[1].trim().toLowerCase();
+      const hasClosingAngle = after.startsWith('>');
+      const startsWithHits = installedHeaderNames.filter((h) => !typed || h.toLowerCase().startsWith(typed));
+      const containsHits = typed
+        ? installedHeaderNames.filter(
+            (h) => !h.toLowerCase().startsWith(typed) && h.toLowerCase().includes(typed)
+          )
+        : [];
+      const filtered = [...startsWithHits, ...containsHits]
+        .slice(0, 8)
+        .map((h) => ({ label: `<${h}>`, insertText: hasClosingAngle ? h : `${h}>` }));
+      if (filtered.length > 0) {
+        return {
+          triggerLabel: isMs ? "Simbol '#include <'" : "Symbol '#include <'",
+          replaceStart: pos - incAngleMatch[1].length,
+          items: filtered,
+        };
+      }
+    }
+
+    // 2. #include "..." quote symbol for local header tabs
+    const incQuoteMatch = lineBeforeCursor.match(/#\s*include\s*"([^"\n]*)$/);
+    if (incQuoteMatch) {
+      const typed = incQuoteMatch[1].trim().toLowerCase();
+      const hasClosingQuote = after.startsWith('"');
+      const localHeaders = state.files
+        .map((f) => f.name)
+        .filter((n) => /\.(h|hpp)$/i.test(n) && (!typed || n.toLowerCase().includes(typed)))
+        .slice(0, 6)
+        .map((h) => ({ label: `"${h}"`, insertText: hasClosingQuote ? h : `${h}"` }));
+      if (localHeaders.length > 0) {
+        return {
+          triggerLabel: isMs ? 'Simbol \'"\'' : 'Symbol \'"\'',
+          replaceStart: pos - incQuoteMatch[1].length,
+          items: localHeaders,
+        };
+      }
+    }
+
+    // 2b. #include followed by space (before '<' or '"' is typed)
+    const incSpaceMatch = lineBeforeCursor.match(/^\s*#\s*include\s+([A-Za-z0-9_.]*)$/);
+    if (incSpaceMatch) {
+      const typed = incSpaceMatch[1].toLowerCase();
+      const localItems = state.files
+        .map((f) => f.name)
+        .filter((n) => /\.(h|hpp)$/i.test(n) && (!typed || n.toLowerCase().includes(typed)))
+        .slice(0, 3)
+        .map((h) => ({ label: `"${h}"`, insertText: `"${h}"` }));
+      const sysItems = installedHeaderNames
+        .filter((h) => !typed || h.toLowerCase().includes(typed))
+        .slice(0, 8)
+        .map((h) => ({ label: `<${h}>`, insertText: `<${h}>` }));
+      const combined = [...localItems, ...sysItems].slice(0, 8);
+      if (combined.length > 0) {
+        return {
+          triggerLabel: '#include',
+          replaceStart: pos - incSpaceMatch[1].length,
+          items: combined,
+        };
+      }
+    }
+
+    // 3. Preprocessor '#' symbol
+    const hashMatch = lineBeforeCursor.match(/^\s*(#[A-Za-z_]*)$/);
+    if (hashMatch) {
+      const typed = hashMatch[1].toLowerCase();
+      const hashOptions = [
+        '#include <Arduino.h>',
+        '#include <WiFi.h>',
+        '#include <Wire.h>',
+        '#include <SPI.h>',
+        '#define LED_PIN 2',
+        '#ifdef ESP32',
+        '#ifndef HEADER_H',
+        '#endif',
+        ...installedHeaderNames.slice(0, 8).map((h) => `#include <${h}>`),
+      ];
+      const uniqueHash = Array.from(new Set(hashOptions))
+        .filter((opt) => opt.toLowerCase().startsWith(typed))
+        .slice(0, 8)
+        .map((opt) => ({ label: opt, insertText: opt }));
+      if (uniqueHash.length > 0) {
+        return {
+          triggerLabel: isMs ? "Simbol '#'" : "Symbol '#'",
+          replaceStart: pos - hashMatch[1].length,
+          items: uniqueHash,
+        };
+      }
+    }
+
+    // 4. Chained call member access: e.g. WiFi.localIP(). or Serial.readString().
+    const chainedMatch = lineBeforeCursor.match(/([A-Za-z_][A-Za-z0-9_.]*)\([^)\n]*\)\s*\.([A-Za-z0-9_]*)$/);
+    if (chainedMatch) {
+      const [, callee, memberPrefix] = chainedMatch;
+      const chainType =
+        callee.endsWith('localIP')
+          ? 'IPAddress'
+          : callee.endsWith('now')
+          ? 'DateTime'
+          : callee.endsWith('open')
+          ? 'File'
+          : 'String';
+      const candidates = MEMBER_OPTIONS_BY_TYPE[chainType] ?? MEMBER_OPTIONS_BY_TYPE.String;
+      const lowPrefix = memberPrefix.toLowerCase();
+      const items = candidates
+        .filter((c) => !lowPrefix || c.toLowerCase().startsWith(lowPrefix))
+        .slice(0, 7)
+        .map((c) => ({ label: `.${c}`, insertText: c }));
+      if (items.length > 0) {
+        return {
+          triggerLabel: `${callee}().`,
+          replaceStart: pos - memberPrefix.length,
+          items,
+        };
+      }
+    }
+
+    // 4b. Member / scope symbols: '.', '->', '::'
+    const memberMatch = lineBeforeCursor.match(/([A-Za-z_][A-Za-z0-9_]*)\s*(\.|->|::)([A-Za-z0-9_]*)$/);
+    if (memberMatch) {
+      const [, objName, op, memberPrefix] = memberMatch;
+      const mappedType = declaredVarTypes[objName] ?? objName;
+      const candidates =
+        MEMBER_OPTIONS_BY_TYPE[mappedType] ??
+        MEMBER_OPTIONS_BY_TYPE[objName] ??
+        ['begin();', 'available()', 'read()', 'write(', 'print(', 'println(', 'length()', 'clear();'];
+      const lowPrefix = memberPrefix.toLowerCase();
+      const items = candidates
+        .filter((c) => !lowPrefix || c.toLowerCase().startsWith(lowPrefix))
+        .slice(0, 8)
+        .map((c) => ({ label: `${op}${c}`, insertText: c }));
+      if (items.length > 0) {
+        return {
+          triggerLabel: `${objName}${op}`,
+          replaceStart: pos - memberPrefix.length,
+          items,
+        };
+      }
+    }
+
+    // 5. Function / statement opening parenthesis '('
+    const parenMatch = lineBeforeCursor.match(/([A-Za-z_][A-Za-z0-9_.]*)\s*\(\s*$/);
+    if (parenMatch) {
+      const callee = parenMatch[1];
+      const known =
+        PAREN_ARGS_BY_CALLEE[callee] ??
+        PAREN_ARGS_BY_CALLEE[callee.split('.').pop() || ''] ??
+        ['HIGH', 'LOW', 'OUTPUT', 'INPUT', 'INPUT_PULLUP', 'LED_BUILTIN', 'true', 'false'];
+      return {
+        triggerLabel: `${callee}(`,
+        replaceStart: pos,
+        items: known.slice(0, 7).map((arg) => ({ label: arg, insertText: arg })),
+      };
+    }
+
+    // 6. Comparison / logical / shift / assignment / brace / bracket symbols right before cursor
+    const opMatch = lineBeforeCursor.match(/(===|!==|==|!=|&&|\|\||<<|>>|<=|>=|=|\{|\[)\s*$/);
+    if (opMatch) {
+      const sym = opMatch[1];
+      let opts: string[] = [];
+      if (sym === '==' || sym === '!=') {
+        opts = ['HIGH', 'LOW', 'WL_CONNECTED', '0', 'true', 'false', 'nullptr'];
+      } else if (sym === '=') {
+        opts = ['HIGH;', 'LOW;', '0;', 'true;', 'false;', 'digitalRead(', 'analogRead(', 'millis();'];
+      } else if (sym === '&&' || sym === '||') {
+        opts = [
+          'digitalRead(PIN) == LOW',
+          'Serial.available() > 0',
+          'WiFi.status() == WL_CONNECTED',
+          'millis() - lastMs >= 1000',
+        ];
+      } else if (sym === '<<' || sym === '>>') {
+        opts = ['1', '4', '8', '16', '(1 << 0)'];
+      } else if (sym === '<=' || sym === '>=') {
+        opts = ['0', '10', '255', '1023', '4095', '1000'];
+      } else if (sym === '{') {
+        opts = ['\n  // kod anda\n}', 'HIGH, LOW', '0, 1, 2, 3'];
+      } else if (sym === '[') {
+        opts = ['0]', 'i]', 'sizeof(arr) / sizeof(arr[0])'];
+      }
+      if (opts.length > 0) {
+        return {
+          triggerLabel: isMs ? `Simbol '${sym}'` : `Symbol '${sym}'`,
+          replaceStart: pos,
+          items: opts.slice(0, 7).map((o) => ({
+            label: o.replace(/\n/g, ' '),
+            insertText: o,
+          })),
+        };
+      }
+    }
+
+    // 7. Standard identifier prefix (>= 2 chars)
+    const idMatch = before.match(/[A-Za-z_#][A-Za-z0-9_.<]*$/);
+    const prefix = idMatch ? idMatch[0] : '';
+    if (prefix.length >= 2) {
+      const low = prefix.toLowerCase();
+      const items = dynamicAutocompleteWords
+        .filter((w) => w.toLowerCase().startsWith(low) && w.toLowerCase() !== low)
+        .slice(0, 7)
+        .map((w) => ({ label: w, insertText: w }));
+      if (items.length > 0) {
+        return {
+          triggerLabel: t.autocompleteHint,
+          replaceStart: pos - prefix.length,
+          items,
+        };
+      }
+    }
+
+    return null;
+  }, [
+    code,
+    cursorPos,
+    declaredVarTypes,
+    dynamicAutocompleteWords,
+    installedHeaderNames,
+    isMs,
+    isPython,
+    state.files,
+    t.autocompleteHint,
+  ]);
+
+  useEffect(() => {
+    setSelectedSuggestionIdx(0);
+  }, [suggestionContext?.triggerLabel, suggestionContext?.items[0]?.label]);
+
+  const applySuggestionItem = useCallback(
+    (sugg: EditorSuggestionItem) => {
+      if (!suggestionContext) return;
+      const ta = textareaRef.current;
+      const curPos = ta?.selectionStart ?? cursorPos;
+      const start = Math.max(0, Math.min(curPos, suggestionContext.replaceStart));
+      const next = `${code.slice(0, start)}${sugg.insertText}${code.slice(curPos)}`;
+      applyCodeUpdate(next, start + sugg.insertText.length);
+      ta?.focus();
+    },
+    [applyCodeUpdate, code, cursorPos, suggestionContext]
+  );
+
+  const deferredFilesForDiag = useDeferredValue(state.files);
+  const liveDiagnostics = useMemo(
+    () =>
+      analyzeSymbolAndSyntaxDiagnostics(
+        deferredFilesForDiag,
+        selectedBoard,
+        state.libraries,
+        state.lang
+      ),
+    [deferredFilesForDiag, selectedBoard, state.libraries, state.lang]
+  );
+
+  const fileDiagnostics = useMemo<UnifiedDiagnosticItem[]>(() => {
     const name = activeFile?.name ?? '';
-    return (state.compileResult?.errors ?? []).filter(
-      (e) => e.file === name || e.file === 'sketch'
+    const merged: UnifiedDiagnosticItem[] = liveDiagnostics.items.filter(
+      (item) => item.file === name || item.file === 'sketch'
     );
-  }, [activeFile?.name, state.compileResult?.errors]);
+    const seen = new Set(merged.map((m) => `${m.line}:${m.message}`));
 
-  const errorLineSet = useMemo(() => new Set(fileErrors.map((e) => e.line)), [fileErrors]);
+    for (const e of state.compileResult?.errors ?? []) {
+      if ((e.file === name || e.file === 'sketch') && !seen.has(`${e.line}:${e.message}`)) {
+        seen.add(`${e.line}:${e.message}`);
+        merged.push({
+          id: `comp_err_${e.line}_${e.message}`,
+          category: 'SYNTAX',
+          severity: 'error',
+          file: e.file,
+          line: e.line,
+          column: e.column,
+          title: isMs ? 'Ralat Kompilasi' : 'Compile Error',
+          message: e.message,
+        });
+      }
+    }
+    for (const w of state.compileResult?.warnings ?? []) {
+      if ((w.file === name || w.file === 'sketch') && !seen.has(`${w.line}:${w.message}`)) {
+        seen.add(`${w.line}:${w.message}`);
+        merged.push({
+          id: `comp_warn_${w.line}_${w.message}`,
+          category: 'OTHER',
+          severity: 'warning',
+          file: w.file,
+          line: w.line,
+          column: w.column,
+          title: isMs ? 'Amaran Logik' : 'Logic Warning',
+          message: w.message,
+        });
+      }
+    }
+    return merged;
+  }, [activeFile?.name, isMs, liveDiagnostics.items, state.compileResult?.errors, state.compileResult?.warnings]);
+
+  const { lineDiagnosticsMap, errorLineSet, warningLineSet, topDiagnostic } = useMemo(() => {
+    const byLine = new Map<number, UnifiedDiagnosticItem[]>();
+    const errs = new Set<number>();
+    const warns = new Set<number>();
+    for (const d of fileDiagnostics) {
+      const ln = Math.max(1, d.line);
+      const list = byLine.get(ln) ?? [];
+      list.push(d);
+      byLine.set(ln, list);
+      if (d.severity === 'error') errs.add(ln);
+      else warns.add(ln);
+    }
+    const firstErr = fileDiagnostics.find((d) => d.severity === 'error') ?? fileDiagnostics[0] ?? null;
+    return {
+      lineDiagnosticsMap: byLine,
+      errorLineSet: errs,
+      warningLineSet: warns,
+      topDiagnostic: firstErr,
+    };
+  }, [fileDiagnostics]);
 
   const foldableEnds = useMemo(() => {
     const map = new Map<number, number>();
@@ -700,7 +1450,7 @@ export const CodeEditorPane: React.FC = () => {
                     )}
                   </>
                 )}
-                {!tab.name.toLowerCase().endsWith('.ino') && state.files.length > 1 && !isEditing && (
+                {idx > 0 && state.files.length > 1 && !isEditing && (
                   <button
                     type="button"
                     onClick={(e) => {
@@ -744,6 +1494,34 @@ export const CodeEditorPane: React.FC = () => {
           className="h-7 w-7 rounded flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
         >
           <Redo2 className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            const ta = textareaRef.current;
+            const start = ta?.selectionStart ?? cursorPos;
+            const end = ta?.selectionEnd ?? start;
+            if (end > start && code.slice(start, end).includes('\n')) {
+              const blockStart = code.lastIndexOf('\n', start - 1) + 1;
+              const rawEnd = code[end - 1] === '\n' ? end - 1 : end;
+              const lineEndIdx = code.indexOf('\n', rawEnd);
+              const blockEnd = lineEndIdx === -1 ? code.length : lineEndIdx;
+              const blockLines = code.slice(blockStart, blockEnd).split('\n');
+              const indented = blockLines.map((ln) => `  ${ln}`).join('\n');
+              const next = `${code.slice(0, blockStart)}${indented}${code.slice(blockEnd)}`;
+              applyCodeUpdate(next, end + blockLines.length * 2);
+            } else {
+              const next = `${code.slice(0, start)}  ${code.slice(end)}`;
+              applyCodeUpdate(next, start + 2);
+            }
+            ta?.focus();
+          }}
+          title={isMs ? 'Masuk Tab Inden (Tab / Shift+Tab)' : 'Insert Tab Indent (Tab / Shift+Tab)'}
+          className="h-7 px-2 rounded flex items-center justify-center text-[11px] font-mono-code font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
+        >
+          <span>⇥ Tab</span>
         </button>
 
         <button
@@ -1030,16 +1808,25 @@ export const CodeEditorPane: React.FC = () => {
         </div>
       )}
 
-      {/* First Error Banner */}
-      {fileErrors.length > 0 && (
+      {/* Live Syntax & Compiler Diagnostic Banner */}
+      {topDiagnostic && (
         <button
           type="button"
-          onClick={() => jumpToCodeLine(fileErrors[0].line)}
-          className="shrink-0 w-full px-3 py-1 bg-rose-500/15 border-b border-rose-500/30 text-rose-500 flex items-center gap-2 text-xs font-mono-code text-left cursor-pointer"
+          onClick={() => jumpToCodeLine(topDiagnostic.line)}
+          title={topDiagnostic.exampleFix ? `${isMs ? 'Contoh:' : 'Fix:'} ${topDiagnostic.exampleFix}` : undefined}
+          className={`shrink-0 w-full px-3 py-1 border-b flex items-center gap-2 text-xs font-mono-code text-left cursor-pointer ${
+            topDiagnostic.severity === 'error'
+              ? 'bg-rose-500/15 border-rose-500/30 text-rose-500'
+              : 'bg-amber-500/15 border-amber-500/30 text-amber-600 dark:text-amber-400'
+          }`}
         >
-          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          {topDiagnostic.severity === 'error' ? (
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          )}
           <span className="truncate">
-            {t.errorAtLine} {fileErrors[0].line}: {fileErrors[0].message}
+            {t.errorAtLine} {topDiagnostic.line}: [{topDiagnostic.title}] {topDiagnostic.message}
           </span>
         </button>
       )}
@@ -1189,7 +1976,7 @@ export const CodeEditorPane: React.FC = () => {
         {showLineNumbers && (
           <div
             ref={gutterRef}
-            className="w-12 shrink-0 bg-[var(--syntax-gutter-bg)] border-r border-[var(--ide-border-subtle)] py-2 select-none overflow-hidden font-mono-code"
+            className="w-14 shrink-0 bg-[var(--syntax-gutter-bg)] border-r border-[var(--ide-border-subtle)] py-2 select-none overflow-hidden font-mono-code"
             style={{ fontSize: `${Math.max(10, state.fontSize - 1)}px` }}
           >
             {lines.map((_, idx) => {
@@ -1197,6 +1984,14 @@ export const CodeEditorPane: React.FC = () => {
               const isHiddenBody = hiddenLinesSet.has(ln);
               const isSim = state.activeSimLine === ln;
               const isErr = errorLineSet.has(ln);
+              const isWarn = !isErr && warningLineSet.has(ln);
+              const lineDiags = lineDiagnosticsMap.get(ln);
+              const diagTooltip = lineDiags
+                ?.map(
+                  (d) =>
+                    `${d.title}: ${d.message}${d.exampleFix ? `\n${isMs ? 'Contoh' : 'Example'}: ${d.exampleFix}` : ''}`
+                )
+                .join('\n---\n');
               const hasFold = foldableEnds.has(ln);
               const isFolded = foldedStarts.includes(ln);
 
@@ -1204,17 +1999,27 @@ export const CodeEditorPane: React.FC = () => {
                 <div
                   key={ln}
                   style={{ height: `${lineHeightPx}px` }}
-                  className={`px-1 flex items-center justify-between ${
+                  title={diagTooltip}
+                  className={`px-1 flex items-center justify-between gap-0.5 ${
                     isSim
                       ? 'bg-[#00979D]/25 text-[#00979D] font-bold'
                       : isErr
                       ? 'bg-rose-500/20 text-rose-500 font-bold'
+                      : isWarn
+                      ? 'bg-amber-500/15 text-amber-500 font-semibold'
                       : isHiddenBody
                       ? 'text-slate-400/40 dark:text-slate-500/40'
                       : 'text-slate-400 dark:text-slate-500'
                   }`}
                 >
-                  <span className="w-6 text-right">{ln}</span>
+                  {isErr ? (
+                    <AlertCircle className="w-2.5 h-2.5 shrink-0 text-rose-500" />
+                  ) : isWarn ? (
+                    <AlertTriangle className="w-2.5 h-2.5 shrink-0 text-amber-500" />
+                  ) : (
+                    <span className="w-2.5 shrink-0" />
+                  )}
+                  <span className="w-5 text-right">{ln}</span>
                   {hasFold ? (
                     <button
                       type="button"
@@ -1257,6 +2062,7 @@ export const CodeEditorPane: React.FC = () => {
               const isHiddenBody = hiddenLinesSet.has(ln);
               const isSim = state.activeSimLine === ln;
               const isErr = errorLineSet.has(ln);
+              const isWarn = !isErr && warningLineSet.has(ln);
               const spans = highlightedLines[idx] ?? [];
               return (
                 <div
@@ -1266,7 +2072,9 @@ export const CodeEditorPane: React.FC = () => {
                     isSim
                       ? 'bg-[#00979D]/12 -mx-3 px-3'
                       : isErr
-                      ? 'bg-rose-500/12 -mx-3 px-3'
+                      ? 'bg-rose-500/12 -mx-3 px-3 underline decoration-wavy decoration-rose-500/70'
+                      : isWarn
+                      ? 'bg-amber-500/10 -mx-3 px-3 underline decoration-wavy decoration-amber-500/60'
                       : ''
                   } ${isHiddenBody ? 'opacity-35' : ''}`}
                 >
@@ -1296,21 +2104,114 @@ export const CodeEditorPane: React.FC = () => {
               const start = ta.selectionStart;
               const end = ta.selectionEnd;
 
+              if ((e.ctrlKey || e.metaKey) && e.code === 'Space' && suggestionContext && suggestionContext.items.length > 0) {
+                e.preventDefault();
+                const picked = suggestionContext.items[selectedSuggestionIdx] ?? suggestionContext.items[0];
+                if (picked) applySuggestionItem(picked);
+                return;
+              }
+
+              if (e.altKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && suggestionContext && suggestionContext.items.length > 1) {
+                e.preventDefault();
+                const len = suggestionContext.items.length;
+                setSelectedSuggestionIdx((prev) =>
+                  e.key === 'ArrowRight' ? (prev + 1) % len : (prev - 1 + len) % len
+                );
+                return;
+              }
+
               if (e.key === 'Tab') {
                 e.preventDefault();
+                if (!e.shiftKey) {
+                  const hasReplaceableToken =
+                    start === end &&
+                    suggestionContext &&
+                    suggestionContext.items.length > 0 &&
+                    suggestionContext.replaceStart < start &&
+                    suggestionContext.triggerLabel !== (isMs ? "Simbol '{'" : "Symbol '{'");
+                  if (hasReplaceableToken) {
+                    const picked = suggestionContext.items[selectedSuggestionIdx] ?? suggestionContext.items[0];
+                    if (picked) {
+                      applySuggestionItem(picked);
+                      return;
+                    }
+                  }
+                }
+
+                // Multi-line Tab / Shift+Tab OR single-line Shift+Tab dedent
+                if (e.shiftKey || (end > start && code.slice(start, end).includes('\n'))) {
+                  const blockStart = code.lastIndexOf('\n', start - 1) + 1;
+                  const rawEnd = end > start && code[end - 1] === '\n' ? end - 1 : end;
+                  const lineEndIdx = code.indexOf('\n', rawEnd);
+                  const blockEnd = lineEndIdx === -1 ? code.length : lineEndIdx;
+                  const blockLines = code.slice(blockStart, blockEnd).split('\n');
+                  let firstLineDelta = 0;
+                  let totalDelta = 0;
+
+                  const updatedLines = blockLines.map((ln, lnIdx) => {
+                    if (e.shiftKey) {
+                      const rm = ln.startsWith('  ') ? 2 : ln.startsWith('\t') || ln.startsWith(' ') ? 1 : 0;
+                      if (lnIdx === 0) firstLineDelta = -rm;
+                      totalDelta -= rm;
+                      return ln.slice(rm);
+                    }
+                    if (lnIdx === 0) firstLineDelta = 2;
+                    totalDelta += 2;
+                    return `  ${ln}`;
+                  });
+
+                  const next = `${code.slice(0, blockStart)}${updatedLines.join('\n')}${code.slice(blockEnd)}`;
+                  const nextSelStart = Math.max(blockStart, start + firstLineDelta);
+                  const nextSelEnd = Math.max(nextSelStart, end + totalDelta);
+                  applyCodeUpdate(next);
+                  requestAnimationFrame(() => {
+                    textareaRef.current?.setSelectionRange(nextSelStart, nextSelEnd);
+                    setCursorPos(nextSelEnd);
+                  });
+                  return;
+                }
+
                 const next = `${code.slice(0, start)}  ${code.slice(end)}`;
                 applyCodeUpdate(next, start + 2);
                 return;
               }
 
-              // Arduino IDE Smart Auto-Indent on Enter
+              // Auto-dedent closing brace '}' to align with matching opening '{'
+              if (e.key === '}' && !isPython && start === end) {
+                const lineStart = code.lastIndexOf('\n', start - 1) + 1;
+                const beforeOnLine = code.slice(lineStart, start);
+                if (/^[ \t]+$/.test(beforeOnLine)) {
+                  e.preventDefault();
+                  let depth = 1;
+                  let targetIndent = beforeOnLine.slice(2);
+                  for (let i = lineStart - 1; i >= 0; i--) {
+                    const ch = code[i];
+                    if (ch === '}') depth++;
+                    else if (ch === '{') {
+                      depth--;
+                      if (depth === 0) {
+                        const openLineStart = code.lastIndexOf('\n', i - 1) + 1;
+                        const m = code.slice(openLineStart, i).match(/^([ \t]*)/);
+                        targetIndent = m ? m[1] : '';
+                        break;
+                      }
+                    }
+                  }
+                  const next = `${code.slice(0, lineStart)}${targetIndent}}${code.slice(end)}`;
+                  applyCodeUpdate(next, lineStart + targetIndent.length + 1);
+                  return;
+                }
+              }
+
+              // Arduino IDE Smart Auto-Tab / Auto-Indent on Enter
               if (e.key === 'Enter' && start === end) {
                 e.preventDefault();
                 const lineStart = code.lastIndexOf('\n', start - 1) + 1;
                 const currentLineText = code.slice(lineStart, start);
                 const indentMatch = currentLineText.match(/^(\s*)/);
                 const baseIndent = indentMatch ? indentMatch[1] : '';
-                const prevNonSpace = currentLineText.trimEnd().slice(-1);
+                const trimmedLine = currentLineText.trimEnd();
+                const prevNonSpace = trimmedLine.slice(-1);
                 const nextChar = code.slice(start).trimStart()[0];
 
                 if (prevNonSpace === '{' && nextChar === '}') {
@@ -1319,7 +2220,11 @@ export const CodeEditorPane: React.FC = () => {
                   applyCodeUpdate(next, start + 1 + baseIndent.length + 2);
                   return;
                 }
-                const extra = prevNonSpace === '{' || (isPython && prevNonSpace === ':') ? '  ' : '';
+                const shouldIncrease =
+                  prevNonSpace === '{' ||
+                  (isPython && prevNonSpace === ':') ||
+                  (!isPython && /^(case\b.*:|default\s*:)$/i.test(trimmedLine.trim()));
+                const extra = shouldIncrease ? '  ' : '';
                 const insert = `\n${baseIndent}${extra}`;
                 const next = `${code.slice(0, start)}${insert}${code.slice(end)}`;
                 applyCodeUpdate(next, start + insert.length);
@@ -1338,24 +2243,33 @@ export const CodeEditorPane: React.FC = () => {
         </div>
       </div>
 
-      {/* Autocomplete Chips Strip */}
-      {suggestions.length > 0 && (
+      {/* Autocomplete Chips Strip (Symbol & Identifier Suggestions) */}
+      {suggestionContext && suggestionContext.items.length > 0 && (
         <div className="shrink-0 px-2.5 py-1 bg-[var(--ide-panel-surface)] border-t border-[var(--ide-border-subtle)] flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs">
-          <span className="text-[11px] text-slate-500 shrink-0">{t.autocompleteHint}:</span>
-          {suggestions.map((sugg) => (
-            <button
-              key={sugg}
-              type="button"
-              onClick={() => {
-                const start = Math.max(0, cursorPos - wordPrefix.length);
-                const next = `${code.slice(0, start)}${sugg}${code.slice(cursorPos)}`;
-                applyCodeUpdate(next, start + sugg.length);
-              }}
-              className="px-2 py-0.5 rounded bg-[#00979D]/20 hover:bg-[#00979D]/35 text-[#00979D] dark:text-teal-300 font-mono-code shrink-0 cursor-pointer"
-            >
-              {sugg}
-            </button>
-          ))}
+          <span className="text-[10.5px] font-mono-code font-semibold px-1.5 py-0.5 rounded bg-slate-500/15 text-slate-500 dark:text-slate-300 shrink-0">
+            {suggestionContext.triggerLabel}
+          </span>
+          {suggestionContext.items.map((sugg, sIdx) => {
+            const isSelected = sIdx === selectedSuggestionIdx;
+            return (
+              <button
+                key={`${suggestionContext.triggerLabel}-${sugg.label}-${sIdx}`}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applySuggestionItem(sugg)}
+                className={`px-2 py-0.5 rounded font-mono-code shrink-0 cursor-pointer transition-colors ${
+                  isSelected
+                    ? 'bg-[#00979D] text-white font-semibold'
+                    : 'bg-[#00979D]/20 hover:bg-[#00979D]/35 text-[#00979D] dark:text-teal-300'
+                }`}
+              >
+                {sugg.label}
+              </button>
+            );
+          })}
+          <span className="ml-auto text-[10px] font-mono-code text-slate-400 shrink-0 hidden sm:inline">
+            Ctrl+Space / Alt+←→
+          </span>
         </div>
       )}
 

@@ -1278,8 +1278,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         ensure_core(fqbn)
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", fqbn)
         folder = re.sub(r"[^a-zA-Z0-9_-]+", "_", (body.get("sketchName") or slug)).strip("_") or slug
-        core_cache = os.path.join(CACHE_ROOT, "core")
-        build_dir = os.path.join(CACHE_ROOT, "boards", slug)
+        core_cache = os.path.join(CACHE_ROOT, "core", slug)
+        build_dir = os.path.join(CACHE_ROOT, "boards", slug, folder)
         sk = os.path.join(CACHE_ROOT, "sketches", slug, folder)
         os.makedirs(core_cache, exist_ok=True)
         os.makedirs(build_dir, exist_ok=True)
@@ -1292,7 +1292,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with tempfile.TemporaryDirectory() as out_dir:
             cmd = [
                 "arduino-cli", "compile", "--fqbn", fqbn,
-                "--build-path", build_dir,
+                "--build-path", build_dir, "--build-cache-path", core_cache,
                 "--output-dir", out_dir, "--jobs", "0", "--no-color",
             ]
             if os.path.isdir(LIBS_DIR) and os.listdir(LIBS_DIR):
@@ -1306,11 +1306,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for fn in files:
                 fp = os.path.join(out_dir, fn)
                 if fn.endswith(".ino.hex") or (fn.endswith(".hex") and not fn.endswith(".with_bootloader.hex")):
-                    hex_data = open(fp).read(); out_name = fn
+                    hex_data = open(fp).read(); out_name = out_name or fn
                 elif fn.endswith(".merged.bin"):
-                    bin_b64 = base64.b64encode(open(fp, "rb").read()).decode(); bin_offset = 0x0; out_name = fn; break
+                    bin_b64 = base64.b64encode(open(fp, "rb").read()).decode(); bin_offset = 0x0; out_name = fn
                 elif fn.endswith(".ino.bin") and bin_b64 is None:
-                    bin_b64 = base64.b64encode(open(fp, "rb").read()).decode(); bin_offset = 0x10000; out_name = fn
+                    bin_b64 = base64.b64encode(open(fp, "rb").read()).decode(); bin_offset = 0x10000; out_name = out_name or fn
             self.send_response(200); self._cors(); self.send_header("Content-Type", "application/json"); self.end_headers()
             self.wfile.write(json.dumps({
                 "success": p.returncode == 0,

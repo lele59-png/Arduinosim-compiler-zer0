@@ -1786,3 +1786,379 @@ export function compileArduinoSketch(
     program: errors.length === 0 ? programPayload : null,
   };
 }
+
+export type DiagnosticCategory = 'SYMBOL' | 'SYNTAX' | 'OTHER';
+
+export interface UnifiedDiagnosticItem {
+  id: string;
+  category: DiagnosticCategory;
+  severity: 'error' | 'warning';
+  file: string;
+  line: number;
+  column: number;
+  title: string;
+  message: string;
+  exampleFix?: string;
+}
+
+function inferExampleFixForSyntaxMessage(message: string, isMs: boolean): {
+  category: DiagnosticCategory;
+  title: string;
+  exampleFix?: string;
+} {
+  const low = message.toLowerCase();
+  if (message.includes("';'") || low.includes('semicolon')) {
+    return {
+      category: 'SYMBOL',
+      title: isMs ? "Simbol ';' Tertinggal" : "Missing ';' Symbol",
+      exampleFix: 'digitalWrite(2, HIGH);',
+    };
+  }
+  if (message.includes("'}'") || message.includes("')'") || message.includes("']'")) {
+    return {
+      category: 'SYMBOL',
+      title: isMs ? 'Simbol Kurungan Tidak Ditutup' : 'Unclosed Bracket/Brace Symbol',
+      exampleFix: 'void loop() { delay(100); }',
+    };
+  }
+  if (low.includes('rentetan') || low.includes('string')) {
+    return {
+      category: 'SYMBOL',
+      title: isMs ? 'Simbol Tanda Petik Tidak Ditutup' : 'Unclosed Quote Symbol',
+      exampleFix: 'Serial.println("Hello ESP32");',
+    };
+  }
+  if (low.includes('setup()')) {
+    return {
+      category: 'SYNTAX',
+      title: isMs ? 'Fungsi setup() Tiada' : 'Missing setup() Function',
+      exampleFix: 'void setup() { Serial.begin(115200); }',
+    };
+  }
+  if (low.includes('loop()')) {
+    return {
+      category: 'SYNTAX',
+      title: isMs ? 'Fungsi loop() Tiada' : 'Missing loop() Function',
+      exampleFix: 'void loop() { delay(100); }',
+    };
+  }
+  if (low.includes('library') || low.includes('header')) {
+    return {
+      category: 'OTHER',
+      title: isMs ? 'Library / Header Tidak Dipasang' : 'Missing Library / Header',
+      exampleFix: '#include <Arduino.h>',
+    };
+  }
+  return {
+    category: 'SYNTAX',
+    title: isMs ? 'Ralat Sintaks Kod' : 'Syntax Error',
+    exampleFix: isMs
+      ? 'Semak susunan kata kunci, nama fungsi, dan simbol pada baris ini.'
+      : 'Check keywords, identifiers, and symbols on this line.',
+  };
+}
+
+export function analyzeSymbolAndSyntaxDiagnostics(
+  files: SketchFileTab[],
+  board: BoardDefinition,
+  libraries: ArduinoLibrary[],
+  lang: 'ms' | 'en' = 'ms'
+): { items: UnifiedDiagnosticItem[]; compileResult: CompileResult } {
+  const isMs = lang === 'ms';
+  const items: UnifiedDiagnosticItem[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (item: UnifiedDiagnosticItem) => {
+    const key = `${item.file}:${item.line}:${item.title}:${item.message}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    items.push(item);
+  };
+
+  for (const file of files) {
+    const isPy = file.name.toLowerCase().endsWith('.py');
+    const lines = file.content.split(/\r?\n/);
+
+    // Strip strings/comments per line cleanly for accurate symbol checks
+    let inBlockComment = false;
+    const bracketStack: Array<{ ch: '{' | '(' | '['; line: number; col: number }> = [];
+    const expectedClose: Record<'{' | '(' | '[', '}' | ')' | ']'> = {
+      '{': '}',
+      '(': ')',
+      '[': ']',
+    };
+    const matchingOpen: Record<'}' | ')' | ']', '{' | '(' | '['> = {
+      '}': '{',
+      ')': '(',
+      ']': '[',
+    };
+
+    for (let li = 0; li < lines.length; li++) {
+      const raw = lines[li];
+      const lineNum = li + 1;
+      let codeOnly = '';
+      let i = 0;
+
+      while (i < raw.length) {
+        if (inBlockComment) {
+          if (raw[i] === '*' && raw[i + 1] === '/') {
+            inBlockComment = false;
+            codeOnly += '  ';
+            i += 2;
+          } else {
+            codeOnly += ' ';
+            i++;
+          }
+          continue;
+        }
+        if (!isPy && raw[i] === '/' && raw[i + 1] === '*') {
+          inBlockComment = true;
+          codeOnly += '  ';
+          i += 2;
+          continue;
+        }
+        if ((!isPy && raw[i] === '/' && raw[i + 1] === '/') || (isPy && raw[i] === '#')) {
+          break;
+        }
+        if (raw[i] === '"' || raw[i] === "'") {
+          const q = raw[i];
+          const startCol = i + 1;
+          codeOnly += ' ';
+          i++;
+          let closed = false;
+          while (i < raw.length) {
+            if (raw[i] === '\\' && i + 1 < raw.length) {
+              codeOnly += '  ';
+              i += 2;
+              continue;
+            }
+            if (raw[i] === q) {
+              codeOnly += ' ';
+              i++;
+              closed = true;
+              break;
+            }
+            codeOnly += ' ';
+            i++;
+          }
+          if (!closed && !isPy) {
+            pushUnique({
+              id: `sym_quote_${file.name}_${lineNum}`,
+              category: 'SYMBOL',
+              severity: 'error',
+              file: file.name,
+              line: lineNum,
+              column: startCol,
+              title: isMs ? 'Simbol Tanda Petik Tidak Ditutup' : 'Unclosed Quote Symbol',
+              message: isMs
+                ? `Tanda petik (${q}) dibuka tetapi tidak ditutup pada baris ini.`
+                : `Quote (${q}) was opened but never closed on this line.`,
+              exampleFix: q === '"' ? 'Serial.println("Teks anda");' : "char c = 'A';",
+            });
+          }
+          continue;
+        }
+        codeOnly += raw[i];
+        i++;
+      }
+
+      const trimmedCode = codeOnly.trim();
+      const rawTrimmed = raw.trim();
+
+      if (!isPy) {
+        // Check malformed #include directive
+        if (/^#\s*include\b/.test(rawTrimmed) && !/^#\s*include\s*(<[^>\n]+>|"[^"\n]+")/.test(rawTrimmed)) {
+          pushUnique({
+            id: `sym_inc_${file.name}_${lineNum}`,
+            category: 'SYMBOL',
+            severity: 'error',
+            file: file.name,
+            line: lineNum,
+            column: 1,
+            title: isMs ? 'Simbol #include Tidak Lengkap' : 'Malformed #include Symbol',
+            message: isMs
+              ? 'Arahan #include mesti menggunakan kurungan sudut <...> atau tanda petik "...".'
+              : '#include directive must wrap header names with <...> or "...".',
+            exampleFix: '#include <WiFi.h>  // atau  #include "config.h"',
+          });
+        }
+
+        // Check JS / Pascal invalid operators ===, !==, :=, <>
+        const badOpMatch = codeOnly.match(/(===|!==|:=|<>)/);
+        if (badOpMatch) {
+          const op = badOpMatch[1];
+          const fixed = op === '===' ? '==' : op === '!==' || op === '<>' ? '!=' : '=';
+          pushUnique({
+            id: `sym_badop_${file.name}_${lineNum}_${op}`,
+            category: 'SYMBOL',
+            severity: 'error',
+            file: file.name,
+            line: lineNum,
+            column: (badOpMatch.index ?? 0) + 1,
+            title: isMs ? `Kesalahan Simbol '${op}'` : `Invalid Symbol '${op}'`,
+            message: isMs
+              ? `Simbol '${op}' tidak disokong dalam C++ Arduino. Gunakan '${fixed}'.`
+              : `Symbol '${op}' is invalid in Arduino C++. Use '${fixed}' instead.`,
+            exampleFix: `if (nilai ${fixed} 1) { ... }`,
+          });
+        }
+
+        // Check invalid stray characters outside strings/comments (` @ $)
+        const strayMatch = codeOnly.match(/([`@$])/);
+        if (strayMatch) {
+          pushUnique({
+            id: `sym_stray_${file.name}_${lineNum}`,
+            category: 'SYMBOL',
+            severity: 'error',
+            file: file.name,
+            line: lineNum,
+            column: (strayMatch.index ?? 0) + 1,
+            title: isMs ? `Simbol Asing '${strayMatch[1]}'` : `Stray Symbol '${strayMatch[1]}'`,
+            message: isMs
+              ? `Aksara '${strayMatch[1]}' bukan simbol C++ yang sah di luar rentetan/komen.`
+              : `Character '${strayMatch[1]}' is not valid C++ syntax outside strings/comments.`,
+            exampleFix: isMs ? 'Buang simbol asing atau letakkan dalam "..."' : 'Remove character or wrap in "..."',
+          });
+        }
+
+        // Check assignment '=' inside if(...) or while(...) condition
+        const assignCond = codeOnly.match(/\b(if|while)\s*\(([^()]+)\)/);
+        if (assignCond) {
+          const condBody = assignCond[2];
+          if (/(^|[^=!<>])=([^=]|$)/.test(condBody)) {
+            pushUnique({
+              id: `sym_assign_cond_${file.name}_${lineNum}`,
+              category: 'SYMBOL',
+              severity: 'warning',
+              file: file.name,
+              line: lineNum,
+              column: (assignCond.index ?? 0) + 1,
+              title: isMs ? "Simbol '=' Dalam Syarat" : "Assignment '=' Inside Condition",
+              message: isMs
+                ? `Anda menggunakan '=' (penetapan nilai) dalam '${assignCond[1]}(...)'. Jika ingin membandingkan nilai, gunakan '=='.`
+                : `Used '=' (assignment) inside '${assignCond[1]}(...)'. Use '==' to compare values.`,
+              exampleFix: `${assignCond[1]} (digitalRead(2) == HIGH) { ... }`,
+            });
+          }
+        }
+
+        // Check wrong member arrow '->' on standard value objects (Serial->, WiFi->, Wire->, etc.)
+        const arrowObj = codeOnly.match(/\b(Serial|Serial1|Serial2|WiFi|Wire|SPI|EEPROM|ESP|lcd|tft|display|oled|servo)\s*->\s*([A-Za-z_]*)/);
+        if (arrowObj) {
+          pushUnique({
+            id: `sym_arrow_${file.name}_${lineNum}`,
+            category: 'SYMBOL',
+            severity: 'error',
+            file: file.name,
+            line: lineNum,
+            column: (arrowObj.index ?? 0) + 1,
+            title: isMs ? "Salah Guna Simbol '->'" : "Wrong Member Symbol '->'",
+            message: isMs
+              ? `Objek '${arrowObj[1]}' menggunakan simbol titik '.', bukan '->'.`
+              : `Object '${arrowObj[1]}' requires dot '.', not '->'.`,
+            exampleFix: `${arrowObj[1]}.${arrowObj[2] || 'begin(115200)'};`,
+          });
+        }
+
+        // Check dangling member access (e.g. `Serial.;` or `WiFi.` at end of line)
+        const danglingMember = trimmedCode.match(/([A-Za-z_][A-Za-z0-9_]*)\s*(\.|->)\s*(;|$|\))/);
+        if (danglingMember && !/[0-9]\.$/.test(trimmedCode)) {
+          pushUnique({
+            id: `sym_dangling_${file.name}_${lineNum}`,
+            category: 'SYMBOL',
+            severity: 'error',
+            file: file.name,
+            line: lineNum,
+            column: 1,
+            title: isMs ? `Simbol '${danglingMember[2]}' Tidak Lengkap` : `Incomplete '${danglingMember[2]}' Access`,
+            message: isMs
+              ? `Simbol '${danglingMember[2]}' selepas '${danglingMember[1]}' tidak diikuti nama fungsi atau pemboleh ubah.`
+              : `Symbol '${danglingMember[2]}' after '${danglingMember[1]}' has no member name.`,
+            exampleFix: `${danglingMember[1]}.begin(115200);`,
+          });
+        }
+
+        // Track brackets {}, (), [] (skip preprocessor lines)
+        if (!trimmedCode.startsWith('#')) {
+          for (let ci = 0; ci < codeOnly.length; ci++) {
+            const ch = codeOnly[ci];
+            if (ch === '{' || ch === '(' || ch === '[') {
+              bracketStack.push({ ch, line: lineNum, col: ci + 1 });
+            } else if (ch === '}' || ch === ')' || ch === ']') {
+              const top = bracketStack[bracketStack.length - 1];
+              if (!top || top.ch !== matchingOpen[ch]) {
+                pushUnique({
+                  id: `sym_unmatched_${file.name}_${lineNum}_${ci}`,
+                  category: 'SYMBOL',
+                  severity: 'error',
+                  file: file.name,
+                  line: lineNum,
+                  column: ci + 1,
+                  title: isMs ? `Simbol '${ch}' Tanpa Pasangan` : `Unmatched '${ch}' Symbol`,
+                  message: isMs
+                    ? `Terdapat simbol penutup '${ch}' yang tiada pasangan pembuka '${matchingOpen[ch]}' atau tersalah susunan.`
+                    : `Found closing '${ch}' without a matching opening '${matchingOpen[ch]}'.`,
+                  exampleFix: isMs ? 'Pastikan setiap { }, ( ), [ ] berpasangan.' : 'Ensure all { }, ( ), [ ] match.',
+                });
+              } else {
+                bracketStack.pop();
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!isPy && bracketStack.length > 0) {
+      const unclosed = bracketStack[bracketStack.length - 1];
+      const closer = expectedClose[unclosed.ch];
+      pushUnique({
+        id: `sym_open_${file.name}_${unclosed.line}_${unclosed.col}`,
+        category: 'SYMBOL',
+        severity: 'error',
+        file: file.name,
+        line: unclosed.line,
+        column: unclosed.col,
+        title: isMs ? `Simbol '${unclosed.ch}' Tidak Ditutup` : `Unclosed '${unclosed.ch}' Symbol`,
+        message: isMs
+          ? `Simbol '${unclosed.ch}' pada baris ${unclosed.line} tidak ditutup dengan '${closer}'.`
+          : `Symbol '${unclosed.ch}' on line ${unclosed.line} is missing closing '${closer}'.`,
+        exampleFix: isMs ? `Tambahkan '${closer}' di penutup blok/ungkapan.` : `Add closing '${closer}'.`,
+      });
+    }
+  }
+
+  const compileResult = compileArduinoSketch(files, board, libraries);
+
+  for (const err of compileResult.errors) {
+    const inferred = inferExampleFixForSyntaxMessage(err.message, isMs);
+    pushUnique({
+      id: `comp_err_${err.file}_${err.line}_${err.column}_${err.message}`,
+      category: inferred.category,
+      severity: 'error',
+      file: err.file,
+      line: err.line,
+      column: err.column,
+      title: inferred.title,
+      message: err.message,
+      exampleFix: inferred.exampleFix,
+    });
+  }
+
+  for (const warn of compileResult.warnings) {
+    const inferred = inferExampleFixForSyntaxMessage(warn.message, isMs);
+    pushUnique({
+      id: `comp_warn_${warn.file}_${warn.line}_${warn.message}`,
+      category: inferred.category === 'SYNTAX' ? 'OTHER' : inferred.category,
+      severity: 'warning',
+      file: warn.file,
+      line: warn.line,
+      column: warn.column,
+      title: inferred.title,
+      message: warn.message,
+      exampleFix: inferred.exampleFix,
+    });
+  }
+
+  return { items, compileResult };
+}

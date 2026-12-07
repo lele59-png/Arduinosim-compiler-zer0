@@ -551,7 +551,7 @@ export interface SerialLogLine {
   id: string;
   timestampMs: number;
   text: string;
-  source: 'sim' | 'usb' | 'rx';
+  source: 'sim' | 'usb' | 'rx' | 'diagnostic';
 }
 
 export interface OscilloscopeSample {

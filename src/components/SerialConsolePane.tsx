@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -21,6 +21,10 @@ import {
   Wifi,
   Wrench,
 } from 'lucide-react';
+import {
+  analyzeSymbolAndSyntaxDiagnostics,
+  type UnifiedDiagnosticItem,
+} from '../compiler/arduinoCompiler';
 import { useIde } from '../state/useIdeStore';
 import type { WirelessPacket } from '../types/models';
 import { SerialPlotterPane } from './SerialPlotterPane';
@@ -48,6 +52,7 @@ export const SerialConsolePane: React.FC = () => {
     setShowHardwareUpload,
     clearSerial,
     sendSerialText,
+    selectFileTab,
     jumpToCodeLine,
     installMissingLibByHeader,
     triggerVirtualWirelessRx,
@@ -61,6 +66,7 @@ export const SerialConsolePane: React.FC = () => {
   const [lineEndingIdx, setLineEndingIdx] = useState(0);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showTimestamp, setShowTimestamp] = useState(false);
+  const [showMonitorDiagnostics, setShowMonitorDiagnostics] = useState(true);
   const [inputText, setInputText] = useState('');
 
   // Wireless RX test injector state
@@ -260,7 +266,99 @@ export const SerialConsolePane: React.FC = () => {
     [state.components]
   );
 
-  const errCount = state.compileResult?.errors.length ?? 0;
+  const deferredFiles = useDeferredValue(state.files);
+  const liveDiagnostics = useMemo(
+    () =>
+      analyzeSymbolAndSyntaxDiagnostics(
+        deferredFiles,
+        selectedBoard,
+        state.libraries,
+        state.lang
+      ),
+    [deferredFiles, selectedBoard, state.libraries, state.lang]
+  );
+
+  const unifiedMonitorIssues = useMemo<UnifiedDiagnosticItem[]>(() => {
+    const merged: UnifiedDiagnosticItem[] = [...liveDiagnostics.items];
+    const seen = new Set(merged.map((m) => `${m.file}:${m.line}:${m.message}`));
+
+    // Include explicit compile errors if any (e.g. if user ran verify on another state)
+    if (state.compileResult) {
+      for (const err of state.compileResult.errors) {
+        const key = `${err.file}:${err.line}:${err.message}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push({
+            id: `state_err_${key}`,
+            category: 'SYNTAX',
+            severity: 'error',
+            file: err.file,
+            line: err.line,
+            column: err.column,
+            title: isMs ? 'Ralat Kompilasi' : 'Compile Error',
+            message: err.message,
+          });
+        }
+      }
+    }
+
+    // Include arduino-cli / hardware upload errors in the unified Serial Monitor hub
+    if (state.hardware.progress?.phase === 'ERROR' && state.hardware.progress.message) {
+      const hwMsg = state.hardware.progress.message;
+      const lineMatch = hwMsg.match(/:(\d+):(?:\d+:)?\s*error:/i);
+      const parsedLine = lineMatch ? parseInt(lineMatch[1], 10) : 1;
+      merged.push({
+        id: `hw_cli_err_${parsedLine}`,
+        category: 'OTHER',
+        severity: 'error',
+        file: state.files[0]?.name ?? 'sketch.ino',
+        line: parsedLine,
+        column: 1,
+        title: isMs ? 'Ralat arduino-cli / Muat Naik USB' : 'arduino-cli / USB Upload Error',
+        message: hwMsg,
+        exampleFix: isMs
+          ? 'Semak log teknikal atau cadangan di atas untuk pembetulan ESP32/USB.'
+          : 'Check technical details or suggestion above to resolve ESP32/USB error.',
+      });
+    }
+
+    // Include critical circuit/netlist diagnostics
+    for (const d of state.netlist.diagnostics) {
+      if (d.severity === 'error') {
+        merged.push({
+          id: `netlist_${d.code}`,
+          category: 'OTHER',
+          severity: 'error',
+          file: state.files[0]?.name ?? 'sketch.ino',
+          line: 1,
+          column: 1,
+          title: isMs ? `Ralat Litar [${d.code}]` : `Circuit Error [${d.code}]`,
+          message: isMs ? d.messageMs : d.messageEn,
+          exampleFix: isMs
+            ? 'Semak sambungan wayar, pin kuasa/GND, atau konflik pin pada litar.'
+            : 'Check wire connections, power/GND rails, or pin conflicts.',
+        });
+      }
+    }
+
+    return merged;
+  }, [liveDiagnostics.items, state.compileResult, state.hardware.progress, state.netlist.diagnostics, state.files, isMs]);
+
+  const issueCounts = useMemo(() => {
+    let symbol = 0;
+    let syntax = 0;
+    let other = 0;
+    let errorTotal = 0;
+    for (const item of unifiedMonitorIssues) {
+      if (item.category === 'SYMBOL') symbol += 1;
+      else if (item.category === 'SYNTAX') syntax += 1;
+      else other += 1;
+      if (item.severity === 'error') errorTotal += 1;
+    }
+    return { symbol, syntax, other, errorTotal, total: unifiedMonitorIssues.length };
+  }, [unifiedMonitorIssues]);
+
+  const errCount = Math.max(state.compileResult?.errors.length ?? 0, issueCounts.errorTotal);
   const diagCount = state.netlist.diagnostics.length;
 
   if (state.serialHidden) {
@@ -336,6 +434,17 @@ export const SerialConsolePane: React.FC = () => {
         >
           <Terminal className="w-3.5 h-3.5" />
           <span>{t.serialMonitor}</span>
+          {issueCounts.total > 0 && (
+            <span
+              className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                issueCounts.errorTotal > 0
+                  ? 'bg-rose-500 text-white'
+                  : 'bg-amber-500 text-slate-950'
+              }`}
+            >
+              {issueCounts.total}
+            </span>
+          )}
         </button>
 
         <button
@@ -670,6 +779,136 @@ export const SerialConsolePane: React.FC = () => {
                 </div>
               </div>
 
+              {/* Unified Error & Symbol Diagnostics Hub inside Serial Monitor */}
+              {unifiedMonitorIssues.length > 0 && (
+                <div className="shrink-0 border-b border-[var(--ide-border-subtle)] bg-rose-500/8 dark:bg-rose-950/25">
+                  <div className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setShowMonitorDiagnostics((v) => !v)}
+                      className="flex items-center gap-1.5 font-semibold text-rose-600 dark:text-rose-300 cursor-pointer"
+                    >
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-500" />
+                      <span>
+                        {isMs
+                          ? `Pusat Kesalahan Kod (${issueCounts.total}):`
+                          : `Code & Error Diagnostics (${issueCounts.total}):`}
+                      </span>
+                      {issueCounts.symbol > 0 && (
+                        <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 font-mono-code text-[10px]">
+                          {isMs ? 'Simbol' : 'Symbol'}: {issueCounts.symbol}
+                        </span>
+                      )}
+                      {issueCounts.syntax > 0 && (
+                        <span className="px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-600 dark:text-rose-300 font-mono-code text-[10px]">
+                          {isMs ? 'Sintaks' : 'Syntax'}: {issueCounts.syntax}
+                        </span>
+                      )}
+                      {issueCounts.other > 0 && (
+                        <span className="px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-600 dark:text-sky-300 font-mono-code text-[10px]">
+                          {isMs ? 'Lain-lain' : 'Other'}: {issueCounts.other}
+                        </span>
+                      )}
+                    </button>
+
+                    <div className="flex items-center gap-1.5">
+                      {liveDiagnostics.compileResult.missingLibraries.map((hdr) => (
+                        <button
+                          key={hdr}
+                          type="button"
+                          onClick={() => installMissingLibByHeader(hdr)}
+                          className="px-2 py-0.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10px] font-mono-code cursor-pointer"
+                        >
+                          {t.installSuggested} {hdr}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setShowMonitorDiagnostics((v) => !v)}
+                        className="px-2 py-0.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-[10px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer flex items-center gap-1"
+                      >
+                        {showMonitorDiagnostics ? (
+                          <>
+                            <ChevronUp className="w-3 h-3" />
+                            <span>{isMs ? 'Kecilkan' : 'Collapse'}</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="w-3 h-3" />
+                            <span>{isMs ? 'Lihat Butiran' : 'Show Details'}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showMonitorDiagnostics && (
+                    <div className="px-2.5 pb-2 max-h-36 overflow-y-auto space-y-1.5">
+                      {unifiedMonitorIssues.map((issue) => {
+                        const isErr = issue.severity === 'error';
+                        const catLabel =
+                          issue.category === 'SYMBOL'
+                            ? isMs
+                              ? 'Simbol'
+                              : 'Symbol'
+                            : issue.category === 'SYNTAX'
+                            ? isMs
+                              ? 'Sintaks'
+                              : 'Syntax'
+                            : isMs
+                            ? 'Lain-lain'
+                            : 'Other';
+                        return (
+                          <button
+                            key={issue.id}
+                            type="button"
+                            onClick={() => {
+                              const tabIdx = state.files.findIndex((f) => f.name === issue.file);
+                              if (tabIdx >= 0) selectFileTab(tabIdx);
+                              jumpToCodeLine(Math.max(1, issue.line));
+                            }}
+                            className={`w-full text-left p-2 rounded-md border flex flex-col gap-1 transition-colors cursor-pointer ${
+                              isErr
+                                ? 'bg-rose-500/10 hover:bg-rose-500/15 border-rose-500/30 text-rose-700 dark:text-rose-200'
+                                : 'bg-amber-500/10 hover:bg-amber-500/15 border-amber-500/30 text-amber-800 dark:text-amber-200'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span
+                                className={`px-1.5 py-0.2 rounded text-[10px] font-bold uppercase ${
+                                  issue.category === 'SYMBOL'
+                                    ? 'bg-amber-500/25 text-amber-700 dark:text-amber-300'
+                                    : issue.category === 'SYNTAX'
+                                    ? 'bg-rose-500/25 text-rose-700 dark:text-rose-300'
+                                    : 'bg-sky-500/25 text-sky-700 dark:text-sky-300'
+                                }`}
+                              >
+                                {catLabel}
+                              </span>
+                              <span className="font-bold">{issue.title}</span>
+                              <span className="ml-auto font-mono-code text-[10px] px-1.5 py-0.2 rounded bg-slate-900/15 dark:bg-slate-950/60">
+                                {issue.file}:{issue.line}
+                              </span>
+                            </div>
+                            <div className="text-[11px] leading-snug whitespace-pre-wrap">
+                              {issue.message}
+                            </div>
+                            {issue.exampleFix && (
+                              <div className="text-[10.5px] font-mono-code px-2 py-1 rounded bg-slate-950/80 text-emerald-300">
+                                <span className="text-slate-400 mr-1.5">
+                                  {isMs ? 'Contoh:' : 'Example:'}
+                                </span>
+                                {issue.exampleFix}
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div ref={logScrollRef} className="flex-1 overflow-y-auto px-3 py-1.5 font-mono-code text-xs space-y-0.5">
                 {state.serialLines.length === 0 ? (
                   <div className="h-full flex items-center justify-center text-slate-500 font-sans">
@@ -680,8 +919,15 @@ export const SerialConsolePane: React.FC = () => {
                     const tsPrefix = showTimestamp
                       ? `[${new Date(line.timestampMs).toISOString().slice(11, 23)}] `
                       : '';
+                    const isDiag = line.source === 'diagnostic';
+                    const isDiagOk = isDiag && /\[(SEMAK KOD OK|CODE CHECK OK)\]/i.test(line.text);
+                    const colorClass = isDiag
+                      ? isDiagOk
+                        ? 'text-emerald-500 dark:text-emerald-400 font-semibold'
+                        : 'text-rose-500 dark:text-rose-400 bg-rose-500/8 px-1.5 py-0.5 rounded'
+                      : 'text-emerald-500 dark:text-emerald-400';
                     return (
-                      <div key={line.id} className="text-emerald-500 dark:text-emerald-400 break-words">
+                      <div key={line.id} className={`${colorClass} break-words`}>
                         {tsPrefix}
                         {line.text}
                       </div>

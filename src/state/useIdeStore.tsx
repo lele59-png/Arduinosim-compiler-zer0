@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import JSZip from 'jszip';
 import {
+  analyzeSymbolAndSyntaxDiagnostics,
   compileArduinoSketch,
   type CompiledProgramPayload,
 } from '../compiler/arduinoCompiler';
@@ -894,6 +895,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const monitorCancelRef = useRef(false);
   const lastAutoBoardCodeRef = useRef<string>('');
   const lastAutoPortBoardSwitchRef = useRef<string | null>(null);
+  const lastPushedDiagSigRef = useRef<string>('');
 
   const selectedBoard = useMemo(
     () => state.boards.find((b) => b.id === state.selectedBoardId) ?? state.boards[0],
@@ -1035,6 +1037,82 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     buzzerAudioEngine.setEnabled(state.buzzerAudio);
   }, [state.buzzerAudio]);
+
+  // Real-time syntax & compiler diagnostics service -> updates live compileResult & pushes human-friendly alerts to Serial Monitor
+  useEffect(() => {
+    if (state.activeScreen !== 'IDE') return;
+    const timer = window.setTimeout(() => {
+      const cur = stateRef.current;
+      const board = cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
+      const analysis = analyzeSymbolAndSyntaxDiagnostics(
+        cur.files,
+        board,
+        cur.libraries,
+        cur.lang
+      );
+
+      const errorItems = analysis.items.filter((it) => it.severity === 'error');
+      const errSig = errorItems
+        .map((it) => `${it.file}:${it.line}:${it.title}:${it.message}`)
+        .join('|');
+
+      let newDiagnosticLogs: SerialLogLine[] = [];
+      if (errSig && errSig !== lastPushedDiagSigRef.current) {
+        lastPushedDiagSigRef.current = errSig;
+        const isMsLang = cur.lang === 'ms';
+        const now = Date.now();
+        newDiagnosticLogs = errorItems.slice(0, 3).map((it, idx) => {
+          const catPrefix =
+            it.category === 'SYMBOL'
+              ? isMsLang
+                ? 'SIMBOL'
+                : 'SYMBOL'
+              : it.category === 'SYNTAX'
+              ? isMsLang
+                ? 'SINTAKS'
+                : 'SYNTAX'
+              : isMsLang
+              ? 'RALAT'
+              : 'ERROR';
+          const fixPart = it.exampleFix
+            ? isMsLang
+              ? ` | Contoh: ${it.exampleFix}`
+              : ` | Fix: ${it.exampleFix}`
+            : '';
+          return {
+            id: `diag_${now}_${idx}_${Math.random()}`,
+            timestampMs: now,
+            source: 'diagnostic' as const,
+            text: `[${catPrefix} · ${it.file}:${it.line}] ${it.title} — ${it.message}${fixPart}`,
+          };
+        });
+      } else if (!errSig && lastPushedDiagSigRef.current) {
+        lastPushedDiagSigRef.current = '';
+        const isMsLang = cur.lang === 'ms';
+        newDiagnosticLogs = [
+          {
+            id: `diag_ok_${Date.now()}`,
+            timestampMs: Date.now(),
+            source: 'diagnostic' as const,
+            text: isMsLang
+              ? '[SEMAK KOD OK] Semua ralat sintaks dan simbol telah dibetulkan.'
+              : '[CODE CHECK OK] All syntax and symbol errors resolved.',
+          },
+        ];
+      }
+
+      setState((s) => ({
+        ...s,
+        compileResult: analysis.compileResult,
+        serialLines:
+          newDiagnosticLogs.length > 0
+            ? [...s.serialLines.slice(-(240 - newDiagnosticLogs.length)), ...newDiagnosticLogs]
+            : s.serialLines,
+      }));
+    }, 480);
+
+    return () => window.clearTimeout(timer);
+  }, [state.activeScreen, state.files, state.selectedBoardId, state.libraries, state.lang]);
 
   const showToast = useCallback((msg: string) => {
     setState((s) => ({ ...s, statusMessage: msg }));
@@ -2157,17 +2235,30 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addSketchFile: (rawName) => {
         const clean = rawName.trim();
         if (!clean) return;
-        const normalized = /\.(ino|cpp|c|h|hpp|py)$/i.test(clean) ? clean : `${clean}.h`;
+        const normalized = /\.(ino|cpp|c|h|hpp|py)$/i.test(clean) ? clean : `${clean}.ino`;
         setState((s) => {
           if (s.files.some((f) => f.name.toLowerCase() === normalized.toLowerCase())) return s;
-          const starter = normalized.endsWith('.py')
+          const low = normalized.toLowerCase();
+          const guardName = normalized.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+          const starter = low.endsWith('.py')
             ? `from machine import Pin\nimport time\n\nled = Pin(${selectedBoard.ledBuiltin}, Pin.OUT)\nfor i in range(5):\n    led.on()\n    time.sleep(0.5)\n    led.off()\n    time.sleep(0.5)\n`
-            : `// ${normalized}\n`;
+            : low.endsWith('.ino')
+            ? `void setup() {\n  Serial.begin(${selectedBoard.family === 'esp32' || selectedBoard.family === 'esp8266' ? 115200 : 9600});\n  pinMode(LED_BUILTIN, OUTPUT);\n}\n\nvoid loop() {\n  // Tulis kod utama anda di sini\n  \n}\n`
+            : low.endsWith('.h') || low.endsWith('.hpp')
+            ? `#ifndef ${guardName}\n#define ${guardName}\n\n#include <Arduino.h>\n\n#endif\n`
+            : `#include <Arduino.h>\n\n// ${normalized}\n`;
+          const preserveFileFirmware = s.hardware.firmwareSource === 'FILE';
           return {
             ...s,
             files: [...s.files, { name: normalized, content: starter }],
             activeFileIndex: s.files.length,
             hasUnsaved: true,
+            hardware: {
+              ...s.hardware,
+              compiledHex: preserveFileFirmware ? s.hardware.compiledHex : null,
+              compiledBin: preserveFileFirmware ? s.hardware.compiledBin : null,
+              verifySnapshot: '',
+            },
           };
         });
       },
@@ -2186,10 +2277,17 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return s;
           }
           const nextFiles = s.files.map((f, i) => (i === index ? { ...f, name: normalized } : f));
+          const preserveFileFirmware = s.hardware.firmwareSource === 'FILE';
           return {
             ...s,
             files: nextFiles,
             hasUnsaved: true,
+            hardware: {
+              ...s.hardware,
+              compiledHex: preserveFileFirmware ? s.hardware.compiledHex : null,
+              compiledBin: preserveFileFirmware ? s.hardware.compiledBin : null,
+              verifySnapshot: '',
+            },
           };
         });
       },
@@ -2199,10 +2297,17 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const expected = getExpectedMainSketchFileName(s.sketchName, s.files[0]?.name);
           if (s.files[0].name === expected) return s;
           const nextFiles = s.files.map((f, i) => (i === 0 ? { ...f, name: expected } : f));
+          const preserveFileFirmware = s.hardware.firmwareSource === 'FILE';
           return {
             ...s,
             files: nextFiles,
             hasUnsaved: true,
+            hardware: {
+              ...s.hardware,
+              compiledHex: preserveFileFirmware ? s.hardware.compiledHex : null,
+              compiledBin: preserveFileFirmware ? s.hardware.compiledBin : null,
+              verifySnapshot: '',
+            },
           };
         });
         const cur = stateRef.current;
@@ -2217,11 +2322,18 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState((s) => {
           if (s.files.length <= 1) return s;
           const next = s.files.filter((_, i) => i !== index);
+          const preserveFileFirmware = s.hardware.firmwareSource === 'FILE';
           return {
             ...s,
             files: next,
             activeFileIndex: Math.min(s.activeFileIndex, next.length - 1),
             hasUnsaved: true,
+            hardware: {
+              ...s.hardware,
+              compiledHex: preserveFileFirmware ? s.hardware.compiledHex : null,
+              compiledBin: preserveFileFirmware ? s.hardware.compiledBin : null,
+              verifySnapshot: '',
+            },
           };
         }),
       updateFileCode: (index, content) =>
@@ -4958,8 +5070,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return;
           }
 
-          let hex = cur.hardware.firmwareSource === 'FILE' ? cur.hardware.compiledHex : null;
-          let bin = cur.hardware.firmwareSource === 'FILE' ? cur.hardware.compiledBin : null;
+          let hex = cur.hardware.compiledHex;
+          let bin = cur.hardware.compiledBin;
           let offset = cur.hardware.espFlashOffset;
 
           if (!hex && !bin) {

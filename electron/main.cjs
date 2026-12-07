@@ -9,6 +9,7 @@ if (process.platform === 'win32') {
 }
 
 const shortPathCache = new Map();
+const spaceFreeDirCache = new Map();
 
 function getArduinoSimStorageDir() {
   const dir = path.join(app.getPath('documents'), 'ArduinoSim Droid');
@@ -106,12 +107,18 @@ async function resolveWindowsShortPath(targetPath) {
 }
 
 async function resolveSpaceFreeDir(preferredDir, publicFallbackSubdir) {
+  if (spaceFreeDirCache.has(preferredDir)) {
+    const cached = spaceFreeDirCache.get(preferredDir);
+    if (cached && fs.existsSync(cached)) return cached;
+  }
   fs.mkdirSync(preferredDir, { recursive: true });
   if (process.platform !== 'win32' || !/\s/.test(preferredDir)) {
+    spaceFreeDirCache.set(preferredDir, preferredDir);
     return preferredDir;
   }
   const shortDir = await resolveWindowsShortPath(preferredDir);
   if (!/\s/.test(shortDir)) {
+    spaceFreeDirCache.set(preferredDir, shortDir);
     return shortDir;
   }
   if (publicFallbackSubdir) {
@@ -120,12 +127,14 @@ async function resolveSpaceFreeDir(preferredDir, publicFallbackSubdir) {
     try {
       fs.mkdirSync(pubDir, { recursive: true });
       if (!/\s/.test(pubDir) && isDirWritable(pubDir)) {
+        spaceFreeDirCache.set(preferredDir, pubDir);
         return pubDir;
       }
     } catch {
       // ignore fallback failure
     }
   }
+  spaceFreeDirCache.set(preferredDir, shortDir);
   return shortDir;
 }
 
@@ -232,8 +241,13 @@ const ADDITIONAL_BOARD_URLS = [
 let activeSeedPromise = null;
 const SEED_MARKER_FILE = '.seeded-esp32-v2';
 
+let lastWrittenYamlKey = '';
+
 function writeCleanArduinoCliYaml(dataDir, downloadsDir, userDir) {
   try {
+    const yamlPath = path.join(dataDir, 'arduino-cli.yaml');
+    const sig = `${yamlPath}|${downloadsDir}|${userDir}`;
+    if (lastWrittenYamlKey === sig && fs.existsSync(yamlPath)) return;
     const urlsYaml = ADDITIONAL_BOARD_URLS.split(',')
       .map((u) => `    - ${u}`)
       .join('\n');
@@ -245,9 +259,24 @@ function writeCleanArduinoCliYaml(dataDir, downloadsDir, userDir) {
       `  data: ${dataDir}`,
       `  downloads: ${downloadsDir}`,
       `  user: ${userDir}`,
+      'metrics:',
+      '  enabled: false',
+      'updater:',
+      '  enable_notification: false',
       '',
     ].join('\n');
-    fs.writeFileSync(path.join(dataDir, 'arduino-cli.yaml'), yaml, 'utf8');
+    if (fs.existsSync(yamlPath)) {
+      try {
+        if (fs.readFileSync(yamlPath, 'utf8') === yaml) {
+          lastWrittenYamlKey = sig;
+          return;
+        }
+      } catch {
+        // rewrite below
+      }
+    }
+    fs.writeFileSync(yamlPath, yaml, 'utf8');
+    lastWrittenYamlKey = sig;
   } catch {
     // ignore yaml write failure
   }
@@ -339,6 +368,8 @@ async function buildArduinoCliEnv(dataDir) {
     ARDUINO_DIRECTORIES_DOWNLOADS: downloadsDir,
     ARDUINO_DIRECTORIES_USER: userDir,
     ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: ADDITIONAL_BOARD_URLS,
+    ARDUINO_METRICS_ENABLED: 'false',
+    ARDUINO_UPDATER_ENABLE_NOTIFICATION: 'false',
   };
 }
 
@@ -705,12 +736,33 @@ function extractMissingCoreFromStderr(stderr, fqbn) {
   return null;
 }
 
-function computeSketchCacheKey(fqbn, files) {
+function getLibrariesFingerprint(libsDir) {
+  if (!libsDir || !fs.existsSync(libsDir)) return 'empty';
+  try {
+    const entries = fs.readdirSync(libsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    if (entries.length === 0) return 'empty';
+    const parts = [];
+    for (const ent of entries) {
+      const full = path.join(libsDir, ent.name);
+      try {
+        const st = fs.statSync(full);
+        parts.push(`${ent.name}:${Math.floor(st.mtimeMs)}:${st.size}`);
+      } catch {
+        parts.push(ent.name);
+      }
+    }
+    return parts.join('|');
+  } catch {
+    return 'empty';
+  }
+}
+
+function computeSketchCacheKey(fqbn, files, extraSignature = '') {
   const normalized = (files || [])
     .map((f, idx) => `${idx === 0 ? 'sketch.ino' : path.basename(String(f.name || ''))}:${String(f.content || '')}`)
     .join('\n---FILE---\n');
   let h = 2166136261;
-  const full = `${fqbn || ''}::${normalized}`;
+  const full = `${fqbn || ''}::${extraSignature}::${normalized}`;
   for (let i = 0; i < full.length; i++) {
     h ^= full.charCodeAt(i);
     h = Math.imul(h, 16777619);
@@ -718,23 +770,150 @@ function computeSketchCacheKey(fqbn, files) {
   return (h >>> 0).toString(16);
 }
 
-function syncSketchFilesPreservingMtime(sketchDir, files) {
+const FILES_MANIFEST_NAME = '.arduinosim-files-manifest.json';
+
+function computeContentHash(text) {
+  let h = 2166136261;
+  const s = String(text || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function invalidateSketchBuildObjectsSelectively({
+  buildDir,
+  sketchDirName,
+  changedFiles,
+  removedFiles,
+  libsChanged,
+  fqbnChanged,
+}) {
+  if (!buildDir || !fs.existsSync(buildDir)) return;
+  const buildSketchDir = path.join(buildDir, 'sketch');
+  const buildPreprocDir = path.join(buildDir, 'preproc');
+  const buildLibsDir = path.join(buildDir, 'libraries');
+
+  if (fqbnChanged) {
+    fs.rmSync(buildSketchDir, { recursive: true, force: true });
+    fs.rmSync(buildPreprocDir, { recursive: true, force: true });
+    return;
+  }
+
+  if (libsChanged && fs.existsSync(buildLibsDir)) {
+    fs.rmSync(buildLibsDir, { recursive: true, force: true });
+  }
+
+  const touched = [...changedFiles, ...removedFiles];
+  if (touched.length === 0) return;
+
+  const hasInoChange = touched.some((f) => /\.ino$/i.test(f));
+  const changedHeaders = touched.filter((f) => /\.(h|hpp)$/i.test(f));
+  const changedSources = touched.filter((f) => /\.(cpp|c|s|sx)$/i.test(f));
+
+  if (hasInoChange && fs.existsSync(buildPreprocDir)) {
+    fs.rmSync(buildPreprocDir, { recursive: true, force: true });
+  }
+
+  if (!fs.existsSync(buildSketchDir)) return;
+
+  const removeObjAndDep = (baseFileName) => {
+    for (const suffix of ['.o', '.d']) {
+      const candidate = path.join(buildSketchDir, `${baseFileName}${suffix}`);
+      if (fs.existsSync(candidate)) {
+        fs.rmSync(candidate, { force: true });
+      }
+    }
+  };
+
+  if (hasInoChange) {
+    removeObjAndDep(`${sketchDirName}.ino.cpp`);
+  }
+
+  for (const srcName of changedSources) {
+    removeObjAndDep(srcName);
+  }
+
+  // If a header changed, inspect .d dependency files and only remove .o/.d units that include it
+  if (changedHeaders.length > 0) {
+    try {
+      const entries = fs.readdirSync(buildSketchDir);
+      for (const fn of entries) {
+        if (!fn.endsWith('.d')) continue;
+        const depPath = path.join(buildSketchDir, fn);
+        try {
+          const depContent = fs.readFileSync(depPath, 'utf8');
+          const matchesHeader = changedHeaders.some((hdr) => depContent.includes(hdr));
+          if (matchesHeader) {
+            const objPath = path.join(buildSketchDir, fn.replace(/\.d$/i, '.o'));
+            if (fs.existsSync(objPath)) fs.rmSync(objPath, { force: true });
+            fs.rmSync(depPath, { force: true });
+          }
+        } catch {
+          // ignore unreadable .d file
+        }
+      }
+    } catch {
+      // ignore buildSketchDir read error
+    }
+  }
+}
+
+function syncSketchAndInvalidateBuildCache({ sketchDir, buildDir, files, fqbn, libsFingerprint }) {
   fs.mkdirSync(sketchDir, { recursive: true });
+  fs.mkdirSync(buildDir, { recursive: true });
+
+  const manifestPath = path.join(buildDir, FILES_MANIFEST_NAME);
+  let prevManifest = { fqbn: '', libsFingerprint: '', fileHashes: {} };
+  try {
+    if (fs.existsSync(manifestPath)) {
+      const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      if (parsed && typeof parsed === 'object') {
+        prevManifest = {
+          fqbn: String(parsed.fqbn || ''),
+          libsFingerprint: String(parsed.libsFingerprint || ''),
+          fileHashes: parsed.fileHashes && typeof parsed.fileHashes === 'object' ? parsed.fileHashes : {},
+        };
+      }
+    }
+  } catch {
+    // start fresh manifest
+  }
+
+  const sketchDirName = path.basename(sketchDir);
   const wanted = new Map();
+  const nextHashes = {};
   (files || []).forEach((f, idx) => {
-    // Arduino CLI mesti jumpa fail utama dengan nama sama seperti folder sketch (cth. esp32_esp32_esp32.ino)
-    const safeName = idx === 0 ? `${path.basename(sketchDir)}.ino` : path.basename(String(f.name || `tab_${idx}.h`));
-    wanted.set(safeName, String(f.content || ''));
+    // Arduino CLI requires the main .ino file to match the sketch folder name
+    const safeName = idx === 0 ? `${sketchDirName}.ino` : path.basename(String(f.name || `tab_${idx}.h`));
+    const content = String(f.content || '');
+    wanted.set(safeName, content);
+    nextHashes[safeName] = computeContentHash(content);
   });
+
+  const removedFiles = [];
   for (const existing of fs.readdirSync(sketchDir)) {
     if (!wanted.has(existing)) {
       fs.rmSync(path.join(sketchDir, existing), { recursive: true, force: true });
+      removedFiles.push(existing);
     }
   }
+  for (const oldKey of Object.keys(prevManifest.fileHashes)) {
+    if (!wanted.has(oldKey) && !removedFiles.includes(oldKey)) {
+      removedFiles.push(oldKey);
+    }
+  }
+
+  const changedFiles = [];
+  let unchangedCount = 0;
   for (const [name, content] of wanted.entries()) {
     const fp = path.join(sketchDir, name);
+    const exists = fs.existsSync(fp);
     let unchanged = false;
-    if (fs.existsSync(fp)) {
+    if (exists && prevManifest.fileHashes[name] === nextHashes[name]) {
+      unchanged = true;
+    } else if (exists) {
       try {
         unchanged = fs.readFileSync(fp, 'utf8') === content;
       } catch {
@@ -743,8 +922,40 @@ function syncSketchFilesPreservingMtime(sketchDir, files) {
     }
     if (!unchanged) {
       fs.writeFileSync(fp, content, 'utf8');
+      changedFiles.push(name);
+    } else {
+      unchangedCount++;
     }
   }
+
+  const fqbnChanged = Boolean(prevManifest.fqbn && prevManifest.fqbn !== fqbn);
+  const libsChanged = Boolean(prevManifest.libsFingerprint && prevManifest.libsFingerprint !== libsFingerprint);
+
+  invalidateSketchBuildObjectsSelectively({
+    buildDir,
+    sketchDirName,
+    changedFiles,
+    removedFiles,
+    libsChanged,
+    fqbnChanged,
+  });
+
+  try {
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        fqbn,
+        libsFingerprint,
+        fileHashes: nextHashes,
+        updatedAt: Date.now(),
+      }),
+      'utf8'
+    );
+  } catch {
+    // ignore manifest write error
+  }
+
+  return { changedFiles, removedFiles, unchangedCount, libsChanged, fqbnChanged };
 }
 
 function isStaleBuildCacheError(stderr) {
@@ -768,18 +979,26 @@ function sanitizeSketchFolderName(sketchName, fallback = 'ArduinoSimSketch') {
   return /^[0-9]/.test(clean) ? `S_${clean}` : clean;
 }
 
+const cachedCliVersionByBin = new Map();
+const cachedOmittedFlagsByBin = new Map();
+
 async function detectArduinoCliVersion(bin, env) {
+  if (cachedCliVersionByBin.has(bin)) {
+    return cachedCliVersionByBin.get(bin);
+  }
   try {
     const res = await runExecFile(bin, ['version'], { timeout: 4000, env });
     const text = `${res.stdout || ''} ${res.stderr || ''}`.trim();
     const m = text.match(/Version:\s*v?(\d+)\.(\d+)\.(\d+)/i) || text.match(/\b(\d+)\.(\d+)\.(\d+)\b/);
     if (!m) return null;
-    return {
+    const parsed = {
       raw: `${m[1]}.${m[2]}.${m[3]}`,
       major: parseInt(m[1], 10),
       minor: parseInt(m[2], 10),
       patch: parseInt(m[3], 10),
     };
+    cachedCliVersionByBin.set(bin, parsed);
+    return parsed;
   } catch {
     return null;
   }
@@ -790,6 +1009,7 @@ function buildVersionAdaptedCompileArgs({
   targetFqbn,
   libsDir,
   buildDir,
+  coreCacheDir,
   outDir,
   port,
   doUpload,
@@ -800,6 +1020,10 @@ function buildVersionAdaptedCompileArgs({
   const minor = cliVersion?.minor ?? 0;
 
   const supportsBuildPath = (major >= 1 || (major === 0 && minor >= 19)) && !omittedFlags.has('--build-path');
+  const supportsBuildCachePath =
+    Boolean(coreCacheDir) &&
+    (major >= 1 || (major === 0 && minor >= 19)) &&
+    !omittedFlags.has('--build-cache-path');
   const supportsOutputDir = (major >= 1 || (major === 0 && minor >= 15)) && !omittedFlags.has('--output-dir');
   const supportsJobs = (major >= 1 || (major === 0 && minor >= 27)) && !omittedFlags.has('--jobs');
   const supportsNoColor = (major >= 1 || (major === 0 && minor >= 21)) && !omittedFlags.has('--no-color');
@@ -810,6 +1034,9 @@ function buildVersionAdaptedCompileArgs({
   }
   if (supportsBuildPath) {
     args.push('--build-path', buildDir);
+  }
+  if (supportsBuildCachePath) {
+    args.push('--build-cache-path', coreCacheDir);
   }
   if (supportsOutputDir) {
     args.push('--output-dir', outDir);
@@ -928,6 +1155,117 @@ function formatReadableArduinoCliStderr(rawStderr, { fqbn, port, missingCore } =
   return `${translatedNotices.join('\n\n')}\n\n--- Butiran Teknikal arduino-cli ---\n${filteredDetail}`;
 }
 
+const BUILD_META_FILENAME = '.arduinosim-build-meta.json';
+
+function readOutDirOutputs(outDir) {
+  let hex = null;
+  let binBase64 = null;
+  let binOffset = 0x10000;
+  let fileName = null;
+  if (!fs.existsSync(outDir)) {
+    return { hex, binBase64, binOffset, fileName };
+  }
+  const built = fs.readdirSync(outDir).sort();
+  for (const fn of built) {
+    if (fn === BUILD_META_FILENAME) continue;
+    const fp = path.join(outDir, fn);
+    if (fn.endsWith('.ino.hex') || (fn.endsWith('.hex') && !fn.endsWith('.with_bootloader.hex'))) {
+      hex = fs.readFileSync(fp, 'utf8');
+      if (!fileName) fileName = fn;
+    } else if (fn.endsWith('.merged.bin')) {
+      binBase64 = fs.readFileSync(fp).toString('base64');
+      binOffset = 0x0;
+      fileName = fn;
+    } else if (fn.endsWith('.ino.bin') && !binBase64) {
+      binBase64 = fs.readFileSync(fp).toString('base64');
+      binOffset = 0x10000;
+      if (!fileName) fileName = fn;
+    }
+  }
+  return { hex, binBase64, binOffset, fileName };
+}
+
+function loadPersistedArtifact(outDir, expectedHash) {
+  try {
+    const metaPath = path.join(outDir, BUILD_META_FILENAME);
+    if (!fs.existsSync(metaPath)) return null;
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    if (!meta || meta.hash !== expectedHash) return null;
+    const outs = readOutDirOutputs(outDir);
+    if (!outs.hex && !outs.binBase64) return null;
+    return {
+      hash: expectedHash,
+      hex: outs.hex,
+      binBase64: outs.binBase64,
+      binOffset: meta.binOffset ?? outs.binOffset,
+      fileName: meta.fileName || outs.fileName,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedArtifactMeta(outDir, meta) {
+  try {
+    fs.writeFileSync(
+      path.join(outDir, BUILD_META_FILENAME),
+      JSON.stringify({
+        hash: meta.hash,
+        binOffset: meta.binOffset,
+        fileName: meta.fileName,
+        updatedAt: Date.now(),
+      }),
+      'utf8'
+    );
+  } catch {
+    // ignore metadata write failure
+  }
+}
+
+function pruneOldCacheBuckets(parentDir, maxKeep, protectNames = new Set()) {
+  if (!fs.existsSync(parentDir)) return;
+  try {
+    const dirs = fs
+      .readdirSync(parentDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => {
+        const full = path.join(parentDir, d.name);
+        let mtime = 0;
+        try {
+          mtime = fs.statSync(full).mtimeMs;
+        } catch {
+          mtime = 0;
+        }
+        return { name: d.name, full, mtime };
+      })
+      .sort((a, b) => b.mtime - a.mtime);
+
+    if (dirs.length <= maxKeep) return;
+    for (let i = maxKeep; i < dirs.length; i++) {
+      if (protectNames.has(dirs[i].name)) continue;
+      try {
+        fs.rmSync(dirs[i].full, { recursive: true, force: true });
+      } catch {
+        // ignore prune failure
+      }
+    }
+  } catch {
+    // ignore prune error
+  }
+}
+
+function pruneBuildCacheIfNeeded(cacheRoot, activeFqbnSlug, activeFolderSlug) {
+  try {
+    const protectFqbn = new Set([activeFqbnSlug]);
+    pruneOldCacheBuckets(path.join(cacheRoot, 'core-cache'), 6, protectFqbn);
+    for (const bucket of ['boards', 'out', 'sketches']) {
+      pruneOldCacheBuckets(path.join(cacheRoot, bucket, activeFqbnSlug), 12, new Set([activeFolderSlug]));
+    }
+  } catch {
+    // ignore
+  }
+}
+
 async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, doUpload, onProgress }) {
   const bin = await resolveArduinoCliBinary();
   if (!bin) {
@@ -942,71 +1280,137 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
   const targetFqbn = fqbn || 'arduino:avr:uno';
   const fqbnSlug = targetFqbn.replace(/[^a-z0-9_-]+/gi, '_');
   const folderSlug = sanitizeSketchFolderName(sketchName || files?.[0]?.name, fqbnSlug);
-  const safeRoot = await resolveSpaceFreeDir(getManagedRootDir(), 'root');
+  const cacheKey = `${fqbnSlug}::${folderSlug}`;
+
+  const [safeRoot, dataDir, libsDir] = await Promise.all([
+    resolveSpaceFreeDir(getManagedRootDir(), 'root'),
+    resolveArduinoCliDataDir({ requireWrite: true, onProgress }),
+    resolveSafeLibrariesDir(),
+  ]);
+
   const cacheRoot = path.join(safeRoot, 'build-cache');
-  const coreCacheDir = path.join(cacheRoot, 'core-cache');
-  const buildDir = path.join(cacheRoot, 'boards', fqbnSlug);
+  const coreCacheDir = path.join(cacheRoot, 'core-cache', fqbnSlug);
+  // Per-sketch buildDir preserves ESP32 incremental .o/.d & core.a so switching sketches never wipes build.options.json
+  const buildDir = path.join(cacheRoot, 'boards', fqbnSlug, folderSlug);
   const sketchDir = path.join(cacheRoot, 'sketches', fqbnSlug, folderSlug);
-  const outDir = path.join(cacheRoot, 'out', fqbnSlug);
+  const outDir = path.join(cacheRoot, 'out', fqbnSlug, folderSlug);
   fs.mkdirSync(coreCacheDir, { recursive: true });
   fs.mkdirSync(buildDir, { recursive: true });
   fs.mkdirSync(outDir, { recursive: true });
 
-  const sketchHash = computeSketchCacheKey(targetFqbn, files);
-  const dataDir = await resolveArduinoCliDataDir({ requireWrite: true, onProgress });
+  const libsFingerprint = getLibrariesFingerprint(libsDir);
+  const sketchHash = computeSketchCacheKey(targetFqbn, files, libsFingerprint);
   const baseEnv = await buildArduinoCliEnv(dataDir);
-  const env = { ...baseEnv, NO_COLOR: '1' };
+  const env = { ...baseEnv, NO_COLOR: '1', ARDUINO_BUILD_CACHE_PATH: coreCacheDir };
 
-  // Auto-detect arduino-cli version before compile so arguments match the installed CLI
+  // Auto-detect arduino-cli version (cached per binary) so arguments match the installed CLI
   const cliVersion = await detectArduinoCliVersion(bin, env);
   if (cliVersion) {
-    onProgress?.(`Versi arduino-cli dikesan: v${cliVersion.raw}`);
+    onProgress?.(`Versi arduino-cli: v${cliVersion.raw}`);
   }
 
   const supportsNoColor = !cliVersion || cliVersion.major >= 1 || (cliVersion.major === 0 && cliVersion.minor >= 21);
 
-  // Fast-path upload: if sketch was just compiled for this exact FQBN+code and output binaries exist, upload directly!
-  if (doUpload && port) {
-    const cachedMeta = compiledArtifactCache.get(fqbnSlug);
-    if (
-      cachedMeta &&
-      cachedMeta.hash === sketchHash &&
-      fs.existsSync(outDir) &&
-      fs.readdirSync(outDir).some((fn) => fn.endsWith('.bin') || fn.endsWith('.hex'))
-    ) {
-      onProgress?.(`Firmware sudah dikompil — memuat naik terus ke ${port}...`);
-      const fastArgs = ['upload', '--fqbn', targetFqbn, '-p', port, '--input-dir', outDir];
-      if (supportsNoColor) fastArgs.push('--no-color');
-      const fastProc = await runSpawnStream(bin, fastArgs, { timeout: 180000, env }, onProgress);
-      if (fastProc.ok) {
-        return {
-          available: true,
-          success: true,
-          cliVersion: cliVersion?.raw || null,
-          hex: cachedMeta.hex,
-          binBase64: cachedMeta.binBase64,
-          binOffset: cachedMeta.binOffset,
-          fileName: cachedMeta.fileName,
-          missingCore: null,
-          stdout: fastProc.stdout,
-          stderr: fastProc.stderr,
-        };
-      }
+  // Fast-path artifact reuse: check memory cache first, then persisted outDir metadata across app restarts
+  let cachedMeta = compiledArtifactCache.get(cacheKey);
+  if (!cachedMeta || cachedMeta.hash !== sketchHash) {
+    const diskMeta = loadPersistedArtifact(outDir, sketchHash);
+    if (diskMeta) {
+      compiledArtifactCache.set(cacheKey, diskMeta);
+      cachedMeta = diskMeta;
     }
   }
 
-  syncSketchFilesPreservingMtime(sketchDir, files);
+  const hasOutBinary =
+    cachedMeta &&
+    cachedMeta.hash === sketchHash &&
+    fs.existsSync(outDir) &&
+    fs.readdirSync(outDir).some((fn) => fn.endsWith('.bin') || fn.endsWith('.hex'));
+
+  if (hasOutBinary && !doUpload) {
+    onProgress?.(`Menggunakan cache binaan pantas (${cachedMeta.fileName || folderSlug})...`);
+    return {
+      available: true,
+      success: true,
+      cliVersion: cliVersion?.raw || null,
+      hex: cachedMeta.hex,
+      binBase64: cachedMeta.binBase64,
+      binOffset: cachedMeta.binOffset,
+      fileName: cachedMeta.fileName,
+      missingCore: null,
+      stdout: `Dimuat dari cache binaan pantas (${cachedMeta.fileName || folderSlug}).`,
+      stderr: '',
+    };
+  }
+
+  if (doUpload && port && hasOutBinary) {
+    onProgress?.(`Firmware sudah dikompil — memuat naik terus ke ${port}...`);
+    const fastArgs = ['upload', '--fqbn', targetFqbn, '-p', port, '--input-dir', outDir];
+    if (supportsNoColor) fastArgs.push('--no-color');
+    const fastProc = await runSpawnStream(bin, fastArgs, { timeout: 180000, env }, onProgress);
+    if (fastProc.ok) {
+      return {
+        available: true,
+        success: true,
+        cliVersion: cliVersion?.raw || null,
+        hex: cachedMeta.hex,
+        binBase64: cachedMeta.binBase64,
+        binOffset: cachedMeta.binOffset,
+        fileName: cachedMeta.fileName,
+        missingCore: null,
+        stdout: fastProc.stdout,
+        stderr: fastProc.stderr,
+      };
+    }
+    const fastErr = String(fastProc.stderr || '');
+    const isInputDirUnsupported = /unknown flag|flag provided but not defined|no such file|cannot find|--input-dir/i.test(
+      fastErr
+    );
+    if (!isInputDirUnsupported) {
+      // Preserve compiled binaries in outDir & return readable USB/bootloader error immediately without slow recompile
+      const missingCoreFast = extractMissingCoreFromStderr(fastErr, targetFqbn);
+      return {
+        available: true,
+        success: false,
+        cliVersion: cliVersion?.raw || null,
+        hex: cachedMeta.hex,
+        binBase64: cachedMeta.binBase64,
+        binOffset: cachedMeta.binOffset,
+        fileName: cachedMeta.fileName,
+        missingCore: missingCoreFast,
+        stdout: fastProc.stdout,
+        stderr: formatReadableArduinoCliStderr(fastErr, {
+          fqbn: targetFqbn,
+          port,
+          missingCore: missingCoreFast,
+        }),
+      };
+    }
+  }
+
+  const cacheDelta = syncSketchAndInvalidateBuildCache({
+    sketchDir,
+    buildDir,
+    files,
+    fqbn: targetFqbn,
+    libsFingerprint,
+  });
+  if (cacheDelta.unchangedCount > 0 || /^esp32:/i.test(targetFqbn)) {
+    onProgress?.(
+      `Cache inkremental (--build-path & --build-cache-path): ${cacheDelta.changedFiles.length} fail diubah, ${cacheDelta.unchangedCount} fail dikekalkan.`
+    );
+  }
   fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
 
-  const libsDir = await resolveSafeLibrariesDir();
-  const omittedFlags = new Set();
+  const omittedFlags = new Set(cachedOmittedFlagsByBin.get(bin) || []);
   const buildArgs = () =>
     buildVersionAdaptedCompileArgs({
       cliVersion,
       targetFqbn,
       libsDir,
       buildDir,
+      coreCacheDir,
       outDir,
       port,
       doUpload,
@@ -1023,13 +1427,16 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
 
   let proc = await runSpawnStream(bin, buildArgs(), { timeout: 600000, env }, onProgress);
 
-  // If CLI complains about an unknown/deprecated flag, strip it automatically and retry once
-  if (!proc.ok) {
+  // If CLI complains about an unknown/deprecated flag, strip it automatically, remember for this binary, and retry
+  for (let retryAttempt = 0; retryAttempt < 2 && !proc.ok; retryAttempt++) {
     const badFlag = extractUnknownOrDeprecatedFlag(proc.stderr);
     if (badFlag && !omittedFlags.has(badFlag)) {
       omittedFlags.add(badFlag);
+      cachedOmittedFlagsByBin.set(bin, omittedFlags);
       onProgress?.(`Melaras argumen CLI (membuang flag ${badFlag}) & mengompil semula...`);
       proc = await runSpawnStream(bin, buildArgs(), { timeout: 600000, env }, onProgress);
+    } else {
+      break;
     }
   }
 
@@ -1037,45 +1444,33 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
     onProgress?.('Membersihkan cache binaan lama & mengompil semula...');
     fs.rmSync(buildDir, { recursive: true, force: true });
     fs.mkdirSync(buildDir, { recursive: true });
+    syncSketchAndInvalidateBuildCache({
+      sketchDir,
+      buildDir,
+      files,
+      fqbn: targetFqbn,
+      libsFingerprint,
+    });
     fs.rmSync(outDir, { recursive: true, force: true });
     fs.mkdirSync(outDir, { recursive: true });
     proc = await runSpawnStream(bin, buildArgs(), { timeout: 600000, env }, onProgress);
   }
 
-  let hex = null;
-  let binBase64 = null;
-  let binOffset = 0x10000;
-  let fileName = null;
-
-  if (fs.existsSync(outDir)) {
-    const built = fs.readdirSync(outDir).sort();
-    for (const fn of built) {
-      const fp = path.join(outDir, fn);
-      if (fn.endsWith('.ino.hex') || (fn.endsWith('.hex') && !fn.endsWith('.with_bootloader.hex'))) {
-        hex = fs.readFileSync(fp, 'utf8');
-        if (!fileName) fileName = fn;
-      } else if (fn.endsWith('.merged.bin')) {
-        binBase64 = fs.readFileSync(fp).toString('base64');
-        binOffset = 0x0;
-        fileName = fn;
-      } else if (fn.endsWith('.ino.bin') && !binBase64) {
-        binBase64 = fs.readFileSync(fp).toString('base64');
-        binOffset = 0x10000;
-        if (!fileName) fileName = fn;
-      }
-    }
-  }
+  const { hex, binBase64, binOffset, fileName } = readOutDirOutputs(outDir);
 
   if (proc.ok && (hex || binBase64)) {
-    compiledArtifactCache.set(fqbnSlug, {
+    const artifactMeta = {
       hash: sketchHash,
       hex,
       binBase64,
       binOffset,
       fileName,
-    });
+    };
+    compiledArtifactCache.set(cacheKey, artifactMeta);
+    savePersistedArtifactMeta(outDir, artifactMeta);
+    setImmediate(() => pruneBuildCacheIfNeeded(cacheRoot, fqbnSlug, folderSlug));
   } else if (!proc.ok) {
-    compiledArtifactCache.delete(fqbnSlug);
+    compiledArtifactCache.delete(cacheKey);
   }
 
   const missingCore = proc.ok ? null : extractMissingCoreFromStderr(proc.stderr, targetFqbn);
@@ -1085,7 +1480,6 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
         fqbn: targetFqbn,
         port,
         missingCore,
-        cliVersion,
       });
 
   return {
@@ -1356,6 +1750,7 @@ function registerIpcHandlers() {
       JSON.stringify(metaToSave, null, 2),
       'utf8'
     );
+    compiledArtifactCache.clear();
     return { ok: true, folderPath: libDir };
   });
 
@@ -1367,6 +1762,7 @@ function registerIpcHandlers() {
     if (fs.existsSync(target)) {
       fs.rmSync(target, { recursive: true, force: true });
     }
+    compiledArtifactCache.clear();
     return { ok: true };
   });
 
