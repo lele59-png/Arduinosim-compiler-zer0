@@ -8,6 +8,8 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.zer0.arduinosimdroid');
 }
 
+const shortPathCache = new Map();
+
 function getArduinoSimStorageDir() {
   const dir = path.join(app.getPath('documents'), 'ArduinoSim Droid');
   fs.mkdirSync(dir, { recursive: true });
@@ -24,14 +26,17 @@ function getBundledArduinoDataDir() {
   return path.join(process.resourcesPath || '', 'bin', 'arduino-data');
 }
 
-function getManagedArduinoDataDir() {
+function getManagedRootDir() {
   const base = process.env.LOCALAPPDATA || app.getPath('userData');
-  return path.join(base, 'ArduinoSimDroid', 'arduino-data');
+  return path.join(base, 'ArduinoSimDroid');
+}
+
+function getManagedArduinoDataDir() {
+  return path.join(getManagedRootDir(), 'arduino-data');
 }
 
 function getManagedArduinoDownloadsDir() {
-  const base = process.env.LOCALAPPDATA || app.getPath('userData');
-  const dir = path.join(base, 'ArduinoSimDroid', 'arduino-downloads');
+  const dir = path.join(getManagedRootDir(), 'arduino-downloads');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -83,6 +88,85 @@ function runExecFile(file, args, opts = {}) {
   });
 }
 
+async function resolveWindowsShortPath(targetPath) {
+  if (process.platform !== 'win32' || !targetPath) return targetPath;
+  if (!/\s/.test(targetPath)) return targetPath;
+  if (shortPathCache.has(targetPath)) {
+    const cached = shortPathCache.get(targetPath);
+    if (cached && fs.existsSync(cached)) return cached;
+  }
+  const safeTarget = String(targetPath).replace(/"/g, '');
+  const res = await runExec(`for %I in ("${safeTarget}") do @echo %~sI`, { timeout: 3000 });
+  const shortOut = String(res.stdout || '').trim().split(/\r?\n/)[0]?.trim();
+  if (res.ok && shortOut && !/\s/.test(shortOut) && fs.existsSync(shortOut)) {
+    shortPathCache.set(targetPath, shortOut);
+    return shortOut;
+  }
+  return targetPath;
+}
+
+async function resolveSpaceFreeDir(preferredDir, publicFallbackSubdir) {
+  fs.mkdirSync(preferredDir, { recursive: true });
+  if (process.platform !== 'win32' || !/\s/.test(preferredDir)) {
+    return preferredDir;
+  }
+  const shortDir = await resolveWindowsShortPath(preferredDir);
+  if (!/\s/.test(shortDir)) {
+    return shortDir;
+  }
+  if (publicFallbackSubdir) {
+    const pubBase = process.env.PUBLIC || 'C:\\Users\\Public';
+    const pubDir = path.join(pubBase, 'ArduinoSimDroid', publicFallbackSubdir);
+    try {
+      fs.mkdirSync(pubDir, { recursive: true });
+      if (!/\s/.test(pubDir) && isDirWritable(pubDir)) {
+        return pubDir;
+      }
+    } catch {
+      // ignore fallback failure
+    }
+  }
+  return shortDir;
+}
+
+async function resolveSafeLibrariesDir() {
+  const libsDir = getArduinoSimLibrariesDir();
+  let hasEntries = false;
+  try {
+    hasEntries = fs.readdirSync(libsDir).length > 0;
+  } catch {
+    hasEntries = false;
+  }
+  const safeRoot = await resolveSpaceFreeDir(getManagedRootDir(), 'root');
+  if (!hasEntries) {
+    const emptyLibs = path.join(safeRoot, 'empty-libraries');
+    fs.mkdirSync(emptyLibs, { recursive: true });
+    return emptyLibs;
+  }
+  if (process.platform !== 'win32' || !/\s/.test(libsDir)) {
+    return libsDir;
+  }
+  const shortLibs = await resolveWindowsShortPath(libsDir);
+  if (!/\s/.test(shortLibs)) {
+    return shortLibs;
+  }
+  // NTFS directory junction requires no Admin privileges and gives a space-free path
+  const junctionDir = path.join(safeRoot, 'libraries-link');
+  try {
+    if (fs.existsSync(junctionDir)) {
+      const target = fs.readlinkSync(junctionDir);
+      if (path.resolve(target) === path.resolve(libsDir)) {
+        return junctionDir;
+      }
+      fs.rmSync(junctionDir, { recursive: true, force: true });
+    }
+    fs.symlinkSync(libsDir, junctionDir, 'junction');
+    return junctionDir;
+  } catch {
+    return shortLibs;
+  }
+}
+
 function runSpawnStream(file, args, opts = {}, onLine) {
   return new Promise((resolve) => {
     const child = spawn(file, args, {
@@ -105,7 +189,7 @@ function runSpawnStream(file, args, opts = {}, onLine) {
           } catch {
             // ignore
           }
-          stderr += '\nMasa tamat semasa memasang board core.';
+          stderr += '\nMasa tamat semasa operasi arduino-cli.';
           finish(false, -1);
         }, opts.timeout)
       : null;
@@ -146,24 +230,54 @@ const ADDITIONAL_BOARD_URLS = [
 ].join(',');
 
 let activeSeedPromise = null;
-const SEED_MARKER_FILE = '.seeded-esp32-v1';
+const SEED_MARKER_FILE = '.seeded-esp32-v2';
 
-async function syncBundledDataToManaged() {
-  if (activeSeedPromise) return activeSeedPromise;
+function writeCleanArduinoCliYaml(dataDir, downloadsDir, userDir) {
+  try {
+    const urlsYaml = ADDITIONAL_BOARD_URLS.split(',')
+      .map((u) => `    - ${u}`)
+      .join('\n');
+    const yaml = [
+      'board_manager:',
+      '  additional_urls:',
+      urlsYaml,
+      'directories:',
+      `  data: ${dataDir}`,
+      `  downloads: ${downloadsDir}`,
+      `  user: ${userDir}`,
+      '',
+    ].join('\n');
+    fs.writeFileSync(path.join(dataDir, 'arduino-cli.yaml'), yaml, 'utf8');
+  } catch {
+    // ignore yaml write failure
+  }
+}
+
+async function syncBundledDataToManaged(onProgress) {
+  if (activeSeedPromise) {
+    onProgress?.('Menyediakan data core ESP32 ke folder cache pantas...');
+    return activeSeedPromise;
+  }
   activeSeedPromise = (async () => {
     const bundled = getBundledArduinoDataDir();
-    const managed = getManagedArduinoDataDir();
+    const managed = await resolveSpaceFreeDir(getManagedArduinoDataDir(), 'arduino-data');
+    const downloadsDir = await resolveSpaceFreeDir(getManagedArduinoDownloadsDir(), 'arduino-downloads');
+    const userDir = await resolveSpaceFreeDir(path.join(getManagedRootDir(), 'arduino-user'), 'arduino-user');
+
     if (!hasCoreInDataDir(bundled, 'esp32', 'esp32')) return false;
     if (hasCoreInDataDir(managed, 'esp32', 'esp32') && fs.existsSync(path.join(managed, SEED_MARKER_FILE))) {
+      writeCleanArduinoCliYaml(managed, downloadsDir, userDir);
       return true;
     }
+
+    onProgress?.('Menyalin core ESP32 ke folder tanpa ruang (sekali sahaja)...');
     fs.mkdirSync(managed, { recursive: true });
     if (process.platform === 'win32') {
       await new Promise((resolve) => {
         execFile(
           'robocopy.exe',
-          [bundled, managed, '/E', '/MT:8', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
-          { timeout: 180000 },
+          [bundled, managed, '/E', '/MT:16', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
+          { timeout: 240000 },
           () => resolve(true)
         );
       });
@@ -172,6 +286,7 @@ async function syncBundledDataToManaged() {
       fs.cpSync(bundled, managed, { recursive: true, force: true });
     }
     if (hasCoreInDataDir(managed, 'esp32', 'esp32')) {
+      writeCleanArduinoCliYaml(managed, downloadsDir, userDir);
       try {
         fs.writeFileSync(path.join(managed, SEED_MARKER_FILE), 'ok', 'utf8');
       } catch {
@@ -186,9 +301,9 @@ async function syncBundledDataToManaged() {
   return activeSeedPromise;
 }
 
-async function resolveArduinoCliDataDir({ requireWrite = false } = {}) {
+async function resolveArduinoCliDataDir({ requireWrite = false, onProgress } = {}) {
   const bundled = getBundledArduinoDataDir();
-  const managed = getManagedArduinoDataDir();
+  const managed = await resolveSpaceFreeDir(getManagedArduinoDataDir(), 'arduino-data');
   const systemDir = getSystemArduino15Dir();
   const bundledHasEsp = hasCoreInDataDir(bundled, 'esp32', 'esp32');
   const managedReady =
@@ -199,35 +314,71 @@ async function resolveArduinoCliDataDir({ requireWrite = false } = {}) {
     return managed;
   }
   if (bundledHasEsp) {
-    if (requireWrite && !isDirWritable(bundled)) {
-      const ok = await syncBundledDataToManaged();
+    const bundledUnsafeOrReadonly = !isDirWritable(bundled) || /\s/.test(bundled);
+    if (requireWrite || bundledUnsafeOrReadonly) {
+      const ok = await syncBundledDataToManaged(onProgress);
       if (ok) return managed;
     }
     return bundled;
   }
-  if (hasCoreInDataDir(systemDir, 'esp32', 'esp32')) {
-    return systemDir;
+  if (hasCoreInDataDir(managed, 'esp32', 'esp32') || hasCoreInDataDir(managed, 'arduino', 'avr')) {
+    return managed;
   }
-  fs.mkdirSync(managed, { recursive: true });
+  if (hasCoreInDataDir(systemDir, 'esp32', 'esp32')) {
+    return resolveSpaceFreeDir(systemDir, null);
+  }
   return managed;
 }
 
-function buildArduinoCliEnv(dataDir) {
+async function buildArduinoCliEnv(dataDir) {
+  const downloadsDir = await resolveSpaceFreeDir(getManagedArduinoDownloadsDir(), 'arduino-downloads');
+  const userDir = await resolveSpaceFreeDir(path.join(getManagedRootDir(), 'arduino-user'), 'arduino-user');
   return {
     ...process.env,
     ARDUINO_DIRECTORIES_DATA: dataDir,
-    ARDUINO_DIRECTORIES_DOWNLOADS: getManagedArduinoDownloadsDir(),
-    ARDUINO_DIRECTORIES_USER: getArduinoSimStorageDir(),
+    ARDUINO_DIRECTORIES_DOWNLOADS: downloadsDir,
+    ARDUINO_DIRECTORIES_USER: userDir,
     ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: ADDITIONAL_BOARD_URLS,
   };
+}
+
+function scanInstalledCoresFromDisk(dataDir) {
+  const detected = new Set();
+  try {
+    const pkgsDir = path.join(dataDir, 'packages');
+    if (!fs.existsSync(pkgsDir)) return detected;
+    for (const vendorEnt of fs.readdirSync(pkgsDir, { withFileTypes: true })) {
+      if (!vendorEnt.isDirectory()) continue;
+      const hwDir = path.join(pkgsDir, vendorEnt.name, 'hardware');
+      if (!fs.existsSync(hwDir)) continue;
+      for (const archEnt of fs.readdirSync(hwDir, { withFileTypes: true })) {
+        if (!archEnt.isDirectory()) continue;
+        const archPath = path.join(hwDir, archEnt.name);
+        try {
+          const versions = fs.readdirSync(archPath, { withFileTypes: true }).filter((v) => v.isDirectory());
+          if (versions.length > 0) {
+            detected.add(`${vendorEnt.name}:${archEnt.name}`);
+          }
+        } catch {
+          // ignore unreadable arch dir
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return detected;
 }
 
 async function listInstalledArduinoCores(bin) {
   if (!bin) return [];
   const dataDir = await resolveArduinoCliDataDir({ requireWrite: false });
-  const env = buildArduinoCliEnv(dataDir);
+  const detected = scanInstalledCoresFromDisk(dataDir);
+  if (detected.size > 0) {
+    return Array.from(detected);
+  }
+  const env = await buildArduinoCliEnv(dataDir);
   const res = await runExecFile(bin, ['core', 'list', '--format', 'json'], { timeout: 15000, env });
-  const detected = new Set();
   if (res.ok && res.stdout) {
     try {
       const parsed = JSON.parse(res.stdout);
@@ -237,14 +388,8 @@ async function listInstalledArduinoCores(bin) {
         if (id) detected.add(id);
       }
     } catch {
-      // fall through to folder check
+      // ignore parse error
     }
-  }
-  if (hasCoreInDataDir(dataDir, 'esp32', 'esp32')) {
-    detected.add('esp32:esp32');
-  }
-  if (hasCoreInDataDir(dataDir, 'arduino', 'avr')) {
-    detected.add('arduino:avr');
   }
   return Array.from(detected);
 }
@@ -446,7 +591,41 @@ async function listNativeSerialPorts() {
   return activeSerialScanPromise;
 }
 
+let cachedArduinoCliBin = null;
+const compiledArtifactCache = new Map();
+
+async function ensureSpaceFreeCliBinary(rawBin) {
+  if (process.platform !== 'win32' || !rawBin || !/\s/.test(rawBin)) {
+    return rawBin;
+  }
+  if (fs.existsSync(rawBin)) {
+    try {
+      const safeRoot = await resolveSpaceFreeDir(getManagedRootDir(), 'root');
+      const binDir = path.join(safeRoot, 'bin');
+      fs.mkdirSync(binDir, { recursive: true });
+      const targetBin = path.join(binDir, path.basename(rawBin));
+      const srcStat = fs.statSync(rawBin);
+      const dstStat = fs.existsSync(targetBin) ? fs.statSync(targetBin) : null;
+      if (!dstStat || dstStat.size !== srcStat.size) {
+        fs.copyFileSync(rawBin, targetBin);
+      }
+      if (!/\s/.test(targetBin) && fs.existsSync(targetBin)) {
+        return targetBin;
+      }
+    } catch {
+      // fall back to 8.3 short path
+    }
+    const shortBin = await resolveWindowsShortPath(rawBin);
+    if (!/\s/.test(shortBin)) return shortBin;
+  }
+  return rawBin;
+}
+
 async function resolveArduinoCliBinary() {
+  if (cachedArduinoCliBin && fs.existsSync(cachedArduinoCliBin)) {
+    return cachedArduinoCliBin;
+  }
+
   const bundledBin = path.join(
     process.resourcesPath || '',
     'bin',
@@ -493,14 +672,20 @@ async function resolveArduinoCliBinary() {
       continue;
     }
     const res = await runExecFile(bin, ['version'], { timeout: 3000 });
-    if (res.ok) return bin;
+    if (res.ok) {
+      cachedArduinoCliBin = await ensureSpaceFreeCliBinary(bin);
+      return cachedArduinoCliBin;
+    }
   }
 
   if (process.platform === 'win32') {
     const whereRes = await runExec('where arduino-cli', { timeout: 2500 });
     if (whereRes.ok && whereRes.stdout.trim()) {
       const first = whereRes.stdout.trim().split(/\r?\n/)[0].trim();
-      if (first && fs.existsSync(first)) return first;
+      if (first && fs.existsSync(first)) {
+        cachedArduinoCliBin = await ensureSpaceFreeCliBinary(first);
+        return cachedArduinoCliBin;
+      }
     }
   }
   return null;
@@ -516,7 +701,59 @@ function extractMissingCoreFromStderr(stderr, fqbn) {
   return null;
 }
 
-async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload }) {
+function computeSketchCacheKey(fqbn, files) {
+  const normalized = (files || [])
+    .map((f, idx) => `${idx === 0 ? 'sketch.ino' : path.basename(String(f.name || ''))}:${String(f.content || '')}`)
+    .join('\n---FILE---\n');
+  let h = 2166136261;
+  const full = `${fqbn || ''}::${normalized}`;
+  for (let i = 0; i < full.length; i++) {
+    h ^= full.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function syncSketchFilesPreservingMtime(sketchDir, files) {
+  fs.mkdirSync(sketchDir, { recursive: true });
+  const wanted = new Map();
+  (files || []).forEach((f, idx) => {
+    const safeName = idx === 0 ? 'sketch.ino' : path.basename(String(f.name || `tab_${idx}.h`));
+    wanted.set(safeName, String(f.content || ''));
+  });
+  for (const existing of fs.readdirSync(sketchDir)) {
+    if (!wanted.has(existing)) {
+      fs.rmSync(path.join(sketchDir, existing), { recursive: true, force: true });
+    }
+  }
+  for (const [name, content] of wanted.entries()) {
+    const fp = path.join(sketchDir, name);
+    let unchanged = false;
+    if (fs.existsSync(fp)) {
+      try {
+        unchanged = fs.readFileSync(fp, 'utf8') === content;
+      } catch {
+        unchanged = false;
+      }
+    }
+    if (!unchanged) {
+      fs.writeFileSync(fp, content, 'utf8');
+    }
+  }
+}
+
+function isStaleBuildCacheError(stderr) {
+  const txt = String(stderr || '');
+  // Only treat build-cache / archive / linker artifact corruption as stale-cache, never user syntax errors
+  return (
+    /core\.a.*(no such file|corrupt|truncated|malformed|error adding symbols)/i.test(txt) ||
+    /archive has no index/i.test(txt) ||
+    /preproc\.macros.*no such file/i.test(txt) ||
+    /build\.options\.json.*(unexpected end|invalid|cannot)/i.test(txt)
+  );
+}
+
+async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload, onProgress }) {
   const bin = await resolveArduinoCliBinary();
   if (!bin) {
     return {
@@ -526,90 +763,148 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload }) {
         'arduino-cli tidak ditemui pada PC ini. Sila pasang arduino-cli atau Arduino IDE 2.x (mengandungi arduino-cli terbina dalam).',
     };
   }
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'arduinosim-'));
-  try {
-    const sketchDir = path.join(tmpDir, 'sketch');
-    const buildDir = path.join(tmpDir, 'build');
-    fs.mkdirSync(sketchDir, { recursive: true });
-    fs.mkdirSync(buildDir, { recursive: true });
-    (files || []).forEach((f, idx) => {
-      const safeName = idx === 0 ? 'sketch.ino' : path.basename(String(f.name || `tab_${idx}.h`));
-      fs.writeFileSync(path.join(sketchDir, safeName), String(f.content || ''), 'utf8');
-    });
 
-    const libsDir = getArduinoSimLibrariesDir();
-    const args = [
+  const targetFqbn = fqbn || 'arduino:avr:uno';
+  const fqbnSlug = targetFqbn.replace(/[^a-z0-9_-]+/gi, '_');
+  const safeRoot = await resolveSpaceFreeDir(getManagedRootDir(), 'root');
+  const cacheRoot = path.join(safeRoot, 'build-cache');
+  const coreCacheDir = path.join(cacheRoot, 'core-cache');
+  const buildDir = path.join(cacheRoot, 'boards', fqbnSlug);
+  const sketchDir = path.join(cacheRoot, 'sketches', fqbnSlug);
+  const outDir = path.join(cacheRoot, 'out', fqbnSlug);
+  fs.mkdirSync(coreCacheDir, { recursive: true });
+  fs.mkdirSync(buildDir, { recursive: true });
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const sketchHash = computeSketchCacheKey(targetFqbn, files);
+  const dataDir = await resolveArduinoCliDataDir({ requireWrite: true, onProgress });
+  const env = await buildArduinoCliEnv(dataDir);
+
+  // Fast-path upload: if sketch was just compiled for this exact FQBN+code and output binaries exist, upload directly!
+  if (doUpload && port) {
+    const cachedMeta = compiledArtifactCache.get(fqbnSlug);
+    if (
+      cachedMeta &&
+      cachedMeta.hash === sketchHash &&
+      fs.existsSync(outDir) &&
+      fs.readdirSync(outDir).some((fn) => fn.endsWith('.bin') || fn.endsWith('.hex'))
+    ) {
+      onProgress?.(`Firmware sudah dikompil — memuat naik terus ke ${port}...`);
+      const fastArgs = ['upload', '--fqbn', targetFqbn, '-p', port, '--input-dir', outDir, '--no-color'];
+      const fastProc = await runSpawnStream(bin, fastArgs, { timeout: 180000, env }, onProgress);
+      if (fastProc.ok) {
+        return {
+          available: true,
+          success: true,
+          hex: cachedMeta.hex,
+          binBase64: cachedMeta.binBase64,
+          binOffset: cachedMeta.binOffset,
+          fileName: cachedMeta.fileName,
+          missingCore: null,
+          stdout: fastProc.stdout,
+          stderr: fastProc.stderr,
+        };
+      }
+    }
+  }
+
+  syncSketchFilesPreservingMtime(sketchDir, files);
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const libsDir = await resolveSafeLibrariesDir();
+  const buildArgs = () => {
+    const a = [
       'compile',
       '--fqbn',
-      fqbn || 'arduino:avr:uno',
+      targetFqbn,
       '--libraries',
       libsDir,
-      '--output-dir',
+      '--build-path',
       buildDir,
+      '--build-cache-path',
+      coreCacheDir,
+      '--output-dir',
+      outDir,
+      '--jobs',
+      '0',
+      '--no-color',
     ];
     if (doUpload && port) {
-      args.push('--upload', '-p', port);
+      a.push('--upload', '-p', port);
     }
-    args.push(sketchDir);
+    a.push(sketchDir);
+    return a;
+  };
 
-    let dataDir = await resolveArduinoCliDataDir({ requireWrite: false });
-    let proc = await runExecFile(bin, args, { timeout: 300000, env: buildArduinoCliEnv(dataDir) });
-    if (
-      !proc.ok &&
-      dataDir === getBundledArduinoDataDir() &&
-      /access is denied|permission denied|read-only|inventory\.yaml/i.test(String(proc.stderr || ''))
-    ) {
-      const seeded = await syncBundledDataToManaged();
-      if (seeded) {
-        dataDir = getManagedArduinoDataDir();
-        proc = await runExecFile(bin, args, { timeout: 300000, env: buildArduinoCliEnv(dataDir) });
+  let hadExistingCache = false;
+  try {
+    hadExistingCache = fs.readdirSync(buildDir).length > 0;
+  } catch {
+    hadExistingCache = false;
+  }
+
+  let proc = await runSpawnStream(bin, buildArgs(), { timeout: 600000, env }, onProgress);
+
+  if (!proc.ok && hadExistingCache && isStaleBuildCacheError(proc.stderr)) {
+    onProgress?.('Membersihkan cache binaan lama & mengompil semula...');
+    fs.rmSync(buildDir, { recursive: true, force: true });
+    fs.mkdirSync(buildDir, { recursive: true });
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.mkdirSync(outDir, { recursive: true });
+    proc = await runSpawnStream(bin, buildArgs(), { timeout: 600000, env }, onProgress);
+  }
+
+  let hex = null;
+  let binBase64 = null;
+  let binOffset = 0x10000;
+  let fileName = null;
+
+  if (fs.existsSync(outDir)) {
+    const built = fs.readdirSync(outDir).sort();
+    for (const fn of built) {
+      const fp = path.join(outDir, fn);
+      if (fn.endsWith('.ino.hex') || (fn.endsWith('.hex') && !fn.endsWith('.with_bootloader.hex'))) {
+        hex = fs.readFileSync(fp, 'utf8');
+        fileName = fn;
+      } else if (fn.endsWith('.merged.bin')) {
+        binBase64 = fs.readFileSync(fp).toString('base64');
+        binOffset = 0x0;
+        fileName = fn;
+        break;
+      } else if (fn.endsWith('.ino.bin') && !binBase64) {
+        binBase64 = fs.readFileSync(fp).toString('base64');
+        binOffset = 0x10000;
+        fileName = fn;
       }
     }
-    let hex = null;
-    let binBase64 = null;
-    let binOffset = 0x10000;
-    let fileName = null;
+  }
 
-    if (fs.existsSync(buildDir)) {
-      const built = fs.readdirSync(buildDir).sort();
-      for (const fn of built) {
-        const fp = path.join(buildDir, fn);
-        if (fn.endsWith('.ino.hex') || (fn.endsWith('.hex') && !fn.endsWith('.with_bootloader.hex'))) {
-          hex = fs.readFileSync(fp, 'utf8');
-          fileName = fn;
-        } else if (fn.endsWith('.merged.bin')) {
-          binBase64 = fs.readFileSync(fp).toString('base64');
-          binOffset = 0x0;
-          fileName = fn;
-          break;
-        } else if (fn.endsWith('.ino.bin') && !binBase64) {
-          binBase64 = fs.readFileSync(fp).toString('base64');
-          binOffset = 0x10000;
-          fileName = fn;
-        }
-      }
-    }
-
-    const missingCore = proc.ok ? null : extractMissingCoreFromStderr(proc.stderr, fqbn);
-
-    return {
-      available: true,
-      success: proc.ok,
+  if (proc.ok && (hex || binBase64)) {
+    compiledArtifactCache.set(fqbnSlug, {
+      hash: sketchHash,
       hex,
       binBase64,
       binOffset,
       fileName,
-      missingCore,
-      stdout: proc.stdout,
-      stderr: proc.stderr,
-    };
-  } finally {
-    try {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup error
-    }
+    });
+  } else if (!proc.ok) {
+    compiledArtifactCache.delete(fqbnSlug);
   }
+
+  const missingCore = proc.ok ? null : extractMissingCoreFromStderr(proc.stderr, targetFqbn);
+
+  return {
+    available: true,
+    success: proc.ok,
+    hex,
+    binBase64,
+    binOffset,
+    fileName,
+    missingCore,
+    stdout: proc.stdout,
+    stderr: proc.stderr,
+  };
 }
 
 let preferredSerialPortHint = '';
@@ -945,8 +1240,8 @@ function registerIpcHandlers() {
     };
 
     // Pastikan config arduino-cli mempunyai URL board ESP32/ESP8266/RP2040
-    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
-    const env = buildArduinoCliEnv(dataDir);
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true, onProgress: sendProgress });
+    const env = await buildArduinoCliEnv(dataDir);
     await runExecFile(bin, ['config', 'init'], { timeout: 10000, env });
     await runExecFile(
       bin,
@@ -978,20 +1273,32 @@ function registerIpcHandlers() {
     };
   });
 
-  ipcMain.handle('serial:compile-sketch', async (_ev, payload) => {
+  const makeCompileProgressSender = (ev, fqbn) => (line) => {
+    try {
+      if (!ev.sender.isDestroyed()) {
+        ev.sender.send('serial:compile-progress', { fqbn: fqbn || '', line });
+      }
+    } catch {
+      // ignore closed window
+    }
+  };
+
+  ipcMain.handle('serial:compile-sketch', async (ev, payload) => {
     return compileOrUploadWithArduinoCli({
       fqbn: payload?.fqbn,
       files: payload?.files,
       doUpload: false,
+      onProgress: makeCompileProgressSender(ev, payload?.fqbn),
     });
   });
 
-  ipcMain.handle('serial:upload-sketch', async (_ev, payload) => {
+  ipcMain.handle('serial:upload-sketch', async (ev, payload) => {
     return compileOrUploadWithArduinoCli({
       fqbn: payload?.fqbn,
       files: payload?.files,
       port: payload?.port,
       doUpload: true,
+      onProgress: makeCompileProgressSender(ev, payload?.fqbn),
     });
   });
 
@@ -1298,18 +1605,18 @@ function registerIpcHandlers() {
 app.whenReady().then(() => {
   registerIpcHandlers();
   createWindow();
-  // Seed bundled esp32:esp32 core into writable AppData in background if app is in read-only Program Files
+  // Seed bundled esp32:esp32 core into space-free writable AppData in background immediately
   setTimeout(() => {
     const bundled = getBundledArduinoDataDir();
     const managed = getManagedArduinoDataDir();
-    if (
+    const needsSeed =
       hasCoreInDataDir(bundled, 'esp32', 'esp32') &&
-      !hasCoreInDataDir(managed, 'esp32', 'esp32') &&
-      !isDirWritable(bundled)
-    ) {
+      (!hasCoreInDataDir(managed, 'esp32', 'esp32') || !fs.existsSync(path.join(managed, SEED_MARKER_FILE))) &&
+      (!isDirWritable(bundled) || /\s/.test(bundled));
+    if (needsSeed) {
       void syncBundledDataToManaged();
     }
-  }, 3000);
+  }, 250);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

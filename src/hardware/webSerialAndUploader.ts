@@ -85,6 +85,7 @@ export interface ElectronSerialBridge {
     message?: string;
   }>;
   onCoreInstallProgress?: (cb: (data: { coreId: string; line: string }) => void) => () => void;
+  onCompileProgress?: (cb: (data: { fqbn: string; line: string }) => void) => () => void;
 }
 
 interface NavigatorWithSerial extends Navigator {
@@ -946,6 +947,14 @@ export function subscribeCoreInstallProgress(
   return es.onCoreInstallProgress(cb);
 }
 
+export function subscribeCompileProgress(
+  cb: (data: { fqbn: string; line: string }) => void
+): () => void {
+  const es = getElectronSerial();
+  if (!es?.onCompileProgress) return () => undefined;
+  return es.onCompileProgress(cb);
+}
+
 export async function runUsbDriverActionViaElectron(
   mode: 'auto' | 'pick_file' | 'open_devmgmt' | 'open_download',
   hint?: string
@@ -1040,7 +1049,7 @@ export async function compileViaArduinoCliBridge(
 ): Promise<RemoteCompileResponse> {
   const endpoint = `${bridgeUrl.replace(/\/+$/, '')}/compile`;
   const ctrl = new AbortController();
-  const timer = globalThis.setTimeout(() => ctrl.abort(), 90000);
+  const timer = globalThis.setTimeout(() => ctrl.abort(), 300000);
   try {
     const resp = await fetch(endpoint, {
       method: 'POST',
@@ -1071,7 +1080,7 @@ export async function uploadViaArduinoCliBridge(
 ): Promise<RemoteCompileResponse> {
   const endpoint = `${bridgeUrl.replace(/\/+$/, '')}/upload`;
   const ctrl = new AbortController();
-  const timer = globalThis.setTimeout(() => ctrl.abort(), 120000);
+  const timer = globalThis.setTimeout(() => ctrl.abort(), 300000);
   try {
     const resp = await fetch(endpoint, {
       method: 'POST',
@@ -1098,10 +1107,11 @@ export async function uploadViaArduinoCliBridge(
 export const TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT = `#!/usr/bin/env python3
 # Simpan sebagai arduino_bridge.py & jalankan di PC / Termux:
 # python3 arduino_bridge.py
-import http.server, json, os, subprocess, tempfile, base64
+import http.server, json, os, re, subprocess, tempfile, base64
 
 ESP_URL = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
 LIBS_DIR = os.path.expanduser("~/Documents/ArduinoSim Droid/libraries")
+CACHE_ROOT = os.path.join(tempfile.gettempdir(), "arduinosim_cache")
 
 def ensure_core(fqbn):
     core = ":".join(fqbn.split(":")[:2]) if ":" in fqbn else ""
@@ -1128,24 +1138,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
         fqbn = body.get("fqbn", "arduino:avr:uno")
         port = body.get("port", "")
         ensure_core(fqbn)
-        with tempfile.TemporaryDirectory() as tmp:
-            sk = os.path.join(tmp, "sketch")
-            os.makedirs(sk, exist_ok=True)
-            for idx, f in enumerate(body.get("files", [])):
-                name = "sketch.ino" if idx == 0 else os.path.basename(f["name"])
-                with open(os.path.join(sk, name), "w") as out: out.write(f["content"])
-            build_dir = os.path.join(tmp, "build")
-            cmd = ["arduino-cli", "compile", "--fqbn", fqbn, "--output-dir", build_dir]
-            if os.path.isdir(LIBS_DIR):
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", fqbn)
+        core_cache = os.path.join(CACHE_ROOT, "core")
+        build_dir = os.path.join(CACHE_ROOT, "boards", slug)
+        sk = os.path.join(CACHE_ROOT, "sketches", slug)
+        os.makedirs(core_cache, exist_ok=True)
+        os.makedirs(build_dir, exist_ok=True)
+        os.makedirs(sk, exist_ok=True)
+        for idx, f in enumerate(body.get("files", [])):
+            name = "sketch.ino" if idx == 0 else os.path.basename(f["name"])
+            fp = os.path.join(sk, name)
+            if not (os.path.exists(fp) and open(fp).read() == f["content"]):
+                with open(fp, "w") as out: out.write(f["content"])
+        with tempfile.TemporaryDirectory() as out_dir:
+            cmd = [
+                "arduino-cli", "compile", "--fqbn", fqbn,
+                "--build-path", build_dir, "--build-cache-path", core_cache,
+                "--output-dir", out_dir, "--jobs", "0", "--no-color",
+            ]
+            if os.path.isdir(LIBS_DIR) and os.listdir(LIBS_DIR):
                 cmd += ["--libraries", LIBS_DIR]
             if self.path == "/upload" and port:
                 cmd += ["--upload", "-p", port]
             cmd.append(sk)
             p = subprocess.run(cmd, capture_output=True, text=True)
             hex_data, bin_b64, bin_offset, out_name = None, None, 0x10000, None
-            files = sorted(os.listdir(build_dir)) if os.path.exists(build_dir) else []
+            files = sorted(os.listdir(out_dir)) if os.path.exists(out_dir) else []
             for fn in files:
-                fp = os.path.join(build_dir, fn)
+                fp = os.path.join(out_dir, fn)
                 if fn.endswith(".ino.hex") or (fn.endswith(".hex") and not fn.endswith(".with_bootloader.hex")):
                     hex_data = open(fp).read(); out_name = fn
                 elif fn.endswith(".merged.bin"):

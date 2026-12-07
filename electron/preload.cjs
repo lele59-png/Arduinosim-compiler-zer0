@@ -31,4 +31,11 @@ contextBridge.exposeInMainWorld('electronSerial', {
     ipcRenderer.on('serial:core-progress', listener);
     return () => ipcRenderer.removeListener('serial:core-progress', listener);
   },
+  onCompileProgress: (cb) => {
+    const listener = (_ev, data) => {
+      if (typeof cb === 'function') cb(data);
+    };
+    ipcRenderer.on('serial:compile-progress', listener);
+    return () => ipcRenderer.removeListener('serial:compile-progress', listener);
+  },
 });

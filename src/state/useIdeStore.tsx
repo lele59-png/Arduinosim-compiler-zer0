@@ -67,6 +67,7 @@ import {
   requestAndRegisterUsbSerialPort,
   requestUsbSerialPort,
   runUsbDriverActionViaElectron,
+  subscribeCompileProgress,
   subscribeCoreInstallProgress,
   subscribeUsbHotplug,
   uploadViaNativeOrBridge,
@@ -1869,15 +1870,85 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       });
     });
+    const unsubCompileProgress = subscribeCompileProgress(({ line }) => {
+      const cleanLine = String(line || '').trim();
+      if (!cleanLine) return;
+      setState((s) => {
+        if (!s.hardware.isBusy) return s;
+        const lower = cleanLine.toLowerCase();
+        let nextPct = s.hardware.progress?.pct ?? 25;
+        let nextPhase = s.hardware.progress?.phase ?? 'CONNECTING';
+        let nextMsg = s.hardware.progress?.message ?? cleanLine;
+
+        const esptoolPct = cleanLine.match(/Writing at 0x[0-9a-f]+\.\.\.\s*\((\d+)\s*%\)/i);
+        if (esptoolPct) {
+          const p = Math.min(100, Math.max(0, Number(esptoolPct[1]) || 0));
+          nextPhase = 'WRITE';
+          nextPct = Math.max(nextPct, 82 + Math.round(p * 0.16));
+          nextMsg = `Menulis flash ESP32 (${p}%)...`;
+        } else if (lower.includes('menyalin core esp32') || lower.includes('menyediakan data core')) {
+          nextPhase = 'SYNC';
+          nextPct = Math.max(nextPct, 20);
+          nextMsg = cleanLine.slice(0, 100);
+        } else if (lower.includes('detecting libraries')) {
+          nextPct = Math.max(nextPct, 32);
+          nextMsg = 'Mengesan library yang digunakan...';
+        } else if (lower.includes('generating function prototypes')) {
+          nextPct = Math.max(nextPct, 42);
+          nextMsg = 'Menjana prototaip fungsi C++...';
+        } else if (lower.includes('compiling sketch')) {
+          nextPct = Math.max(nextPct, 52);
+          nextMsg = 'Mengompil kod sketch...';
+        } else if (lower.includes('compiling libraries')) {
+          nextPct = Math.max(nextPct, 60);
+          nextMsg = 'Mengompil library...';
+        } else if (lower.includes('compiling core')) {
+          nextPct = Math.max(nextPct, 68);
+          nextMsg = 'Mengompil teras board (cache disimpan untuk kompilasi pantas)...';
+        } else if (lower.includes('linking everything together')) {
+          nextPct = Math.max(nextPct, 78);
+          nextMsg = 'Memaut fail binari firmware...';
+        } else if (lower.includes('connecting') && lower.includes('...')) {
+          nextPhase = 'SYNC';
+          nextPct = Math.max(nextPct, 82);
+          nextMsg = 'Menyambung ke bootloader ESP32...';
+        } else if (lower.includes('hash of data verified') || lower.includes('hard resetting')) {
+          nextPhase = 'WRITE';
+          nextPct = Math.max(nextPct, 98);
+          nextMsg = cleanLine.slice(0, 100);
+        }
+
+        const isVerboseCmd =
+          /^(cmd|xtensa-|riscv32-|avr-|"[^"]*(g\+\+|gcc|ar|objcopy)"|Using board|Using platform|Alternatives for)/i.test(
+            cleanLine
+          );
+        const lastLog = s.hardware.logs[s.hardware.logs.length - 1];
+        const nextLogs =
+          isVerboseCmd || lastLog === cleanLine
+            ? s.hardware.logs
+            : [...s.hardware.logs.slice(-110), cleanLine];
+
+        return {
+          ...s,
+          hardware: {
+            ...s.hardware,
+            progress: { phase: nextPhase, pct: nextPct, message: nextMsg },
+            logs: nextLogs,
+          },
+        };
+      });
+    });
     const hasNativePorts = Boolean(getElectronSerial()?.listPorts);
     const pollId = hasNativePorts
       ? window.setInterval(() => {
+          if (stateRef.current.hardware.isBusy) return;
           void scanUsbPorts(true).then(() => refreshHardwareDiagnostics());
         }, 2500)
       : null;
     return () => {
       unsub();
       unsubCoreProgress();
+      unsubCompileProgress();
       if (pollId !== null) window.clearInterval(pollId);
     };
   }, [state.showHardwareUpload, scanUsbPorts, refreshHardwareDiagnostics]);

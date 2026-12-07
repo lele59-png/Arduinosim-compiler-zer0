@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -59,8 +59,16 @@ export const HardwareUploadDialog: React.FC = () => {
   const [showBridgeScript, setShowBridgeScript] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
   const fwInputRef = useRef<HTMLInputElement | null>(null);
+  const logsContainerRef = useRef<HTMLDivElement | null>(null);
 
   const isMs = state.lang === 'ms';
+
+  useEffect(() => {
+    const el = logsContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [state.hardware.logs.length]);
 
   const filteredBoards = useMemo(() => {
     const q = boardSearch.trim().toLowerCase();
@@ -616,7 +624,10 @@ export const HardwareUploadDialog: React.FC = () => {
             )}
 
             {hw.logs.length > 0 && (
-              <div className="p-2.5 rounded-xl bg-slate-950 text-slate-200 font-mono-code text-[11px] max-h-32 overflow-y-auto space-y-0.5">
+              <div
+                ref={logsContainerRef}
+                className="p-2.5 rounded-xl bg-slate-950 text-slate-200 font-mono-code text-[11px] max-h-32 overflow-y-auto space-y-0.5"
+              >
                 {hw.logs.map((line, i) => (
                   <div key={i}>{line}</div>
                 ))}
