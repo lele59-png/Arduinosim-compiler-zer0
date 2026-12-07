@@ -525,15 +525,19 @@ async function scanWindowsPortsUncached() {
 
   cachedMissingDrivers = Array.from(new Set(missingDrivers));
 
-  const USB_BOARD_VIDS = new Set([0x10c4, 0x1a86, 0x303a, 0x2341, 0x2a03, 0x0403, 0x2e8a]);
+  const USB_BOARD_VIDS = new Set([0x10c4, 0x303a, 0x1a86, 0x2341, 0x2a03, 0x0403, 0x2e8a]);
+  const ESP32_PREFERRED_VIDS = new Set([0x10c4, 0x303a, 0x1a86]);
   const list = Array.from(byPort.values());
   list.sort((a, b) => {
-    const aUsb = a.vendorId && USB_BOARD_VIDS.has(a.vendorId) ? 0 : 1;
-    const bUsb = b.vendorId && USB_BOARD_VIDS.has(b.vendorId) ? 0 : 1;
-    if (aUsb !== bUsb) return aUsb - bUsb;
     const aBt = /bluetooth/i.test(a.label || '') ? 1 : 0;
     const bBt = /bluetooth/i.test(b.label || '') ? 1 : 0;
     if (aBt !== bBt) return aBt - bBt;
+    const aEsp = (a.vendorId && ESP32_PREFERRED_VIDS.has(a.vendorId)) || /cp210|silabser|esp32|ch910|ch34/i.test(a.label || '') ? 0 : 1;
+    const bEsp = (b.vendorId && ESP32_PREFERRED_VIDS.has(b.vendorId)) || /cp210|silabser|esp32|ch910|ch34/i.test(b.label || '') ? 0 : 1;
+    if (aEsp !== bEsp) return aEsp - bEsp;
+    const aUsb = a.vendorId && USB_BOARD_VIDS.has(a.vendorId) ? 0 : 1;
+    const bUsb = b.vendorId && USB_BOARD_VIDS.has(b.vendorId) ? 0 : 1;
+    if (aUsb !== bUsb) return aUsb - bUsb;
     const aNum = parseInt(String(a.portPath || '').replace(/\D+/g, ''), 10) || 999;
     const bNum = parseInt(String(b.portPath || '').replace(/\D+/g, ''), 10) || 999;
     return aNum - bNum;
@@ -754,24 +758,195 @@ function isStaleBuildCacheError(stderr) {
   );
 }
 
-async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload, onProgress }) {
+function sanitizeSketchFolderName(sketchName, fallback = 'ArduinoSimSketch') {
+  const clean = String(sketchName || '')
+    .trim()
+    .replace(/\.(ino|cpp|c|h|hpp|py)$/i, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!clean) return fallback;
+  return /^[0-9]/.test(clean) ? `S_${clean}` : clean;
+}
+
+async function detectArduinoCliVersion(bin, env) {
+  try {
+    const res = await runExecFile(bin, ['version'], { timeout: 4000, env });
+    const text = `${res.stdout || ''} ${res.stderr || ''}`.trim();
+    const m = text.match(/Version:\s*v?(\d+)\.(\d+)\.(\d+)/i) || text.match(/\b(\d+)\.(\d+)\.(\d+)\b/);
+    if (!m) return null;
+    return {
+      raw: `${m[1]}.${m[2]}.${m[3]}`,
+      major: parseInt(m[1], 10),
+      minor: parseInt(m[2], 10),
+      patch: parseInt(m[3], 10),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildVersionAdaptedCompileArgs({
+  cliVersion,
+  targetFqbn,
+  libsDir,
+  buildDir,
+  outDir,
+  port,
+  doUpload,
+  sketchDir,
+  omittedFlags = new Set(),
+}) {
+  const major = cliVersion?.major ?? 1;
+  const minor = cliVersion?.minor ?? 0;
+
+  const supportsBuildPath = (major >= 1 || (major === 0 && minor >= 19)) && !omittedFlags.has('--build-path');
+  const supportsOutputDir = (major >= 1 || (major === 0 && minor >= 15)) && !omittedFlags.has('--output-dir');
+  const supportsJobs = (major >= 1 || (major === 0 && minor >= 27)) && !omittedFlags.has('--jobs');
+  const supportsNoColor = (major >= 1 || (major === 0 && minor >= 21)) && !omittedFlags.has('--no-color');
+
+  const args = ['compile', '--fqbn', targetFqbn];
+  if (libsDir && !omittedFlags.has('--libraries')) {
+    args.push('--libraries', libsDir);
+  }
+  if (supportsBuildPath) {
+    args.push('--build-path', buildDir);
+  }
+  if (supportsOutputDir) {
+    args.push('--output-dir', outDir);
+  }
+  if (supportsJobs) {
+    args.push('--jobs', '0');
+  }
+  if (supportsNoColor) {
+    args.push('--no-color');
+  }
+  if (doUpload && port) {
+    args.push('--upload', '-p', port);
+  }
+  args.push(sketchDir);
+  return args;
+}
+
+function extractUnknownOrDeprecatedFlag(stderr) {
+  const txt = String(stderr || '');
+  const m =
+    txt.match(/unknown flag:\s*(--[a-z0-9_-]+)/i) ||
+    txt.match(/flag provided but not defined:\s*(-{1,2}[a-z0-9_-]+)/i) ||
+    txt.match(/Flag\s+(--[a-z0-9_-]+)\s+has been deprecated/i);
+  return m ? m[1] : null;
+}
+
+function formatReadableArduinoCliStderr(rawStderr, { fqbn, port, missingCore } = {}) {
+  const cleanedRaw = String(rawStderr || '')
+    .replace(/\u001b\[[0-9;]*m/g, '')
+    .replace(/\r\n/g, '\n')
+    .trim();
+
+  if (!cleanedRaw) {
+    return 'Kompilasi atau muat naik gagal tanpa butiran ralat daripada arduino-cli. Cadangan: Semak sambungan board dan kod sketch anda.';
+  }
+
+  const lines = cleanedRaw
+    .split('\n')
+    .map((l) => l.trimEnd())
+    .filter((l) => {
+      const trimmed = l.trim();
+      if (!trimmed) return false;
+      if (/^(Used library|Using library|Using board|Using platform|Used platform)/i.test(trimmed)) return false;
+      return true;
+    });
+
+  const joined = lines.join('\n');
+  const translatedNotices = [];
+
+  if (/unknown flag|flag provided but not defined|has been deprecated|deprecated/i.test(joined)) {
+    translatedNotices.push(
+      '[Flag CLI Lapuk / Tidak Disokong] Terdapat flag arduino-cli yang lapuk (deprecated) atau tidak serasi dengan versi CLI pada PC anda.\nCadangan: Kemas kini arduino-cli ke versi terkini atau cuba compile semula supaya aplikasi menyesuaikan argumen automatik.'
+    );
+  }
+
+  if (
+    /can'?t open sketch|no \.ino|main file.*missing|must have the same name|sketch.*does not exist|no such file or directory.*\.ino/i.test(
+      joined
+    )
+  ) {
+    translatedNotices.push(
+      '[Fail Utama Sketch Hilang / Nama Tidak Sepadan] Fail utama (.ino) tidak ditemui atau namanya tidak sepadan dengan folder sketch.\nCadangan: Pastikan tab pertama bernama sama dengan nama folder projek dan berakhir dengan ".ino".'
+    );
+  }
+
+  if (missingCore || /Platform\s+['"][^'"]+['"]\s+not found|unknown board|core install/i.test(joined)) {
+    const coreHint = missingCore || (fqbn ? fqbn.split(':').slice(0, 2).join(':') : 'board');
+    translatedNotices.push(
+      `[Core Board Tidak Dipasang] Teras (core) "${coreHint}" belum dipasang pada arduino-cli.\nCadangan: Klik butang "Pasang Core ${coreHint}" di dialog Muat Naik USB atau jalankan "arduino-cli core install ${coreHint}".`
+    );
+  }
+
+  const missingHeaderMatch = joined.match(/fatal error:\s*([^:\n]+\.(?:h|hpp)):\s*No such file or directory/i);
+  if (missingHeaderMatch) {
+    translatedNotices.push(
+      `[Library / Header Hilang] Fail header "${missingHeaderMatch[1]}" tidak ditemui.\nCadangan: Pasang library berkaitan dalam Pengurus Library (.ZIP / Tersuai) atau semak ejaan #include.`
+    );
+  }
+
+  if (/access is denied|permission denied|could not open port|port.*busy|cannot configure port/i.test(joined)) {
+    translatedNotices.push(
+      `[Port Serial Sibuk / Tiada Akses] Port ${port || 'COM'} sedang digunakan oleh program lain atau akses ditolak.\nCadangan: Tutup Serial Monitor, Arduino IDE, atau aplikasi lain yang membuka port ini, kemudian cuba lagi.`
+    );
+  } else if (/serial port.*not found|port.*does not exist|can'?t open device/i.test(joined)) {
+    translatedNotices.push(
+      `[Port COM Tidak Ditemui] Port ${port || 'COM'} tidak dikesan oleh sistem.\nCadangan: Pastikan kabel USB DATA disambung kemas, pemacu CP210x/CH340 dipasang, dan tekan "Imbas".`
+    );
+  }
+
+  if (/failed to connect to esp32|wrong boot mode|timed out waiting for packet header/i.test(joined)) {
+    translatedNotices.push(
+      '[Gagal Sambung ke ESP32] Bootloader ESP32 tidak membalas.\nCadangan: Tahan butang BOOT (IO0), tekan butang EN/RESET sekali, kemudian lepaskan BOOT apabila proses "Connecting..." bermula.'
+    );
+  } else if (/stk500_recv|programmer is not responding|not in sync/i.test(joined)) {
+    translatedNotices.push(
+      '[Bootloader AVR Tidak Bertindak Balas] Board Arduino AVR tidak membalas.\nCadangan: Semak pilihan board (Uno / Nano Old Bootloader / Mega) dan pastikan port COM yang betul dipilih.'
+    );
+  }
+
+  if (/sketch too big|text section exceeds available space|region .* overflowed/i.test(joined)) {
+    translatedNotices.push(
+      '[Memori Flash Penuh] Saiz program melebihi ruang Flash board.\nCadangan: Ringankan kod/data PROGMEM atau tukar skema partition jika menggunakan ESP32.'
+    );
+  }
+
+  if (translatedNotices.length === 0 && /\berror:/i.test(joined)) {
+    translatedNotices.push(
+      '[Ralat Sintaks / Kompilasi C++] Terdapat ralat dalam kod sumber sketch.\nCadangan: Semak nombor baris di bawah (cth. tanda ";" tertinggal, jenis data, atau pemboleh ubah belum diisytiharkan).'
+    );
+  }
+
+  const filteredDetail = lines.slice(-24).join('\n');
+  if (translatedNotices.length === 0) {
+    return filteredDetail;
+  }
+  return `${translatedNotices.join('\n\n')}\n\n--- Butiran Teknikal arduino-cli ---\n${filteredDetail}`;
+}
+
+async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, doUpload, onProgress }) {
   const bin = await resolveArduinoCliBinary();
   if (!bin) {
     return {
       available: false,
       success: false,
       stderr:
-        'arduino-cli tidak ditemui pada PC ini. Sila pasang arduino-cli atau Arduino IDE 2.x (mengandungi arduino-cli terbina dalam).',
+        'arduino-cli tidak ditemui pada PC ini. Cadangan: Pasang arduino-cli atau Arduino IDE 2.x (mengandungi arduino-cli terbina dalam).',
     };
   }
 
   const targetFqbn = fqbn || 'arduino:avr:uno';
   const fqbnSlug = targetFqbn.replace(/[^a-z0-9_-]+/gi, '_');
+  const folderSlug = sanitizeSketchFolderName(sketchName || files?.[0]?.name, fqbnSlug);
   const safeRoot = await resolveSpaceFreeDir(getManagedRootDir(), 'root');
   const cacheRoot = path.join(safeRoot, 'build-cache');
   const coreCacheDir = path.join(cacheRoot, 'core-cache');
   const buildDir = path.join(cacheRoot, 'boards', fqbnSlug);
-  const sketchDir = path.join(cacheRoot, 'sketches', fqbnSlug);
+  const sketchDir = path.join(cacheRoot, 'sketches', fqbnSlug, folderSlug);
   const outDir = path.join(cacheRoot, 'out', fqbnSlug);
   fs.mkdirSync(coreCacheDir, { recursive: true });
   fs.mkdirSync(buildDir, { recursive: true });
@@ -779,7 +954,16 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload, onPr
 
   const sketchHash = computeSketchCacheKey(targetFqbn, files);
   const dataDir = await resolveArduinoCliDataDir({ requireWrite: true, onProgress });
-  const env = await buildArduinoCliEnv(dataDir);
+  const baseEnv = await buildArduinoCliEnv(dataDir);
+  const env = { ...baseEnv, NO_COLOR: '1' };
+
+  // Auto-detect arduino-cli version before compile so arguments match the installed CLI
+  const cliVersion = await detectArduinoCliVersion(bin, env);
+  if (cliVersion) {
+    onProgress?.(`Versi arduino-cli dikesan: v${cliVersion.raw}`);
+  }
+
+  const supportsNoColor = !cliVersion || cliVersion.major >= 1 || (cliVersion.major === 0 && cliVersion.minor >= 21);
 
   // Fast-path upload: if sketch was just compiled for this exact FQBN+code and output binaries exist, upload directly!
   if (doUpload && port) {
@@ -791,12 +975,14 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload, onPr
       fs.readdirSync(outDir).some((fn) => fn.endsWith('.bin') || fn.endsWith('.hex'))
     ) {
       onProgress?.(`Firmware sudah dikompil — memuat naik terus ke ${port}...`);
-      const fastArgs = ['upload', '--fqbn', targetFqbn, '-p', port, '--input-dir', outDir, '--no-color'];
+      const fastArgs = ['upload', '--fqbn', targetFqbn, '-p', port, '--input-dir', outDir];
+      if (supportsNoColor) fastArgs.push('--no-color');
       const fastProc = await runSpawnStream(bin, fastArgs, { timeout: 180000, env }, onProgress);
       if (fastProc.ok) {
         return {
           available: true,
           success: true,
+          cliVersion: cliVersion?.raw || null,
           hex: cachedMeta.hex,
           binBase64: cachedMeta.binBase64,
           binOffset: cachedMeta.binOffset,
@@ -814,27 +1000,19 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload, onPr
   fs.mkdirSync(outDir, { recursive: true });
 
   const libsDir = await resolveSafeLibrariesDir();
-  const buildArgs = () => {
-    const a = [
-      'compile',
-      '--fqbn',
+  const omittedFlags = new Set();
+  const buildArgs = () =>
+    buildVersionAdaptedCompileArgs({
+      cliVersion,
       targetFqbn,
-      '--libraries',
       libsDir,
-      '--build-path',
       buildDir,
-      '--output-dir',
       outDir,
-      '--jobs',
-      '0',
-      '--no-color',
-    ];
-    if (doUpload && port) {
-      a.push('--upload', '-p', port);
-    }
-    a.push(sketchDir);
-    return a;
-  };
+      port,
+      doUpload,
+      sketchDir,
+      omittedFlags,
+    });
 
   let hadExistingCache = false;
   try {
@@ -844,6 +1022,16 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload, onPr
   }
 
   let proc = await runSpawnStream(bin, buildArgs(), { timeout: 600000, env }, onProgress);
+
+  // If CLI complains about an unknown/deprecated flag, strip it automatically and retry once
+  if (!proc.ok) {
+    const badFlag = extractUnknownOrDeprecatedFlag(proc.stderr);
+    if (badFlag && !omittedFlags.has(badFlag)) {
+      omittedFlags.add(badFlag);
+      onProgress?.(`Melaras argumen CLI (membuang flag ${badFlag}) & mengompil semula...`);
+      proc = await runSpawnStream(bin, buildArgs(), { timeout: 600000, env }, onProgress);
+    }
+  }
 
   if (!proc.ok && hadExistingCache && isStaleBuildCacheError(proc.stderr)) {
     onProgress?.('Membersihkan cache binaan lama & mengompil semula...');
@@ -865,16 +1053,15 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload, onPr
       const fp = path.join(outDir, fn);
       if (fn.endsWith('.ino.hex') || (fn.endsWith('.hex') && !fn.endsWith('.with_bootloader.hex'))) {
         hex = fs.readFileSync(fp, 'utf8');
-        fileName = fn;
+        if (!fileName) fileName = fn;
       } else if (fn.endsWith('.merged.bin')) {
         binBase64 = fs.readFileSync(fp).toString('base64');
         binOffset = 0x0;
         fileName = fn;
-        break;
       } else if (fn.endsWith('.ino.bin') && !binBase64) {
         binBase64 = fs.readFileSync(fp).toString('base64');
         binOffset = 0x10000;
-        fileName = fn;
+        if (!fileName) fileName = fn;
       }
     }
   }
@@ -892,17 +1079,26 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload, onPr
   }
 
   const missingCore = proc.ok ? null : extractMissingCoreFromStderr(proc.stderr, targetFqbn);
+  const readableStderr = proc.ok
+    ? proc.stderr
+    : formatReadableArduinoCliStderr(proc.stderr, {
+        fqbn: targetFqbn,
+        port,
+        missingCore,
+        cliVersion,
+      });
 
   return {
     available: true,
     success: proc.ok,
+    cliVersion: cliVersion?.raw || null,
     hex,
     binBase64,
     binOffset,
     fileName,
     missingCore,
     stdout: proc.stdout,
-    stderr: proc.stderr,
+    stderr: readableStderr,
   };
 }
 
@@ -1285,6 +1481,7 @@ function registerIpcHandlers() {
   ipcMain.handle('serial:compile-sketch', async (ev, payload) => {
     return compileOrUploadWithArduinoCli({
       fqbn: payload?.fqbn,
+      sketchName: payload?.sketchName,
       files: payload?.files,
       doUpload: false,
       onProgress: makeCompileProgressSender(ev, payload?.fqbn),
@@ -1294,11 +1491,35 @@ function registerIpcHandlers() {
   ipcMain.handle('serial:upload-sketch', async (ev, payload) => {
     return compileOrUploadWithArduinoCli({
       fqbn: payload?.fqbn,
+      sketchName: payload?.sketchName,
       files: payload?.files,
       port: payload?.port,
       doUpload: true,
       onProgress: makeCompileProgressSender(ev, payload?.fqbn),
     });
+  });
+
+  ipcMain.handle('serial:clear-build-cache', async () => {
+    compiledArtifactCache.clear();
+    const safeRoot = await resolveSpaceFreeDir(getManagedRootDir(), 'root');
+    const candidates = Array.from(
+      new Set([
+        path.join(safeRoot, 'build-cache'),
+        path.join(getManagedRootDir(), 'build-cache'),
+      ])
+    );
+    const removed = [];
+    for (const cacheDir of candidates) {
+      if (fs.existsSync(cacheDir)) {
+        fs.rmSync(cacheDir, { recursive: true, force: true });
+        removed.push(cacheDir);
+      }
+    }
+    return {
+      ok: true,
+      clearedPath: removed[0] || path.join(safeRoot, 'build-cache'),
+      message: 'Cache build berjaya dibersihkan.',
+    };
   });
 
   ipcMain.handle('serial:install-usb-driver', async (_ev, payload) => {

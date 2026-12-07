@@ -20,6 +20,7 @@ export interface ParsedHexFirmware {
 
 export interface RemoteCompileResponse {
   success: boolean;
+  cliVersion?: string | null;
   hex?: string | null;
   binBase64?: string | null;
   binOffset?: number | null;
@@ -65,14 +66,17 @@ export interface ElectronSerialBridge {
   installCore?: (coreId: string) => Promise<{ success: boolean; stdout?: string; stderr?: string }>;
   compileSketch?: (payload: {
     fqbn: string;
+    sketchName?: string;
     files: Array<{ name: string; content: string }>;
   }) => Promise<RemoteCompileResponse>;
   uploadSketch?: (payload: {
     fqbn: string;
+    sketchName?: string;
     port: string;
     files: Array<{ name: string; content: string }>;
   }) => Promise<RemoteCompileResponse>;
   selectPortPreference?: (portIdOrLabel: string) => Promise<boolean | { ok: boolean }>;
+  clearBuildCache?: () => Promise<{ ok: boolean; clearedPath?: string; message?: string }>;
   installUsbDriver?: (payload: {
     mode: 'auto' | 'pick_file' | 'open_devmgmt' | 'open_download';
     hint?: string;
@@ -123,6 +127,117 @@ export function describeUsbHardware(vendorId?: number, productId?: number): stri
   if (chip && vidHex) return `${chip} (${vidHex}${pidHex ? `:${pidHex}` : ''})`;
   if (vidHex) return `USB Serial (${vidHex}${pidHex ? `:${pidHex}` : ''})`;
   return 'USB Serial Device';
+}
+
+export function isEsp32UsbDevice(dev: UsbDeviceBrief): boolean {
+  if (dev.vendorId === 0x10c4 || dev.vendorId === 0x303a) return true;
+  const text = `${dev.label || ''} ${dev.manufacturer || ''}`;
+  if (/cp210|silabser|silicon\s*labs|esp32|espressif|ch910|usb.?jtag/i.test(text)) return true;
+  if (dev.vendorId === 0x1a86 && /ch34|ch91|uart|serial/i.test(text)) return true;
+  return false;
+}
+
+export function isCp210xUsbDevice(dev: UsbDeviceBrief): boolean {
+  if (dev.vendorId === 0x10c4) return true;
+  const text = `${dev.label || ''} ${dev.manufacturer || ''}`;
+  return /cp210|silabser|silicon\s*labs/i.test(text);
+}
+
+export function scoreUsbPortForBoard(dev: UsbDeviceBrief, board: BoardDefinition): number {
+  const text = `${dev.label || ''} ${dev.manufacturer || ''} ${dev.portPath || ''}`;
+  if (/bluetooth|bthmodem/i.test(text)) return -100;
+
+  let score = dev.source === 'ELECTRON_OS' ? 15 : 10;
+  const isEspBoard = board.family === 'esp32' || board.id === 'esp8266';
+  const isRpBoard = board.family === 'rp2040' || board.id.includes('pico');
+  const isAvrBoard = board.family === 'avr' || board.family === 'arm';
+
+  if (isEspBoard) {
+    if (dev.vendorId === 0x10c4 || /cp210|silabser|silicon\s*labs/i.test(text)) score += 120;
+    else if (dev.vendorId === 0x303a || /esp32|espressif|jtag/i.test(text)) score += 115;
+    else if (dev.vendorId === 0x1a86 || /ch910|ch34/i.test(text)) score += 95;
+    else if (dev.vendorId === 0x0403 || /ftdi/i.test(text)) score += 80;
+  } else if (isRpBoard) {
+    if (dev.vendorId === 0x2e8a || /pico|rp2040/i.test(text)) score += 120;
+  } else if (isAvrBoard) {
+    if (dev.vendorId === 0x2341 || dev.vendorId === 0x2a03 || /arduino/i.test(text)) score += 120;
+    else if (dev.vendorId === 0x1a86 || /ch34/i.test(text)) score += 90;
+    else if (dev.vendorId === 0x10c4 || /cp210|silabser/i.test(text)) score += 85;
+    else if (dev.vendorId === 0x0403 || /ftdi/i.test(text)) score += 80;
+  }
+
+  // Even when board isn't switched yet, real USB-UART chips (CP210x / ESP32 / CH340 / Arduino) beat generic COM1
+  if (dev.vendorId && [0x10c4, 0x303a, 0x1a86, 0x2341, 0x2a03, 0x0403, 0x2e8a].includes(dev.vendorId)) {
+    score += 40;
+  } else if (/cp210|silabser|ch34|ch910|esp32|usb.?uart|usb serial|arduino/i.test(text)) {
+    score += 30;
+  }
+
+  // Penalize COM1 (usually motherboard legacy RS-232) when real USB ports exist
+  if (/^com1$/i.test(dev.portPath || '') && !dev.vendorId) {
+    score -= 30;
+  }
+
+  return score;
+}
+
+export function pickBestUsbPortForBoard(
+  devices: UsbDeviceBrief[],
+  board: BoardDefinition,
+  prevSelectedId?: string | null,
+  newlyPlugged?: UsbDeviceBrief | null
+): UsbDeviceBrief | undefined {
+  if (devices.length === 0) return undefined;
+
+  if (newlyPlugged) {
+    const newUsb = devices.filter((d) => d.id === newlyPlugged.id || !prevSelectedId);
+    if (newUsb.length > 0) {
+      const sortedNew = [...devices].sort((a, b) => {
+        const aIsNew = a.id === newlyPlugged.id ? 1 : 0;
+        const bIsNew = b.id === newlyPlugged.id ? 1 : 0;
+        const aScore = scoreUsbPortForBoard(a, board) + aIsNew * 50;
+        const bScore = scoreUsbPortForBoard(b, board) + bIsNew * 50;
+        return bScore - aScore;
+      });
+      return sortedNew[0];
+    }
+  }
+
+  const stillSelected = prevSelectedId ? devices.find((d) => d.id === prevSelectedId) : undefined;
+  const bestOverall = [...devices].sort(
+    (a, b) => scoreUsbPortForBoard(b, board) - scoreUsbPortForBoard(a, board)
+  )[0];
+
+  if (stillSelected) {
+    const curScore = scoreUsbPortForBoard(stillSelected, board);
+    const bestScore = scoreUsbPortForBoard(bestOverall, board);
+    // Upgrade selection automatically if current port is Bluetooth/COM1 legacy or a significantly better ESP32 CP210x port is available
+    if (bestScore >= curScore + 40) {
+      return bestOverall;
+    }
+    return stillSelected;
+  }
+
+  return bestOverall;
+}
+
+export function sanitizeSketchFolderName(sketchName: string, fallback = 'ArduinoSimSketch'): string {
+  const clean = String(sketchName || '')
+    .trim()
+    .replace(/\.(ino|cpp|c|h|hpp|py)$/i, '')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!clean) return fallback;
+  return /^[0-9]/.test(clean) ? `S_${clean}` : clean;
+}
+
+export function getExpectedMainSketchFileName(
+  sketchName: string,
+  firstFileName?: string
+): string {
+  const folder = sanitizeSketchFolderName(sketchName);
+  const ext = firstFileName && /\.py$/i.test(firstFileName.trim()) ? '.py' : '.ino';
+  return `${folder}${ext}`;
 }
 
 const webSerialPortMap = new Map<string, WebSerialPortLike>();
@@ -976,6 +1091,21 @@ export async function runUsbDriverActionViaElectron(
   return es.installUsbDriver({ mode, hint });
 }
 
+export async function clearBuildCacheViaElectron(): Promise<{
+  ok: boolean;
+  clearedPath?: string;
+  message?: string;
+}> {
+  const es = getElectronSerial();
+  if (!es?.clearBuildCache) {
+    return {
+      ok: true,
+      message: 'Cache binaan dalam memori dibersihkan.',
+    };
+  }
+  return es.clearBuildCache();
+}
+
 export async function pingArduinoBridge(bridgeUrl: string): Promise<boolean> {
   const endpoint = `${bridgeUrl.replace(/\/+$/, '')}/compile`;
   const ctrl = new AbortController();
@@ -993,17 +1123,19 @@ export async function pingArduinoBridge(bridgeUrl: string): Promise<boolean> {
 export async function compileViaNativeOrBridge(
   bridgeUrl: string,
   board: BoardDefinition,
-  files: SketchFileTab[]
+  files: SketchFileTab[],
+  sketchName?: string
 ): Promise<{ resp: RemoteCompileResponse; via: 'ELECTRON_CLI' | 'HTTP_BRIDGE' }> {
   const es = getElectronSerial();
   if (es?.compileSketch && (await hasNativeElectronCli())) {
     const resp = await es.compileSketch({
       fqbn: board.fqbn,
+      sketchName,
       files: files.map((f) => ({ name: f.name, content: f.content })),
     });
     return { resp, via: 'ELECTRON_CLI' };
   }
-  const resp = await compileViaArduinoCliBridge(bridgeUrl, board, files);
+  const resp = await compileViaArduinoCliBridge(bridgeUrl, board, files, sketchName);
   return { resp, via: 'HTTP_BRIDGE' };
 }
 
@@ -1011,18 +1143,20 @@ export async function uploadViaNativeOrBridge(
   bridgeUrl: string,
   board: BoardDefinition,
   files: SketchFileTab[],
-  portPath: string
+  portPath: string,
+  sketchName?: string
 ): Promise<{ resp: RemoteCompileResponse; via: 'ELECTRON_CLI' | 'HTTP_BRIDGE' }> {
   const es = getElectronSerial();
   if (es?.uploadSketch && (await hasNativeElectronCli())) {
     const resp = await es.uploadSketch({
       fqbn: board.fqbn,
+      sketchName,
       port: portPath,
       files: files.map((f) => ({ name: f.name, content: f.content })),
     });
     return { resp, via: 'ELECTRON_CLI' };
   }
-  const resp = await uploadViaArduinoCliBridge(bridgeUrl, board, files, portPath);
+  const resp = await uploadViaArduinoCliBridge(bridgeUrl, board, files, portPath, sketchName);
   return { resp, via: 'HTTP_BRIDGE' };
 }
 
@@ -1045,7 +1179,8 @@ function formatBridgeConnectionError(bridgeUrl: string, err: unknown): Error {
 export async function compileViaArduinoCliBridge(
   bridgeUrl: string,
   board: BoardDefinition,
-  files: SketchFileTab[]
+  files: SketchFileTab[],
+  sketchName?: string
 ): Promise<RemoteCompileResponse> {
   const endpoint = `${bridgeUrl.replace(/\/+$/, '')}/compile`;
   const ctrl = new AbortController();
@@ -1058,6 +1193,7 @@ export async function compileViaArduinoCliBridge(
       body: JSON.stringify({
         fqbn: board.fqbn,
         boardId: board.id,
+        sketchName,
         files: files.map((f) => ({ name: f.name, content: f.content })),
       }),
     });
@@ -1076,7 +1212,8 @@ export async function uploadViaArduinoCliBridge(
   bridgeUrl: string,
   board: BoardDefinition,
   files: SketchFileTab[],
-  portPath: string
+  portPath: string,
+  sketchName?: string
 ): Promise<RemoteCompileResponse> {
   const endpoint = `${bridgeUrl.replace(/\/+$/, '')}/upload`;
   const ctrl = new AbortController();
@@ -1089,6 +1226,7 @@ export async function uploadViaArduinoCliBridge(
       body: JSON.stringify({
         fqbn: board.fqbn,
         boardId: board.id,
+        sketchName,
         files: files.map((f) => ({ name: f.name, content: f.content })),
         port: portPath,
       }),
@@ -1139,14 +1277,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         port = body.get("port", "")
         ensure_core(fqbn)
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", fqbn)
+        folder = re.sub(r"[^a-zA-Z0-9_-]+", "_", (body.get("sketchName") or slug)).strip("_") or slug
         core_cache = os.path.join(CACHE_ROOT, "core")
         build_dir = os.path.join(CACHE_ROOT, "boards", slug)
-        sk = os.path.join(CACHE_ROOT, "sketches", slug)
+        sk = os.path.join(CACHE_ROOT, "sketches", slug, folder)
         os.makedirs(core_cache, exist_ok=True)
         os.makedirs(build_dir, exist_ok=True)
         os.makedirs(sk, exist_ok=True)
         for idx, f in enumerate(body.get("files", [])):
-            name = (slug + ".ino") if idx == 0 else os.path.basename(f["name"])
+            name = (folder + ".ino") if idx == 0 else os.path.basename(f["name"])
             fp = os.path.join(sk, name)
             if not (os.path.exists(fp) and open(fp).read() == f["content"]):
                 with open(fp, "w") as out: out.write(f["content"])

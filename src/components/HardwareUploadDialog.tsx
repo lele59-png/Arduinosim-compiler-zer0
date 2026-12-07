@@ -794,14 +794,54 @@ export const HardwareUploadDialog: React.FC = () => {
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={exportFirmwareDownload}
-                    className="ml-auto px-2.5 py-1.5 rounded-lg bg-slate-200/70 dark:bg-slate-800/70 font-semibold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>{isMs ? 'Muat Turun Firmware' : 'Download Firmware'}</span>
-                  </button>
+                  <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!hw.compiledHex}
+                      onClick={() => exportFirmwareDownload('hex')}
+                      title={
+                        hw.compiledHex
+                          ? isMs
+                            ? 'Muat turun fail .HEX hasil compile'
+                            : 'Download compiled .HEX file'
+                          : isMs
+                          ? 'Compile dahulu untuk hasilkan fail .HEX'
+                          : 'Compile first to generate .HEX'
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-emerald-700 dark:text-emerald-300 disabled:opacity-40 disabled:cursor-not-allowed font-mono-code font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{isMs ? 'Muat Turun .HEX' : 'Download .HEX'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!hw.compiledBin}
+                      onClick={() => exportFirmwareDownload('bin')}
+                      title={
+                        hw.compiledBin
+                          ? isMs
+                            ? `Muat turun fail .BIN hasil compile (${hw.compiledBin.length} B)`
+                            : `Download compiled .BIN file (${hw.compiledBin.length} B)`
+                          : isMs
+                          ? 'Compile dahulu untuk hasilkan fail .BIN'
+                          : 'Compile first to generate .BIN'
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-sky-600/15 hover:bg-sky-600/25 border border-sky-500/35 text-sky-700 dark:text-sky-300 disabled:opacity-40 disabled:cursor-not-allowed font-mono-code font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{isMs ? 'Muat Turun .BIN' : 'Download .BIN'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => exportFirmwareDownload('auto')}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-200/70 dark:bg-slate-800/70 font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{isMs ? 'Muat Turun Firmware' : 'Download Firmware'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {hw.memoryReport && (

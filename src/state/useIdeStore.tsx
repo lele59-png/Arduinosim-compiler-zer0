@@ -49,24 +49,30 @@ import {
 import { getTranslation, type TranslationDictionary } from '../data/i18n';
 import {
   buildRp2040Uf2,
+  clearBuildCacheViaElectron,
   compileViaNativeOrBridge,
   decodeBase64Bytes,
   flashAvrStk500v1WebSerial,
   flashEspSlipWebSerial,
   getDiagnosticBlinkHex,
   getElectronSerial,
+  getExpectedMainSketchFileName,
   getNativeElectronDiagnostics,
   getWebSerialPortById,
   hasNativeElectronCli,
   installBoardCoreViaElectron,
+  isCp210xUsbDevice,
+  isEsp32UsbDevice,
   isWebSerialSupported,
   listAllDetectedUsbPorts,
   parseIntelHex,
+  pickBestUsbPortForBoard,
   pingArduinoBridge,
   readBoardMemoryWebSerial,
   requestAndRegisterUsbSerialPort,
   requestUsbSerialPort,
   runUsbDriverActionViaElectron,
+  sanitizeSketchFolderName,
   subscribeCompileProgress,
   subscribeCoreInstallProgress,
   subscribeUsbHotplug,
@@ -528,6 +534,8 @@ export interface IdeContextValue {
 
   selectFileTab: (index: number) => void;
   addSketchFile: (rawName: string) => void;
+  renameSketchFile: (index: number, rawName: string) => void;
+  syncMainFileWithFolder: () => void;
   deleteSketchFile: (index: number) => void;
   updateFileCode: (index: number, content: string) => void;
   jumpToCodeLine: (line: number) => void;
@@ -706,9 +714,17 @@ export interface IdeContextValue {
   runHardwareCompileOnly: () => Promise<void>;
   runHardwareUpload: (mode: 'normal' | 'avr_blink_test' | 'esp_probe_only') => Promise<void>;
   runVerifyCompileAndUpload: () => Promise<void>;
-  exportFirmwareDownload: () => void;
+  clearBuildCache: () => Promise<void>;
+  exportFirmwareDownload: (format?: 'auto' | 'hex' | 'bin') => void;
 
   clearStatusMessage: () => void;
+}
+
+function alignMainSketchFileWithFolder(sketchName: string, files: SketchFileTab[]): SketchFileTab[] {
+  if (files.length === 0) return files;
+  const expectedName = getExpectedMainSketchFileName(sketchName, files[0]?.name);
+  if (files[0].name === expectedName) return files;
+  return files.map((f, idx) => (idx === 0 ? { ...f, name: expectedName } : f));
 }
 
 const IdeContext = createContext<IdeContextValue | null>(null);
@@ -792,7 +808,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     recentSketches: [],
     storageSketches: [],
     discardedUnsavedSketches: [],
-    files: (initialDraft ? initialDraft.files : firstExample.files).map((f) => ({ ...f })),
+    files: alignMainSketchFileWithFolder(
+      initialDraft?.sketchName ?? firstExample.titleEn,
+      (initialDraft ? initialDraft.files : firstExample.files).map((f) => ({ ...f }))
+    ),
     activeFileIndex: 0,
     hasUnsaved: false,
     lastSavedAt: initialDraft?.savedAt ?? null,
@@ -874,6 +893,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const monitorPortRef = useRef<WebSerialPortLike | null>(null);
   const monitorCancelRef = useRef(false);
   const lastAutoBoardCodeRef = useRef<string>('');
+  const lastAutoPortBoardSwitchRef = useRef<string | null>(null);
 
   const selectedBoard = useMemo(
     () => state.boards.find((b) => b.id === state.selectedBoardId) ?? state.boards[0],
@@ -1583,7 +1603,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const ex = action.example;
         const chosenBoardId = action.targetBoardId || ex.boardId;
         const board = stateRef.current.boards.find((b) => b.id === chosenBoardId) ?? stateRef.current.boards[0];
-        const nextFiles = ex.files.map((f) => ({ ...f }));
+        const nextSketchName =
+          action.customName?.trim() || `${stateRef.current.lang === 'ms' ? ex.titleMs : ex.titleEn}`;
+        const nextFiles = alignMainSketchFileWithFolder(
+          nextSketchName,
+          ex.files.map((f) => ({ ...f }))
+        );
         lastAutoBoardCodeRef.current = nextFiles.map((f) => f.content).join('\n');
         lastFingerprintRef.current = `${board.id}::${computeCircuitFingerprint(nextFiles, board)}`;
         const nl = solveCircuitNetlist(
@@ -1596,8 +1621,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState((s) => ({
           ...s,
           sketchId: `ex_${ex.id}_${board.id}_${Date.now()}`,
-          sketchName:
-            action.customName?.trim() || `${s.lang === 'ms' ? ex.titleMs : ex.titleEn}`,
+          sketchName: nextSketchName,
           selectedBoardId: board.id,
           files: nextFiles,
           activeFileIndex: 0,
@@ -1621,7 +1645,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else if (action.type === 'LOAD_RECENT') {
         const sk = action.sketch;
         const board = stateRef.current.boards.find((b) => b.id === sk.boardId) ?? stateRef.current.boards[0];
-        const nextFiles = sk.files.map((f) => ({ ...f }));
+        const nextFiles = alignMainSketchFileWithFolder(
+          sk.name,
+          sk.files.map((f) => ({ ...f }))
+        );
         lastAutoBoardCodeRef.current = nextFiles.map((f) => f.content).join('\n');
         lastFingerprintRef.current = `${board.id}::${computeCircuitFingerprint(nextFiles, board)}`;
         const nl = solveCircuitNetlist(
@@ -1657,8 +1684,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
       } else if (action.type === 'CREATE_NEW') {
         const cleanName = action.rawName.trim() || 'NewSketch';
+        const folderName = sanitizeSketchFolderName(cleanName);
         const template = `void setup() {\n  Serial.begin(9600);\n  pinMode(LED_BUILTIN, OUTPUT);\n}\n\nvoid loop() {\n  digitalWrite(LED_BUILTIN, HIGH);\n  delay(500);\n  digitalWrite(LED_BUILTIN, LOW);\n  delay(500);\n}\n`;
-        const nextFiles = [{ name: `${cleanName}.ino`, content: template }];
+        const nextFiles = [{ name: `${folderName}.ino`, content: template }];
         lastAutoBoardCodeRef.current = '';
         lastFingerprintRef.current = '';
         const nl = solveCircuitNetlist(selectedBoard, [], stateRef.current.definitions, [], {});
@@ -1722,15 +1750,34 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const scanUsbPorts = useCallback(async (autoSelectNew = true): Promise<UsbDeviceBrief[]> => {
     const detected = await listAllDetectedUsbPorts();
-    const prevHw = stateRef.current.hardware;
+    const curState = stateRef.current;
+    const prevHw = curState.hardware;
+    const curBoard = curState.boards.find((b) => b.id === curState.selectedBoardId) ?? curState.boards[0];
     const prevIds = new Set(prevHw.usbDevices.map((d) => d.id));
     const newlyPlugged = detected.find((d) => !prevIds.has(d.id));
-    const stillSelected = detected.find((d) => d.id === prevHw.selectedUsbPortId);
 
-    const chosen =
-      (autoSelectNew && newlyPlugged) ||
-      stillSelected ||
-      (autoSelectNew && detected.length > 0 ? detected[0] : undefined);
+    const espPort = detected.find((d) => isCp210xUsbDevice(d) || isEsp32UsbDevice(d));
+    const shouldAutoSwitchToEsp32 =
+      autoSelectNew &&
+      Boolean(espPort) &&
+      curBoard.family !== 'esp32' &&
+      curBoard.id !== 'esp8266' &&
+      lastAutoPortBoardSwitchRef.current !== espPort!.id &&
+      (Boolean(newlyPlugged && isEsp32UsbDevice(newlyPlugged)) ||
+        isCp210xUsbDevice(espPort!) ||
+        espPort!.vendorId === 0x303a);
+
+    const targetBoard = shouldAutoSwitchToEsp32
+      ? curState.boards.find((b) => b.id === 'esp32') ?? curBoard
+      : curBoard;
+
+    const chosen = autoSelectNew
+      ? pickBestUsbPortForBoard(detected, targetBoard, prevHw.selectedUsbPortId, newlyPlugged)
+      : detected.find((d) => d.id === prevHw.selectedUsbPortId);
+
+    if (shouldAutoSwitchToEsp32 && espPort) {
+      lastAutoPortBoardSwitchRef.current = espPort.id;
+    }
 
     if (chosen) {
       const webPort = getWebSerialPortById(chosen.id);
@@ -1742,6 +1789,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     } else if (detected.length === 0) {
       activeUsbPortRef.current = null;
+      lastAutoPortBoardSwitchRef.current = null;
     }
 
     const listChanged =
@@ -1749,21 +1797,45 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       detected.some((d, idx) => prevHw.usbDevices[idx]?.id !== d.id);
 
     setState((s) => {
+      const boardSwitched = shouldAutoSwitchToEsp32 && targetBoard.id !== s.selectedBoardId;
+      const autoMsg = boardSwitched
+        ? `ESP32 dikesan pada ${chosen?.portPath || chosen?.label} — board & port COM dipilih automatik.`
+        : newlyPlugged && !s.hardware.logs.slice(-2).some((l) => l.includes(newlyPlugged.label))
+        ? `USB terkesan automatik: ${newlyPlugged.label}`
+        : null;
+
       const nextLogs =
-        newlyPlugged && !s.hardware.logs.slice(-2).some((l) => l.includes(newlyPlugged.label))
-          ? [...s.hardware.logs, `USB terkesan automatik: ${newlyPlugged.label}`]
+        autoMsg && !s.hardware.logs.slice(-2).some((l) => l === autoMsg)
+          ? [...s.hardware.logs, autoMsg]
           : s.hardware.logs;
-      if (!listChanged && chosen?.id === s.hardware.selectedUsbPortId && nextLogs === s.hardware.logs) {
+
+      if (
+        !listChanged &&
+        !boardSwitched &&
+        chosen?.id === s.hardware.selectedUsbPortId &&
+        nextLogs === s.hardware.logs
+      ) {
         return s;
       }
+
+      const nextPinStates = boardSwitched ? {} : s.pinStates;
+      const nextNetlist = boardSwitched
+        ? solveCircuitNetlist(targetBoard, s.components, s.definitions, s.wires, nextPinStates)
+        : s.netlist;
+
       return {
         ...s,
+        selectedBoardId: boardSwitched ? targetBoard.id : s.selectedBoardId,
+        pinStates: nextPinStates,
+        netlist: nextNetlist,
         hardware: {
           ...s.hardware,
           usbDevices: detected,
           selectedUsbPortId: chosen ? chosen.id : null,
           connectedPortLabel: chosen ? chosen.label : null,
           bridgePort: chosen?.portPath ? chosen.portPath : s.hardware.bridgePort,
+          uploadBaud: boardSwitched ? 460800 : s.hardware.uploadBaud,
+          espFlashOffset: boardSwitched ? 0x0 : s.hardware.espFlashOffset,
           logs: nextLogs,
         },
       };
@@ -1840,6 +1912,31 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       cancelled = true;
     };
   }, [scanUsbPorts]);
+
+  // Background USB hotplug + Electron OS port detection while IDE is active
+  useEffect(() => {
+    const unsub = subscribeUsbHotplug(() => {
+      void scanUsbPorts(true).then(() => refreshHardwareDiagnostics());
+    });
+    const onFocus = () => {
+      if (getElectronSerial()?.listPorts || isWebSerialSupported()) {
+        void scanUsbPorts(true);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    const bgPollId =
+      getElectronSerial()?.listPorts && state.activeScreen === 'IDE' && !state.showHardwareUpload
+        ? window.setInterval(() => {
+            if (stateRef.current.hardware.isBusy) return;
+            void scanUsbPorts(true);
+          }, 4000)
+        : null;
+    return () => {
+      unsub();
+      window.removeEventListener('focus', onFocus);
+      if (bgPollId !== null) window.clearInterval(bgPollId);
+    };
+  }, [state.activeScreen, state.showHardwareUpload, scanUsbPorts, refreshHardwareDiagnostics]);
 
   // Auto-detect USB ports, stream core installation progress & check CLI/Bridge readiness while dialog is open
   useEffect(() => {
@@ -2073,6 +2170,48 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             hasUnsaved: true,
           };
         });
+      },
+      renameSketchFile: (index, rawName) => {
+        const clean = rawName.trim();
+        if (!clean) return;
+        const curFile = stateRef.current.files[index];
+        if (!curFile) return;
+        const normalized = /\.(ino|cpp|c|h|hpp|py)$/i.test(clean)
+          ? clean
+          : index === 0
+          ? `${clean}.ino`
+          : `${clean}.h`;
+        setState((s) => {
+          if (s.files.some((f, i) => i !== index && f.name.toLowerCase() === normalized.toLowerCase())) {
+            return s;
+          }
+          const nextFiles = s.files.map((f, i) => (i === index ? { ...f, name: normalized } : f));
+          return {
+            ...s,
+            files: nextFiles,
+            hasUnsaved: true,
+          };
+        });
+      },
+      syncMainFileWithFolder: () => {
+        setState((s) => {
+          if (s.files.length === 0) return s;
+          const expected = getExpectedMainSketchFileName(s.sketchName, s.files[0]?.name);
+          if (s.files[0].name === expected) return s;
+          const nextFiles = s.files.map((f, i) => (i === 0 ? { ...f, name: expected } : f));
+          return {
+            ...s,
+            files: nextFiles,
+            hasUnsaved: true,
+          };
+        });
+        const cur = stateRef.current;
+        const expected = getExpectedMainSketchFileName(cur.sketchName, cur.files[0]?.name);
+        showToast(
+          cur.lang === 'ms'
+            ? `Tab utama dinamakan semula ke "${expected}".`
+            : `Main tab renamed to "${expected}".`
+        );
       },
       deleteSketchFile: (index) =>
         setState((s) => {
@@ -3233,8 +3372,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       exportCurrentSketchZip: async () => {
         const cur = stateRef.current;
         const zip = new JSZip();
-        const folder = zip.folder(cur.sketchName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'sketch');
-        cur.files.forEach((f) => folder?.file(f.name, f.content));
+        const folderName = sanitizeSketchFolderName(cur.sketchName, 'sketch');
+        const folder = zip.folder(folderName);
+        alignMainSketchFileWithFolder(cur.sketchName, cur.files).forEach((f) =>
+          folder?.file(f.name, f.content)
+        );
         folder?.file(
           'circuit.json',
           JSON.stringify(
@@ -4382,7 +4524,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
         try {
           const cur = stateRef.current;
-          let { resp, via } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+          let { resp, via } = await compileViaNativeOrBridge(
+            cur.hardware.bridgeUrl,
+            selectedBoard,
+            cur.files,
+            cur.sketchName
+          );
           if (!resp.success && resp.missingCore && (await hasNativeElectronCli())) {
             const neededCore = resp.missingCore;
             setState((s) => ({
@@ -4419,7 +4566,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 logs: [...s.hardware.logs, `Core ${neededCore} siap. Mengompil semula...`],
               },
             }));
-            const retry = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+            const retry = await compileViaNativeOrBridge(
+              cur.hardware.bridgeUrl,
+              selectedBoard,
+              cur.files,
+              cur.sketchName
+            );
             resp = retry.resp;
             via = retry.via;
           }
@@ -4518,7 +4670,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               cur.hardware.bridgeUrl,
               selectedBoard,
               cur.files,
-              targetPortPath
+              targetPortPath,
+              cur.sketchName
             );
             if (!resp.success && resp.missingCore && nativeCliReady) {
               const neededCore = resp.missingCore;
@@ -4560,7 +4713,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 cur.hardware.bridgeUrl,
                 selectedBoard,
                 cur.files,
-                targetPortPath
+                targetPortPath,
+                cur.sketchName
               );
               resp = retry.resp;
             }
@@ -4573,12 +4727,17 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
               throw new Error(resp.stderr || 'Muat naik gagal.');
             }
+            const uploadedBin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
             setState((s) => ({
               ...s,
               hardware: {
                 ...s.hardware,
                 isBusy: false,
                 missingCore: null,
+                compiledHex: resp.hex ?? s.hardware.compiledHex,
+                compiledBin: uploadedBin ?? s.hardware.compiledBin,
+                espFlashOffset: resp.binOffset ?? s.hardware.espFlashOffset,
+                customFileName: resp.fileName ?? s.hardware.customFileName,
                 progress: { phase: 'DONE', pct: 100, message: `Muat naik ke ${targetPortPath} selesai!` },
                 logs: [...s.hardware.logs, resp.stdout || `Upload OK -> ${targetPortPath}`],
               },
@@ -4592,7 +4751,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           let offset = cur.hardware.espFlashOffset;
 
           if (cur.hardware.firmwareSource === 'BRIDGE' && !hex && !bin) {
-            let { resp } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+            let { resp } = await compileViaNativeOrBridge(
+              cur.hardware.bridgeUrl,
+              selectedBoard,
+              cur.files,
+              cur.sketchName
+            );
             if (!resp.success && resp.missingCore && nativeCliReady) {
               const neededCore = resp.missingCore;
               setState((s) => ({
@@ -4612,7 +4776,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (!coreRes.success) {
                 throw new Error(coreRes.stderr || `Gagal memasang core ${neededCore}.`);
               }
-              const retry = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+              const retry = await compileViaNativeOrBridge(
+                cur.hardware.bridgeUrl,
+                selectedBoard,
+                cur.files,
+                cur.sketchName
+              );
               resp = retry.resp;
             }
             if (!resp.success) {
@@ -4713,7 +4882,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               cur.hardware.bridgeUrl,
               selectedBoard,
               cur.files,
-              targetPortPath
+              targetPortPath,
+              cur.sketchName
             );
             if (!resp.success && resp.missingCore) {
               const neededCore = resp.missingCore;
@@ -4755,7 +4925,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 cur.hardware.bridgeUrl,
                 selectedBoard,
                 cur.files,
-                targetPortPath
+                targetPortPath,
+                cur.sketchName
               );
               resp = retry.resp;
             }
@@ -4768,12 +4939,17 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
               throw new Error(resp.stderr || 'Compile/Upload arduino-cli gagal.');
             }
+            const uploadedBin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
             setState((s) => ({
               ...s,
               hardware: {
                 ...s.hardware,
                 isBusy: false,
                 missingCore: null,
+                compiledHex: resp.hex ?? s.hardware.compiledHex,
+                compiledBin: uploadedBin ?? s.hardware.compiledBin,
+                espFlashOffset: resp.binOffset ?? s.hardware.espFlashOffset,
+                customFileName: resp.fileName ?? s.hardware.customFileName,
                 progress: { phase: 'DONE', pct: 100, message: `Selesai! Dimuat naik ke ${selectedBrief.label}` },
                 logs: [...s.hardware.logs, `[3/3 Upload OK] ${resp.stdout || targetPortPath}`],
               },
@@ -4787,7 +4963,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           let offset = cur.hardware.espFlashOffset;
 
           if (!hex && !bin) {
-            let { resp, via } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+            let { resp, via } = await compileViaNativeOrBridge(
+              cur.hardware.bridgeUrl,
+              selectedBoard,
+              cur.files,
+              cur.sketchName
+            );
             if (!resp.success && resp.missingCore && nativeCliReady) {
               const neededCore = resp.missingCore;
               setState((s) => ({
@@ -4807,7 +4988,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (!coreRes.success) {
                 throw new Error(coreRes.stderr || `Gagal memasang core ${neededCore}.`);
               }
-              const retry = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
+              const retry = await compileViaNativeOrBridge(
+                cur.hardware.bridgeUrl,
+                selectedBoard,
+                cur.files,
+                cur.sketchName
+              );
               resp = retry.resp;
               via = retry.via;
             }
@@ -4842,7 +5028,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               cur.hardware.bridgeUrl,
               selectedBoard,
               cur.files,
-              targetPortPath
+              targetPortPath,
+              cur.sketchName
             );
             if (!resp.success) throw new Error(resp.stderr || 'Upload Bridge gagal.');
             setState((s) => ({
@@ -4893,19 +5080,78 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }));
         }
       },
-      exportFirmwareDownload: () => {
-        const hw = stateRef.current.hardware;
+      clearBuildCache: async () => {
+        const isMs = stateRef.current.lang === 'ms';
+        try {
+          const res = await clearBuildCacheViaElectron();
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              compiledHex: null,
+              compiledBin: null,
+              customFileName: null,
+              verifySnapshot: '',
+              progress: {
+                phase: 'DONE',
+                pct: 100,
+                message: isMs ? 'Cache build berjaya dibersihkan.' : 'Build cache cleared successfully.',
+              },
+              logs: [
+                ...s.hardware.logs,
+                res.message || (isMs ? 'Cache build berjaya dibersihkan.' : 'Build cache cleared.'),
+              ],
+            },
+          }));
+          showToast(
+            isMs
+              ? `Cache build berjaya dibersihkan${res.clearedPath ? ' (build-cache)' : ''}!`
+              : 'Build cache cleared successfully!'
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          showToast(isMs ? `Gagal membersihkan cache build: ${msg}` : `Failed to clear build cache: ${msg}`);
+        }
+      },
+      exportFirmwareDownload: (format = 'auto') => {
+        const cur = stateRef.current;
+        const hw = cur.hardware;
+        const isMs = cur.lang === 'ms';
+        const baseName = sanitizeSketchFolderName(cur.sketchName, 'ArduinoSim_Firmware');
         let blob: Blob;
         let name: string;
-        if (hw.compiledBin) {
+
+        if (format === 'hex') {
+          if (!hw.compiledHex) {
+            showToast(
+              isMs
+                ? 'Tiada fail .hex hasil compile lagi. Sila tekan "2. Compile" dahulu.'
+                : 'No compiled .hex file yet. Run "2. Compile" first.'
+            );
+            return;
+          }
+          blob = new Blob([hw.compiledHex], { type: 'text/plain' });
+          name = `${baseName}.hex`;
+        } else if (format === 'bin') {
+          if (!hw.compiledBin) {
+            showToast(
+              isMs
+                ? 'Tiada fail .bin hasil compile lagi. Sila tekan "2. Compile" dahulu.'
+                : 'No compiled .bin file yet. Run "2. Compile" first.'
+            );
+            return;
+          }
+          blob = new Blob([new Uint8Array(hw.compiledBin)], { type: 'application/octet-stream' });
+          name = `${baseName}.bin`;
+        } else if (hw.compiledBin) {
           const isRp = selectedBoard.family === 'rp2040' || selectedBoard.id.includes('pico');
           const bytes = isRp ? buildRp2040Uf2(hw.compiledBin) : hw.compiledBin;
           blob = new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' });
-          name = isRp ? `${stateRef.current.sketchName}.uf2` : `${stateRef.current.sketchName}.bin`;
+          name = isRp ? `${baseName}.uf2` : `${baseName}.bin`;
         } else {
           const hexText = hw.compiledHex || getDiagnosticBlinkHex(selectedBoard);
           blob = new Blob([hexText], { type: 'text/plain' });
-          name = `${stateRef.current.sketchName}.hex`;
+          name = `${baseName}.hex`;
         }
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -4913,6 +5159,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         a.download = name;
         a.click();
         URL.revokeObjectURL(url);
+        showToast(isMs ? `Memuat turun ${name}` : `Downloading ${name}`);
       },
 
       clearStatusMessage,

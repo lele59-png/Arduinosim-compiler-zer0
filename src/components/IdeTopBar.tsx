@@ -24,6 +24,7 @@ import {
   Settings,
   Sparkles,
   Square,
+  Trash2,
   Usb,
   X,
   Zap,
@@ -62,6 +63,7 @@ export const IdeTopBar: React.FC = () => {
     stopSimulation,
     toggleFullscreenLandscape,
     saveSimulatorToApk,
+    clearBuildCache,
   } = useIde();
 
   const isActivelyRunning = state.simRunning && !state.simPaused;
@@ -519,6 +521,22 @@ export const IdeTopBar: React.FC = () => {
       >
         <Check className="w-3.5 h-3.5" />
         <span>{t.verify}</span>
+      </button>
+
+      {/* Clear Build Cache */}
+      <button
+        type="button"
+        onClick={() => void clearBuildCache()}
+        disabled={state.hardware.isBusy}
+        title={
+          isMs
+            ? 'Padam folder build-cache dan bersihkan cache kompilasi'
+            : 'Delete build-cache folder and clear build cache'
+        }
+        className="h-8 px-2.5 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-rose-500/15 hover:text-rose-500 dark:hover:text-rose-300 border border-transparent hover:border-rose-500/35 disabled:opacity-50 text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+        <span>{isMs ? 'Bersihkan Cache Build' : 'Clear Build Cache'}</span>
       </button>
 
       {/* Auto-Circuit Sync */}

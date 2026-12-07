@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   AlignLeft,
   ArrowRight,
   BookOpen,
@@ -16,6 +17,7 @@ import {
   ListOrdered,
   Loader2,
   PanelLeft,
+  Pencil,
   Plus,
   Redo2,
   Replace,
@@ -25,6 +27,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { getExpectedMainSketchFileName } from '../hardware/webSerialAndUploader';
 import { useIde } from '../state/useIdeStore';
 import { formatArduinoCode } from './arduinoCodeFormatter';
 import {
@@ -132,6 +135,8 @@ export const CodeEditorPane: React.FC = () => {
     codeAnalysis,
     selectFileTab,
     addSketchFile,
+    renameSketchFile,
+    syncMainFileWithFolder,
     deleteSketchFile,
     updateFileCode,
     jumpToCodeLine,
@@ -149,12 +154,23 @@ export const CodeEditorPane: React.FC = () => {
   }, [state.hardware.usbDevices, state.hardware.selectedUsbPortId, state.hardware.connectedPortLabel]);
 
   const activeFile = state.files[state.activeFileIndex] ?? state.files[0];
+  const mainFile = state.files[0];
   const code = activeFile?.content ?? '';
   const isPython = Boolean(activeFile?.name.toLowerCase().endsWith('.py'));
   const isMs = state.lang === 'ms';
 
+  const expectedMainFileName = useMemo(
+    () => getExpectedMainSketchFileName(state.sketchName, mainFile?.name),
+    [state.sketchName, mainFile?.name]
+  );
+  const hasMainFileMismatch = Boolean(
+    mainFile && !mainFile.name.toLowerCase().endsWith('.py') && mainFile.name !== expectedMainFileName
+  );
+
   const [showAddFile, setShowAddFile] = useState(false);
   const [newFileName, setNewFileName] = useState('');
+  const [editingTabIdx, setEditingTabIdx] = useState<number | null>(null);
+  const [editingTabName, setEditingTabName] = useState('');
   const [showFindBar, setShowFindBar] = useState(false);
   const [showReplaceRow, setShowReplaceRow] = useState(false);
   const [findQuery, setFindQuery] = useState('');
@@ -613,6 +629,8 @@ export const CodeEditorPane: React.FC = () => {
         >
           {state.files.map((tab, idx) => {
             const selected = idx === state.activeFileIndex;
+            const isEditing = editingTabIdx === idx;
+            const isMismatchedMain = idx === 0 && hasMainFileMismatch;
             return (
               <div
                 key={`${tab.name}_${idx}`}
@@ -621,14 +639,68 @@ export const CodeEditorPane: React.FC = () => {
                     ? 'bg-[var(--syntax-editor-bg)] border-x-[var(--ide-border-subtle)] border-t-[#00979D] text-[#00979D] font-semibold'
                     : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
                 }`}
-                onClick={() => selectFileTab(idx)}
+                onClick={() => {
+                  if (!isEditing) selectFileTab(idx);
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setEditingTabIdx(idx);
+                  setEditingTabName(tab.name);
+                }}
               >
                 <span
                   className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{ backgroundColor: fileBadgeColor(tab.name) }}
+                  style={{
+                    backgroundColor: isMismatchedMain ? '#f59e0b' : fileBadgeColor(tab.name),
+                  }}
                 />
-                <span>{tab.name}</span>
-                {!tab.name.toLowerCase().endsWith('.ino') && state.files.length > 1 && (
+                {isEditing ? (
+                  <input
+                    type="text"
+                    autoFocus
+                    value={editingTabName}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => setEditingTabName(e.target.value)}
+                    onBlur={() => {
+                      if (editingTabName.trim() && editingTabName.trim() !== tab.name) {
+                        renameSketchFile(idx, editingTabName);
+                      }
+                      setEditingTabIdx(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (editingTabName.trim() && editingTabName.trim() !== tab.name) {
+                          renameSketchFile(idx, editingTabName);
+                        }
+                        setEditingTabIdx(null);
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        setEditingTabIdx(null);
+                      }
+                    }}
+                    className="w-32 h-5 px-1 rounded border border-[#00979D] bg-[var(--ide-editor-bg)] text-xs font-mono-code text-slate-900 dark:text-slate-100 focus:outline-none"
+                  />
+                ) : (
+                  <>
+                    <span className={isMismatchedMain ? 'text-amber-500' : ''}>{tab.name}</span>
+                    {selected && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingTabIdx(idx);
+                          setEditingTabName(tab.name);
+                        }}
+                        title={isMs ? 'Namakan semula fail tab' : 'Rename file tab'}
+                        className="opacity-70 hover:opacity-100 hover:text-amber-500 cursor-pointer"
+                      >
+                        <Pencil className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                  </>
+                )}
+                {!tab.name.toLowerCase().endsWith('.ino') && state.files.length > 1 && !isEditing && (
                   <button
                     type="button"
                     onClick={(e) => {
@@ -934,6 +1006,27 @@ export const CodeEditorPane: React.FC = () => {
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Main Sketch File Name Mismatch Warning */}
+      {hasMainFileMismatch && (
+        <div className="shrink-0 w-full px-3 py-1.5 bg-amber-500/15 border-b border-amber-500/35 text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+            <span className="truncate font-mono-code">
+              {isMs
+                ? `Amaran: Tab pertama ("${mainFile?.name}") berbeza daripada nama folder ("${expectedMainFileName}"). Fail utama sketch mesti mengikut nama folder.`
+                : `Warning: First tab ("${mainFile?.name}") differs from folder name ("${expectedMainFileName}"). Main sketch file must match the folder name.`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={syncMainFileWithFolder}
+            className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-[11px] shrink-0 cursor-pointer"
+          >
+            {isMs ? `Betulkan → ${expectedMainFileName}` : `Rename to ${expectedMainFileName}`}
+          </button>
         </div>
       )}
 
