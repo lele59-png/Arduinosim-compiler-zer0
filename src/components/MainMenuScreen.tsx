@@ -47,11 +47,12 @@ import {
   type GithubRepoFileItem,
 } from '../data/githubClient';
 import { useIde } from '../state/useIdeStore';
-import type {
-  BoardDefinition,
-  BuiltInExample,
-  MainMenuSection,
-  SavedSketch,
+import {
+  BREADBOARD_COLOR_OPTIONS,
+  type BoardDefinition,
+  type BuiltInExample,
+  type MainMenuSection,
+  type SavedSketch,
 } from '../types/models';
 import { CircuitThumbnailSvg } from './CircuitThumbnailSvg';
 
@@ -110,6 +111,7 @@ export const MainMenuScreen: React.FC = () => {
     deleteCustomPlugin,
     setLang,
     setTheme,
+    setBreadboardColor,
     setFontSize,
     setLayoutMode,
     setBuzzerAudio,
@@ -2188,6 +2190,35 @@ export const MainMenuScreen: React.FC = () => {
                         {label}
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] space-y-2 sm:col-span-2">
+                  <div className="text-xs font-semibold">
+                    {isMs ? 'Warna Breadboard Simulator' : 'Simulator Breadboard Color'}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {BREADBOARD_COLOR_OPTIONS.map((opt) => {
+                      const active = state.breadboardColor === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setBreadboardColor(opt.id)}
+                          className={`py-2 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer border ${
+                            active
+                              ? 'bg-[var(--ide-accent)] border-[var(--ide-accent)] text-white'
+                              : 'bg-[var(--ide-header-surface)] border-[var(--ide-border-subtle)] hover:border-[var(--ide-accent)]'
+                          }`}
+                        >
+                          <span
+                            className="w-3.5 h-3.5 rounded-full border border-slate-500/50 shrink-0"
+                            style={{ backgroundColor: opt.swatchHex }}
+                          />
+                          <span>{isMs ? opt.labelMs : opt.labelEn}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>

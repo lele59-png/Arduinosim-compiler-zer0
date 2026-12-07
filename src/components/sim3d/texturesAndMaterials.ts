@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BoardDefinition } from '../../types/models';
+import type { BoardDefinition, BreadboardColor } from '../../types/models';
 import {
   BB_COLS,
   BB_HEIGHT,
@@ -472,113 +472,180 @@ export function createBrushedMetalNormalTexture(maxAniso: number): THREE.CanvasT
   });
 }
 
+const BB_3D_TEX_PALETTES: Record<
+  BreadboardColor,
+  {
+    gradTop: string;
+    gradMid: string;
+    gradBot: string;
+    grainLight: string;
+    grainDark: string;
+    redRail: string;
+    blueRail: string;
+    rowLabel: string;
+    colLabel: string;
+    socketRim: string;
+  }
+> = {
+  WHITE: {
+    gradTop: '#f5f4ee',
+    gradMid: '#edece4',
+    gradBot: '#e6e4da',
+    grainLight: 'rgba(255,255,255,0.22)',
+    grainDark: 'rgba(0,0,0,0.025)',
+    redRail: '#dc2626',
+    blueRail: '#2563eb',
+    rowLabel: '#334155',
+    colLabel: '#475569',
+    socketRim: 'rgba(15, 23, 42, 0.22)',
+  },
+  BLACK: {
+    gradTop: '#242936',
+    gradMid: '#1c212b',
+    gradBot: '#161a22',
+    grainLight: 'rgba(255,255,255,0.04)',
+    grainDark: 'rgba(0,0,0,0.18)',
+    redRail: '#f87171',
+    blueRail: '#60a5fa',
+    rowLabel: '#94a3b8',
+    colLabel: '#cbd5e1',
+    socketRim: 'rgba(2, 6, 23, 0.72)',
+  },
+  BLUE: {
+    gradTop: '#244d8f',
+    gradMid: '#1d4078',
+    gradBot: '#173463',
+    grainLight: 'rgba(255,255,255,0.06)',
+    grainDark: 'rgba(0,0,0,0.14)',
+    redRail: '#fb7185',
+    blueRail: '#7dd3fc',
+    rowLabel: '#dbeafe',
+    colLabel: '#bfdbfe',
+    socketRim: 'rgba(6, 16, 38, 0.65)',
+  },
+  GREEN: {
+    gradTop: '#206b49',
+    gradMid: '#18573b',
+    gradBot: '#134730',
+    grainLight: 'rgba(255,255,255,0.06)',
+    grainDark: 'rgba(0,0,0,0.14)',
+    redRail: '#f87171',
+    blueRail: '#60a5fa',
+    rowLabel: '#dcfce7',
+    colLabel: '#bbf7d0',
+    socketRim: 'rgba(4, 24, 14, 0.65)',
+  },
+};
+
 export function createBreadboardBankTexture(
   bank: 'top' | 'bot',
-  maxAniso: number
+  maxAniso: number,
+  breadboardColor: BreadboardColor = 'WHITE'
 ): THREE.CanvasTexture {
-  return getSharedTexture(`bb_bank_${bank}`, maxAniso, () =>
+  const pal = BB_3D_TEX_PALETTES[breadboardColor] ?? BB_3D_TEX_PALETTES.WHITE;
+  return getSharedTexture(`bb_bank_${bank}_${breadboardColor}`, maxAniso, () =>
     createCanvasTexture(
       1024,
       256,
-    (ctx, w, h) => {
-      const bankSpan = BB_HEIGHT * 0.47;
-      const yMin = bank === 'top' ? 0 : BB_HEIGHT - bankSpan;
-      const sx = w / BB_WIDTH;
-      const sy = h / bankSpan;
+      (ctx, w, h) => {
+        const bankSpan = BB_HEIGHT * 0.47;
+        const yMin = bank === 'top' ? 0 : BB_HEIGHT - bankSpan;
+        const sx = w / BB_WIDTH;
+        const sy = h / bankSpan;
 
-      const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, '#f5f4ee');
-      grad.addColorStop(0.5, '#edece4');
-      grad.addColorStop(1, '#e6e4da');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, pal.gradTop);
+        grad.addColorStop(0.5, pal.gradMid);
+        grad.addColorStop(1, pal.gradBot);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
 
-      for (let i = 0; i < 1600; i++) {
-        const x = (i * 137.1) % w;
-        const y = (i * 271.9) % h;
-        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.025)';
-        ctx.fillRect(x, y, 2, 2);
-      }
+        for (let i = 0; i < 1600; i++) {
+          const x = (i * 137.1) % w;
+          const y = (i * 271.9) % h;
+          ctx.fillStyle = i % 2 === 0 ? pal.grainLight : pal.grainDark;
+          ctx.fillRect(x, y, 2, 2);
+        }
 
-      // Power rail colored stripes
-      const rails: Array<{ yOffset: number; color: string }> =
-        bank === 'top'
-          ? [
-              { yOffset: 6, color: '#dc2626' },
-              { yOffset: 38, color: '#2563eb' },
-            ]
-          : [
-              { yOffset: 226, color: '#dc2626' },
-              { yOffset: 258, color: '#2563eb' },
-            ];
-      for (const r of rails) {
-        ctx.strokeStyle = r.color;
-        ctx.lineWidth = 3.5;
-        ctx.beginPath();
-        ctx.moveTo(24, (r.yOffset - yMin) * sy);
-        ctx.lineTo(w - 24, (r.yOffset - yMin) * sy);
-        ctx.stroke();
-      }
+        // Power rail colored stripes
+        const rails: Array<{ yOffset: number; color: string }> =
+          bank === 'top'
+            ? [
+                { yOffset: 6, color: pal.redRail },
+                { yOffset: 38, color: pal.blueRail },
+              ]
+            : [
+                { yOffset: 226, color: pal.redRail },
+                { yOffset: 258, color: pal.blueRail },
+              ];
+        for (const r of rails) {
+          ctx.strokeStyle = r.color;
+          ctx.lineWidth = 3.5;
+          ctx.beginPath();
+          ctx.moveTo(24, (r.yOffset - yMin) * sy);
+          ctx.lineTo(w - 24, (r.yOffset - yMin) * sy);
+          ctx.stroke();
+        }
 
-      ctx.font = 'bold 19px "JetBrains Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const plusY = ((bank === 'top' ? 14 : 234) - yMin) * sy;
-      const minusY = ((bank === 'top' ? 30 : 250) - yMin) * sy;
-      ctx.fillStyle = '#dc2626';
-      ctx.fillText('+', 13, plusY);
-      ctx.fillText('+', w - 13, plusY);
-      ctx.fillStyle = '#2563eb';
-      ctx.fillText('-', 13, minusY);
-      ctx.fillText('-', w - 13, minusY);
+        ctx.font = 'bold 19px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const plusY = ((bank === 'top' ? 14 : 234) - yMin) * sy;
+        const minusY = ((bank === 'top' ? 30 : 250) - yMin) * sy;
+        ctx.fillStyle = pal.redRail;
+        ctx.fillText('+', 13, plusY);
+        ctx.fillText('+', w - 13, plusY);
+        ctx.fillStyle = pal.blueRail;
+        ctx.fillText('-', 13, minusY);
+        ctx.fillText('-', w - 13, minusY);
 
-      const rows =
-        bank === 'top'
-          ? [
-              { lbl: 'A', y: 54 },
-              { lbl: 'B', y: 70 },
-              { lbl: 'C', y: 86 },
-              { lbl: 'D', y: 102 },
-              { lbl: 'E', y: 118 },
-            ]
-          : [
-              { lbl: 'F', y: 146 },
-              { lbl: 'G', y: 162 },
-              { lbl: 'H', y: 178 },
-              { lbl: 'I', y: 194 },
-              { lbl: 'J', y: 210 },
-            ];
-      ctx.fillStyle = '#334155';
-      ctx.font = 'bold 13px "JetBrains Mono", monospace';
-      for (const r of rows) {
-        const py = (r.y - yMin) * sy;
-        ctx.fillText(r.lbl, 13, py);
-        ctx.fillText(r.lbl, w - 13, py);
-      }
+        const rows =
+          bank === 'top'
+            ? [
+                { lbl: 'A', y: 54 },
+                { lbl: 'B', y: 70 },
+                { lbl: 'C', y: 86 },
+                { lbl: 'D', y: 102 },
+                { lbl: 'E', y: 118 },
+              ]
+            : [
+                { lbl: 'F', y: 146 },
+                { lbl: 'G', y: 162 },
+                { lbl: 'H', y: 178 },
+                { lbl: 'I', y: 194 },
+                { lbl: 'J', y: 210 },
+              ];
+        ctx.fillStyle = pal.rowLabel;
+        ctx.font = 'bold 13px "JetBrains Mono", monospace';
+        for (const r of rows) {
+          const py = (r.y - yMin) * sy;
+          ctx.fillText(r.lbl, 13, py);
+          ctx.fillText(r.lbl, w - 13, py);
+        }
 
-      const numY = ((bank === 'top' ? 43 : 221) - yMin) * sy;
-      ctx.fillStyle = '#475569';
-      for (let c = 1; c <= BB_COLS; c++) {
-        if (c === 1 || c % 5 === 0) {
+        const numY = ((bank === 'top' ? 43 : 221) - yMin) * sy;
+        ctx.fillStyle = pal.colLabel;
+        for (let c = 1; c <= BB_COLS; c++) {
+          if (c === 1 || c % 5 === 0) {
+            const cx = (16 + (c - 1) * BB_PITCH) * sx;
+            ctx.fillText(String(c), cx, numY);
+          }
+        }
+
+        // Outer chamfer rim shading around each socket entry
+        const rowOffsets =
+          bank === 'top' ? [14, 30, 54, 70, 86, 102, 118] : [146, 162, 178, 194, 210, 234, 250];
+        for (let c = 1; c <= BB_COLS; c++) {
           const cx = (16 + (c - 1) * BB_PITCH) * sx;
-          ctx.fillText(String(c), cx, numY);
+          for (const dy of rowOffsets) {
+            const cy = (dy - yMin) * sy;
+            ctx.fillStyle = pal.socketRim;
+            ctx.fillRect(cx - 7.5, cy - 7.5, 15, 15);
+          }
         }
-      }
-
-      // Outer chamfer rim shading around each socket entry
-      const rowOffsets =
-        bank === 'top' ? [14, 30, 54, 70, 86, 102, 118] : [146, 162, 178, 194, 210, 234, 250];
-      for (let c = 1; c <= BB_COLS; c++) {
-        const cx = (16 + (c - 1) * BB_PITCH) * sx;
-        for (const dy of rowOffsets) {
-          const cy = (dy - yMin) * sy;
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
-          ctx.fillRect(cx - 7.5, cy - 7.5, 15, 15);
-        }
-      }
-    },
-    maxAniso,
-    true
+      },
+      maxAniso,
+      true
     )
   );
 }

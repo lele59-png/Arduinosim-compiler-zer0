@@ -9,6 +9,7 @@ import { SerialConsolePane } from './components/SerialConsolePane';
 import { Simulator2DCanvas } from './components/Simulator2DCanvas';
 import { Simulator3DCanvas } from './components/Simulator3DCanvas';
 import { SimulatorMoreMenu } from './components/SimulatorMoreMenu';
+import { KeyboardShortcutsDialog } from './components/KeyboardShortcutsDialog';
 import { TeachingDialog } from './components/TeachingDialog';
 import { useIde } from './state/useIdeStore';
 
@@ -317,6 +318,7 @@ export const App: React.FC = () => {
       {/* Modals */}
       <ManagersSheet />
       <TeachingDialog />
+      <KeyboardShortcutsDialog />
       <HardwareUploadDialog />
 
       {/* Unsaved Changes Prompt */}

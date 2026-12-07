@@ -7,8 +7,11 @@ import {
   Maximize2,
   MousePointer,
   Plus,
+  Redo2,
   RotateCcw,
   RotateCw,
+  SlidersHorizontal,
+  Undo2,
 } from 'lucide-react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -20,6 +23,7 @@ import {
   BOARD_Y,
 } from '../sim/breadboardLayout';
 import { useIde } from '../state/useIdeStore';
+import type { PlacedComponent, WireConnection } from '../types/models';
 import {
   buildBreadboard3D,
   buildComponent3D,
@@ -44,6 +48,7 @@ import {
   detectSoftwareWebGl,
 } from './sim3d/texturesAndMaterials';
 import { ComponentLibraryPane } from './ComponentLibraryPane';
+import { ComponentPropertiesModal } from './ComponentPropertiesModal';
 import { SimulationTransportBar } from './SimulationTransportBar';
 import { SimulatorMoreMenu } from './SimulatorMoreMenu';
 
@@ -76,6 +81,11 @@ export const Simulator3DCanvas: React.FC = () => {
     moveComponent,
     snapComponentToHole,
     rotateComponent,
+    canUndoCircuit,
+    canRedoCircuit,
+    undoCircuit,
+    redoCircuit,
+    pushCircuitUndoSnapshot,
   } = useIde();
 
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -83,6 +93,7 @@ export const Simulator3DCanvas: React.FC = () => {
   const [pointerMode, setPointerMode] = useState<PointerMode3D>('ORBIT');
   const [zoomPreset, setZoomPreset] = useState<number>(1);
   const [selectedCompId, setSelectedCompId] = useState<string | null>(null);
+  const [editingPropsCompId, setEditingPropsCompId] = useState<string | null>(null);
   const [showPalette, setShowPalette] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
@@ -96,6 +107,7 @@ export const Simulator3DCanvas: React.FC = () => {
     updateComponentRuntime,
     moveComponent,
     snapComponentToHole,
+    pushCircuitUndoSnapshot,
   });
   latestRef.current = {
     state,
@@ -105,6 +117,7 @@ export const Simulator3DCanvas: React.FC = () => {
     updateComponentRuntime,
     moveComponent,
     snapComponentToHole,
+    pushCircuitUndoSnapshot,
   };
 
   const threeRef = useRef<{
@@ -301,7 +314,11 @@ export const Simulator3DCanvas: React.FC = () => {
     scene.add(frameBezel);
 
     // Breadboard + Dynamic Groups
-    const breadboardGroup = buildBreadboard3D(maxAniso, lowQuality);
+    const breadboardGroup = buildBreadboard3D(
+      maxAniso,
+      lowQuality,
+      latestRef.current.state.breadboardColor
+    );
     scene.add(breadboardGroup);
 
     const componentsGroup = new THREE.Group();
@@ -407,6 +424,7 @@ export const Simulator3DCanvas: React.FC = () => {
       dragOffsetX: number;
       dragOffsetZ: number;
       pointerId: number;
+      beforeCircuit?: { components: PlacedComponent[]; wires: WireConnection[] };
     } | null = null;
 
     const updateNdc = (clientX: number, clientY: number): boolean => {
@@ -440,6 +458,7 @@ export const Simulator3DCanvas: React.FC = () => {
       let dragCompId: string | null = null;
       let dragOffsetX = 0;
       let dragOffsetZ = 0;
+      let beforeCircuit: { components: PlacedComponent[]; wires: WireConnection[] } | undefined;
 
       if (wantDrag && hit) {
         const entry = ctxObj.compMap.get(hit.compId);
@@ -450,6 +469,14 @@ export const Simulator3DCanvas: React.FC = () => {
             dragCompId = hit.compId;
             dragOffsetX = entry.handle.group.position.x - _dragIntersect.x;
             dragOffsetZ = entry.handle.group.position.z - _dragIntersect.z;
+            beforeCircuit = {
+              components: latestRef.current.state.components.map((c) => ({
+                ...c,
+                params: { ...c.params },
+                runtimeState: { ...c.runtimeState },
+              })),
+              wires: latestRef.current.state.wires.map((w) => ({ ...w })),
+            };
             setSelectedCompId(hit.compId);
             controls.enabled = false;
             renderer.domElement.setPointerCapture?.(e.pointerId);
@@ -474,6 +501,7 @@ export const Simulator3DCanvas: React.FC = () => {
         dragOffsetX,
         dragOffsetZ,
         pointerId: e.pointerId,
+        beforeCircuit,
       };
     };
 
@@ -532,8 +560,13 @@ export const Simulator3DCanvas: React.FC = () => {
           if (entry && comp && def) {
             const wx = entry.handle.group.position.x / SCALE_3D + WORLD_CENTER_X;
             const wy = entry.handle.group.position.z / SCALE_3D + WORLD_CENTER_Y;
-            latestRef.current.moveComponent(comp.instanceId, wx - def.width / 2, wy - def.height / 2);
-            latestRef.current.snapComponentToHole(comp.instanceId);
+            latestRef.current.moveComponent(comp.instanceId, wx - def.width / 2, wy - def.height / 2, {
+              skipHistory: true,
+            });
+            latestRef.current.snapComponentToHole(comp.instanceId, { skipHistory: true });
+            if (info.beforeCircuit) {
+              latestRef.current.pushCircuitUndoSnapshot(info.beforeCircuit);
+            }
           }
           return;
         }
@@ -823,6 +856,20 @@ export const Simulator3DCanvas: React.FC = () => {
     ctxObj.requestRender();
   }, [state.theme]);
 
+  // Rebuild 3D Breadboard when breadboardColor changes
+  useEffect(() => {
+    const ctxObj = threeRef.current;
+    if (!ctxObj) return;
+    if (ctxObj.breadboardGroup) {
+      ctxObj.scene.remove(ctxObj.breadboardGroup);
+      disposeObject3D(ctxObj.breadboardGroup);
+    }
+    const nextBb = buildBreadboard3D(ctxObj.maxAniso, ctxObj.lowQuality, state.breadboardColor);
+    ctxObj.scene.add(nextBb);
+    ctxObj.breadboardGroup = nextBb;
+    ctxObj.requestRender();
+  }, [state.breadboardColor]);
+
   // Rebuild MCU Board when selectedBoard changes
   useEffect(() => {
     const ctxObj = threeRef.current;
@@ -1075,6 +1122,51 @@ export const Simulator3DCanvas: React.FC = () => {
     return () => window.clearTimeout(id);
   }, [autoFit]);
 
+  // Breadboard Undo/Redo shortcuts in 3D view
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        editingPropsCompId ||
+        state.activeModal ||
+        state.pendingUnsavedAction ||
+        state.showKeyboardShortcuts ||
+        state.showHardwareUpload
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.repeat) {
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          undoCircuit();
+        } else if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) {
+          e.preventDefault();
+          redoCircuit();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    editingPropsCompId,
+    redoCircuit,
+    state.activeModal,
+    state.pendingUnsavedAction,
+    state.showHardwareUpload,
+    state.showKeyboardShortcuts,
+    undoCircuit,
+  ]);
+
   return (
     <div className="flex flex-col flex-1 min-h-0 bg-[var(--ide-canvas-bench)] overflow-hidden select-none">
       {/* 3D Camera & View Preset Toolbar */}
@@ -1190,6 +1282,29 @@ export const Simulator3DCanvas: React.FC = () => {
           <span>{isMs ? 'Set Semula' : 'Reset'}</span>
         </button>
 
+        <div className="flex items-center gap-1 pl-1.5 border-l border-[var(--ide-border-subtle)] shrink-0">
+          <button
+            type="button"
+            onClick={undoCircuit}
+            disabled={!canUndoCircuit}
+            title={isMs ? 'Buat Asal breadboard (Ctrl+Z)' : 'Undo breadboard action (Ctrl+Z)'}
+            aria-label={isMs ? 'Buat Asal breadboard' : 'Undo breadboard action'}
+            className="h-7 w-7 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center cursor-pointer"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={redoCircuit}
+            disabled={!canRedoCircuit}
+            title={isMs ? 'Buat Semula breadboard (Ctrl+Y)' : 'Redo breadboard action (Ctrl+Y)'}
+            aria-label={isMs ? 'Buat Semula breadboard' : 'Redo breadboard action'}
+            className="h-7 w-7 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center cursor-pointer"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
         <div className="ml-auto shrink-0">
           <SimulatorMoreMenu />
         </div>
@@ -1263,6 +1378,15 @@ export const Simulator3DCanvas: React.FC = () => {
                 ? ` · ${selectedEntry.comp.runtimeState.temperatureC.toFixed(1)}°C`
                 : ''}
             </span>
+            <button
+              type="button"
+              onClick={() => setEditingPropsCompId(selectedEntry.comp.instanceId)}
+              title={isMs ? 'Sifat komponen' : 'Component properties'}
+              className="h-5 px-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+              <span>{isMs ? 'Sifat' : 'Properties'}</span>
+            </button>
             <button
               type="button"
               onClick={() => rotateComponent(selectedEntry.comp.instanceId)}
@@ -1411,6 +1535,17 @@ export const Simulator3DCanvas: React.FC = () => {
       )}
 
       <SimulationTransportBar />
+
+      {editingPropsCompId && (
+        <ComponentPropertiesModal
+          componentId={editingPropsCompId}
+          onClose={() => setEditingPropsCompId(null)}
+          onDeleted={() => {
+            setSelectedCompId(null);
+            setEditingPropsCompId(null);
+          }}
+        />
+      )}
     </div>
   );
 };

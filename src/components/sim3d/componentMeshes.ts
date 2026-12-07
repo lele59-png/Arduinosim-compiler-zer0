@@ -16,6 +16,7 @@ import {
 import type { NetlistResult, BoardPinElectricalState } from '../../sim/netlistSolver';
 import type {
   BoardDefinition,
+  BreadboardColor,
   ComponentDefinition,
   PlacedComponent,
   WireConnection,
@@ -945,7 +946,18 @@ export function updateMcuBoard3D(
   }
 }
 
-export function buildBreadboard3D(maxAniso: number, lowQuality = false): THREE.Group {
+const BB_3D_SHELL_COLORS: Record<BreadboardColor, { side: number; trough: number }> = {
+  WHITE: { side: 0xe6e4dc, trough: 0xc9c6ba },
+  BLACK: { side: 0x1a1f28, trough: 0x0d1118 },
+  BLUE: { side: 0x1b3c73, trough: 0x11264a },
+  GREEN: { side: 0x175237, trough: 0x0d3322 },
+};
+
+export function buildBreadboard3D(
+  maxAniso: number,
+  lowQuality = false,
+  breadboardColor: BreadboardColor = 'WHITE'
+): THREE.Group {
   const group = new THREE.Group();
   const bw = BB_WIDTH * SCALE_3D;
   const bd = BB_HEIGHT * SCALE_3D;
@@ -953,20 +965,21 @@ export function buildBreadboard3D(maxAniso: number, lowQuality = false): THREE.G
   const cx = toSceneX(BB_ORIGIN_X + BB_WIDTH / 2);
   const cz = toSceneZ(BB_ORIGIN_Y + BB_HEIGHT / 2);
   group.position.set(cx, 0, cz);
+  const shellHex = BB_3D_SHELL_COLORS[breadboardColor] ?? BB_3D_SHELL_COLORS.WHITE;
 
   // Soft contact shadow underneath aluminum backing plate
   addContactShadowPlane(group, bw + 1.5, bd + 1.5, 0.003, 0.65);
 
   const roughMap = createPlasticRoughnessTexture(maxAniso);
   const plasticNormal = createPlasticNormalTexture(maxAniso);
-  const topBankTex = createBreadboardBankTexture('top', maxAniso);
-  const botBankTex = createBreadboardBankTexture('bot', maxAniso);
+  const topBankTex = createBreadboardBankTexture('top', maxAniso, breadboardColor);
+  const botBankTex = createBreadboardBankTexture('bot', maxAniso, breadboardColor);
   const topBankNorm = createBreadboardBankNormalTexture('top', maxAniso);
   const botBankNorm = createBreadboardBankNormalTexture('bot', maxAniso);
   const brushedNormal = createBrushedMetalNormalTexture(maxAniso);
 
   const sideMat = new THREE.MeshStandardMaterial({
-    color: 0xe6e4dc,
+    color: shellHex.side,
     roughness: 0.46,
     roughnessMap: roughMap,
     normalMap: plasticNormal,
@@ -981,10 +994,10 @@ export function buildBreadboard3D(maxAniso: number, lowQuality = false): THREE.G
   core.receiveShadow = true;
   group.add(core);
 
-  // Subtle recessed dark-ivory trough floor along the physical center DIP channel
+  // Subtle recessed trough floor along the physical center DIP channel
   const troughFloor = new THREE.Mesh(
     new THREE.PlaneGeometry(bw - 0.16, bd * 0.062),
-    new THREE.MeshStandardMaterial({ color: 0xc9c6ba, roughness: 0.6, metalness: 0.02 })
+    new THREE.MeshStandardMaterial({ color: shellHex.trough, roughness: 0.6, metalness: 0.02 })
   );
   troughFloor.rotation.x = -Math.PI / 2;
   troughFloor.position.set(0, 0.562, 0);

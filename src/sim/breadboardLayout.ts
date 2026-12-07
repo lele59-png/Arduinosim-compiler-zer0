@@ -256,6 +256,132 @@ export function findBestBreadboardSnap(
   return best ? { dx: best.dx, dy: best.dy, matchedCount: best.matchedCount } : null;
 }
 
+export const GRID_ORIGIN_X = BB_ORIGIN_X + 16;
+export const GRID_ORIGIN_Y = BB_ORIGIN_Y + 54;
+
+export interface PinAlignmentInfo {
+  pinName: string;
+  holeRef: string;
+  holeLabel: string;
+  x: number;
+  y: number;
+}
+
+export interface ComponentGridSnapResult {
+  x: number;
+  y: number;
+  snappedToHoles: boolean;
+  matchedHoleRefs: string[];
+  pinAlignments: PinAlignmentInfo[];
+}
+
+export function snapComponentToBreadboardGrid(
+  comp: PlacedComponent,
+  def: ComponentDefinition,
+  maxHoleDist = 28
+): ComponentGridSnapResult {
+  if (def.pins.length > 0) {
+    // 1. Prefer full-component snap where every pin lands cleanly on a breadboard hole
+    const fullSnap = findBestBreadboardSnap(comp, def, maxHoleDist);
+    if (fullSnap) {
+      const nx = comp.x + fullSnap.dx;
+      const ny = comp.y + fullSnap.dy;
+      const snappedComp: PlacedComponent = { ...comp, x: nx, y: ny };
+      const pinAlignments: PinAlignmentInfo[] = [];
+      const matchedHoleRefs: string[] = [];
+      for (const p of def.pins) {
+        const [px, py] = getRotatedComponentPinPos(snappedComp, def, p.name);
+        const h = findNearestBreadboardHole(px, py, 2.0);
+        if (h) {
+          matchedHoleRefs.push(h.ref);
+          pinAlignments.push({
+            pinName: p.name,
+            holeRef: h.ref,
+            holeLabel: `${h.rowLabel}${h.col}`,
+            x: h.x,
+            y: h.y,
+          });
+        }
+      }
+      return {
+        x: nx,
+        y: ny,
+        snappedToHoles: true,
+        matchedHoleRefs,
+        pinAlignments,
+      };
+    }
+
+    // 2. Partial hole snap (e.g., scaled/angled or partially overlapping breadboard)
+    let bestSingle: { dx: number; dy: number; d2: number } | null = null;
+    for (const p of def.pins) {
+      const [px, py] = getRotatedComponentPinPos(comp, def, p.name);
+      const h = findNearestBreadboardHole(px, py, maxHoleDist);
+      if (h) {
+        const dx = h.x - px;
+        const dy = h.y - py;
+        const d2 = dx * dx + dy * dy;
+        if (!bestSingle || d2 < bestSingle.d2) {
+          bestSingle = { dx, dy, d2 };
+        }
+      }
+    }
+    if (bestSingle) {
+      const nx = comp.x + bestSingle.dx;
+      const ny = comp.y + bestSingle.dy;
+      const snappedComp: PlacedComponent = { ...comp, x: nx, y: ny };
+      const pinAlignments: PinAlignmentInfo[] = [];
+      const matchedHoleRefs: string[] = [];
+      for (const p of def.pins) {
+        const [px, py] = getRotatedComponentPinPos(snappedComp, def, p.name);
+        const h = findNearestBreadboardHole(px, py, 2.0);
+        if (h) {
+          matchedHoleRefs.push(h.ref);
+          pinAlignments.push({
+            pinName: p.name,
+            holeRef: h.ref,
+            holeLabel: `${h.rowLabel}${h.col}`,
+            x: h.x,
+            y: h.y,
+          });
+        }
+      }
+      return {
+        x: nx,
+        y: ny,
+        snappedToHoles: matchedHoleRefs.length > 0,
+        matchedHoleRefs,
+        pinAlignments,
+      };
+    }
+
+    // 3. Off-breadboard fallback: snap pin 0 to the 16px breadboard-aligned grid
+    const [p0x, p0y] = getRotatedComponentPinPos(comp, def, def.pins[0].name);
+    const snappedX = GRID_ORIGIN_X + Math.round((p0x - GRID_ORIGIN_X) / BB_PITCH) * BB_PITCH;
+    const snappedY = GRID_ORIGIN_Y + Math.round((p0y - GRID_ORIGIN_Y) / BB_PITCH) * BB_PITCH;
+    return {
+      x: comp.x + (snappedX - p0x),
+      y: comp.y + (snappedY - p0y),
+      snappedToHoles: false,
+      matchedHoleRefs: [],
+      pinAlignments: [],
+    };
+  }
+
+  // Pinless components: snap top-left / center to 16px breadboard grid
+  const cx = comp.x + def.width / 2;
+  const cy = comp.y + def.height / 2;
+  const gx = GRID_ORIGIN_X + Math.round((cx - GRID_ORIGIN_X) / BB_PITCH) * BB_PITCH;
+  const gy = GRID_ORIGIN_Y + Math.round((cy - GRID_ORIGIN_Y) / BB_PITCH) * BB_PITCH;
+  return {
+    x: comp.x + (gx - cx),
+    y: comp.y + (gy - cy),
+    snappedToHoles: false,
+    matchedHoleRefs: [],
+    pinAlignments: [],
+  };
+}
+
 export interface Rect2D {
   x: number;
   y: number;

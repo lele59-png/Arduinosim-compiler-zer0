@@ -188,7 +188,9 @@ export function evaluateComponentBehavior(
       const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
       const inV = nl.getPinVoltage(comp.instanceId, 'IN');
       const powered = vcc !== null && vcc >= 3 && gnd !== null && gnd < 1;
-      const closed = powered && inV !== null && inV >= 2.2;
+      const activeHigh = comp.params.activeHigh !== false;
+      const triggered = inV !== null && (activeHigh ? inV >= 2.2 : inV <= 0.8);
+      const closed = powered && triggered;
       return { ...prev, relayClosed: closed, currentMa: closed ? 65 : powered ? 2 : 0 };
     }
 
@@ -321,12 +323,17 @@ export function evaluateComponentBehavior(
 
     case 'seven_seg': {
       const comV = nl.getPinVoltage(comp.instanceId, 'COM');
+      const commonAnode = comp.params.commonCathode === false;
       const segNames = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'DP'];
       let mask = 0;
       let litCount = 0;
       segNames.forEach((seg, idx) => {
         const v = nl.getPinVoltage(comp.instanceId, seg);
-        if (v !== null && comV !== null && v - comV >= 1.6) {
+        const lit =
+          v !== null &&
+          comV !== null &&
+          (commonAnode ? comV - v >= 1.6 : v - comV >= 1.6);
+        if (lit) {
           mask |= 1 << idx;
           litCount++;
         }

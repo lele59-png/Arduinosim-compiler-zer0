@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   CopyPlus,
   Download,
@@ -7,9 +8,13 @@ import {
   Home,
   MoreVertical,
   Smartphone,
+  StickyNote,
+  Tag,
   Trash2,
 } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
+import { BREADBOARD_COLOR_OPTIONS } from '../types/models';
+import { exportCircuitToPngFile } from './circuitPngExport';
 
 interface SimulatorMoreMenuProps {
   buttonClassName?: string;
@@ -18,12 +23,16 @@ interface SimulatorMoreMenuProps {
 export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({ buttonClassName }) => {
   const {
     state,
+    selectedBoard,
     saveSimulatorToApk,
     saveSimulatorToStorageFolder,
     exportSketchToDeviceStorage,
     duplicateSimulator,
     deleteSimulator,
     openMainMenuSection,
+    setBreadboardColor,
+    toggleComponentLabels,
+    clearNotes,
   } = useIde();
 
   const [open, setOpen] = useState(false);
@@ -106,6 +115,33 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({ buttonClas
             type="button"
             onClick={() => {
               setOpen(false);
+              void exportCircuitToPngFile({
+                sketchName: state.sketchName,
+                board: selectedBoard,
+                components: state.components,
+                definitions: state.definitions,
+                wires: state.wires,
+                notes: state.notes,
+                pinStates: state.pinStates,
+                netlist: state.netlist,
+                breadboardColor: state.breadboardColor,
+                showComponentLabels: state.showComponentLabels,
+                isDark: state.theme !== 'LIGHT',
+                lang: state.lang,
+              });
+            }}
+            className="w-full px-3 py-2.5 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
+          >
+            <Camera className="w-4 h-4 text-teal-500 shrink-0" />
+            <span className="font-medium">
+              {isMs ? 'Eksport Litar sebagai PNG' : 'Export Circuit as PNG'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
               saveSimulatorToApk();
             }}
             className="w-full px-3 py-2.5 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
@@ -114,6 +150,75 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({ buttonClas
             <span className="flex-1 font-medium">{isMs ? 'Simpan di App' : 'Save in App'}</span>
             {state.currentSaveLocation === 'APK' && <Check className="w-3.5 h-3.5 text-teal-500" />}
           </button>
+
+          <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
+
+          <div className="px-3 py-2 space-y-1.5">
+            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+              {isMs ? 'Warna Breadboard' : 'Breadboard Color'}
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {BREADBOARD_COLOR_OPTIONS.map((opt) => {
+                const active = state.breadboardColor === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setBreadboardColor(opt.id)}
+                    className={`py-1 px-1.5 rounded-md border text-[10.5px] font-medium flex flex-col items-center gap-1 cursor-pointer transition-colors ${
+                      active
+                        ? 'border-teal-500 bg-teal-500/15 text-teal-600 dark:text-teal-300 font-semibold'
+                        : 'border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-slate-400'
+                    }`}
+                  >
+                    <span
+                      className="w-4 h-4 rounded-full border border-slate-500/40 shrink-0"
+                      style={{ backgroundColor: opt.swatchHex }}
+                    />
+                    <span className="truncate">{isMs ? opt.labelMs : opt.labelEn}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={toggleComponentLabels}
+            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
+          >
+            <Tag className="w-4 h-4 text-teal-500 shrink-0" />
+            <span className="flex-1 font-medium">
+              {isMs ? 'Tunjuk Label Komponen' : 'Show Component Labels'}
+            </span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                state.showComponentLabels
+                  ? 'bg-teal-500/20 text-teal-600 dark:text-teal-300'
+                  : 'bg-slate-500/15 text-slate-400'
+              }`}
+            >
+              {state.showComponentLabels ? (isMs ? 'ON' : 'ON') : 'OFF'}
+            </span>
+          </button>
+
+          {state.notes.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                clearNotes();
+              }}
+              className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer text-amber-600 dark:text-amber-300"
+            >
+              <StickyNote className="w-4 h-4 shrink-0" />
+              <span className="font-medium">
+                {isMs
+                  ? `Kosongkan Nota (${state.notes.length})`
+                  : `Clear Sticky Notes (${state.notes.length})`}
+              </span>
+            </button>
+          )}
 
           <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
 

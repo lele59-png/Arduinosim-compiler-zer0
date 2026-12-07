@@ -1,5 +1,19 @@
 export type LanguageCode = 'ms' | 'en';
 export type ThemeMode = 'DARK' | 'LIGHT' | 'BLACK_RED';
+export type BreadboardColor = 'WHITE' | 'BLACK' | 'BLUE' | 'GREEN';
+
+export const BREADBOARD_COLOR_OPTIONS: Array<{
+  id: BreadboardColor;
+  labelEn: string;
+  labelMs: string;
+  swatchHex: string;
+}> = [
+  { id: 'WHITE', labelEn: 'White', labelMs: 'Putih', swatchHex: '#f1f5f9' },
+  { id: 'BLACK', labelEn: 'Black', labelMs: 'Hitam', swatchHex: '#181c24' },
+  { id: 'BLUE', labelEn: 'Blue', labelMs: 'Biru', swatchHex: '#1d4ed8' },
+  { id: 'GREEN', labelEn: 'Green', labelMs: 'Hijau', swatchHex: '#15803d' },
+];
+
 export type LayoutMode = 'AUTO' | 'TABLET' | 'PHONE';
 export type SimViewMode = 'VIEW_3D' | 'VIEW_2D';
 export type ActivePane = 'CODE' | 'SPLIT' | 'CIRCUIT';
@@ -213,9 +227,78 @@ export interface ComponentRuntimeState {
   gpsText?: string;
 }
 
+export type StickyNoteColor = 'AMBER' | 'SKY' | 'EMERALD' | 'ROSE' | 'SLATE';
+
+export const STICKY_NOTE_COLOR_OPTIONS: Array<{
+  id: StickyNoteColor;
+  labelEn: string;
+  labelMs: string;
+  bgHex: string;
+  headerHex: string;
+  borderHex: string;
+  textHex: string;
+}> = [
+  {
+    id: 'AMBER',
+    labelEn: 'Yellow',
+    labelMs: 'Kuning',
+    bgHex: '#fef08a',
+    headerHex: '#fde047',
+    borderHex: '#ca8a04',
+    textHex: '#1e293b',
+  },
+  {
+    id: 'SKY',
+    labelEn: 'Blue',
+    labelMs: 'Biru',
+    bgHex: '#bae6fd',
+    headerHex: '#7dd3fc',
+    borderHex: '#0284c7',
+    textHex: '#0f172a',
+  },
+  {
+    id: 'EMERALD',
+    labelEn: 'Green',
+    labelMs: 'Hijau',
+    bgHex: '#bbf7d0',
+    headerHex: '#86efac',
+    borderHex: '#16a34a',
+    textHex: '#0f172a',
+  },
+  {
+    id: 'ROSE',
+    labelEn: 'Pink',
+    labelMs: 'Merah Jambu',
+    bgHex: '#fecdd3',
+    headerHex: '#fda4af',
+    borderHex: '#e11d48',
+    textHex: '#0f172a',
+  },
+  {
+    id: 'SLATE',
+    labelEn: 'Gray',
+    labelMs: 'Kelabu',
+    bgHex: '#e2e8f0',
+    headerHex: '#cbd5e1',
+    borderHex: '#475569',
+    textHex: '#0f172a',
+  },
+];
+
+export interface CircuitNote {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text: string;
+  color: StickyNoteColor;
+}
+
 export interface PlacedComponent {
   instanceId: string;
   defId: string;
+  label?: string;
   x: number;
   y: number;
   rotation: number;
@@ -236,6 +319,7 @@ export interface WireConnection {
 export interface CircuitState {
   components: PlacedComponent[];
   wires: WireConnection[];
+  notes?: CircuitNote[];
 }
 
 export type LibrarySimStatus = 'SIMULATED' | 'STUB' | 'UNSUPPORTED';

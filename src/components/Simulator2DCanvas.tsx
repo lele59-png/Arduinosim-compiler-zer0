@@ -2,24 +2,38 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Box,
   Cable,
+  Camera,
+  Check,
   ClipboardCopy,
   ClipboardPaste,
   CopyPlus,
   Crosshair,
+  Grid3x3,
+  Hand,
   Maximize2,
   MoreHorizontal,
+  Pencil,
   Plus,
+  Redo2,
   RotateCcw,
   RotateCw,
   Route,
+  ScanSearch,
   Scissors,
+  SlidersHorizontal,
+  StickyNote,
+  Tag,
   Trash2,
+  Undo2,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   BB_HEIGHT,
   BB_ORIGIN_X,
   BB_ORIGIN_Y,
+  BB_PITCH,
   BB_WIDTH,
   BOARD_H,
   BOARD_W,
@@ -29,7 +43,12 @@ import {
   getBoardPins,
   getHoleByRef,
   getRotatedComponentPinPos,
+  GRID_ORIGIN_X,
+  GRID_ORIGIN_Y,
+  snapComponentToBreadboardGrid,
+  type PinAlignmentInfo,
 } from '../sim/breadboardLayout';
+import { resolveComponentLabels } from '../sim/componentLabels';
 import {
   computeAllAutoWireRoutes,
   computeSingleAutoWireRoute,
@@ -37,11 +56,20 @@ import {
 } from '../sim/wireRouter';
 import { useIde } from '../state/useIdeStore';
 import {
+  defaultRuntimeState,
+  STICKY_NOTE_COLOR_OPTIONS,
+  type CircuitNote,
+  type PlacedComponent,
+  type WireConnection,
+} from '../types/models';
+import {
   drawBezierWires,
   drawBreadboardSurface,
+  drawComponentDesignatorLabel,
   drawComponentTransformHandles,
   drawMcuBoard,
   drawPlacedComponent,
+  drawStickyNotes,
   getComponentTransformHandles,
   getWireBezierControlPoint,
   resolvePinWorldPos,
@@ -49,6 +77,8 @@ import {
   type TransformHandleId,
 } from './componentArtworkCanvas';
 import { ComponentLibraryPane } from './ComponentLibraryPane';
+import { ComponentPropertiesModal } from './ComponentPropertiesModal';
+import { exportCircuitToPngFile } from './circuitPngExport';
 import { SimulationTransportBar } from './SimulationTransportBar';
 import { SimulatorMoreMenu } from './SimulatorMoreMenu';
 
@@ -114,6 +144,8 @@ export const Simulator2DCanvas: React.FC = () => {
     selectedBoard,
     t,
     setSimViewMode,
+    toggleComponentLabels,
+    addComponent,
     copyComponent,
     cutComponent,
     pasteComponent,
@@ -125,10 +157,18 @@ export const Simulator2DCanvas: React.FC = () => {
     removeComponent,
     updateComponentRuntime,
     updateResistorValue,
+    addNote,
+    updateNote,
+    removeNote,
     addWire,
     autoRouteAllWires,
     removeWire,
     clearWires,
+    canUndoCircuit,
+    canRedoCircuit,
+    undoCircuit,
+    redoCircuit,
+    pushCircuitUndoSnapshot,
   } = useIde();
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -137,30 +177,74 @@ export const Simulator2DCanvas: React.FC = () => {
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const viewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } });
+  viewRef.current = { zoom, pan };
+  const [panMode, setPanMode] = useState(false);
+  const [wireMode, setWireMode] = useState(false);
+  const [wireInspectorMode, setWireInspectorMode] = useState(false);
+  const [noteMode, setNoteMode] = useState(false);
+  const [snapGridEnabled, setSnapGridEnabled] = useState(true);
+  const [spacePanActive, setSpacePanActive] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
+  const isPointerInsideCanvasRef = useRef(false);
   const [selectedWireColor, setSelectedWireColor] = useState('#ef4444');
   const [autoConnectMode, setAutoConnectMode] = useState(true);
   const [wiringFromRef, setWiringFromRef] = useState<string | null>(null);
+  const [wiringCursorWorld, setWiringCursorWorld] = useState<[number, number] | null>(null);
   const [selectedCompId, setSelectedCompId] = useState<string | null>(null);
   const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
+  const [hoveredWireId, setHoveredWireId] = useState<string | null>(null);
+  const [inspectorCallout, setInspectorCallout] = useState<{
+    wireId: string;
+    worldX: number;
+    worldY: number;
+  } | null>(null);
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingNoteDraft, setEditingNoteDraft] = useState('');
+  const [hoveredNoteResize, setHoveredNoteResize] = useState(false);
   const [hoveredRef, setHoveredRef] = useState<string | null>(null);
   const [hoveredHandle, setHoveredHandle] = useState<TransformHandleId | null>(null);
   const [activeHandle, setActiveHandle] = useState<TransformHandleId | null>(null);
   const [probedPinRef, setProbedPinRef] = useState<string | null>(null);
 
   const [showPalette, setShowPalette] = useState(false);
+  const [draggingPaletteDefId, setDraggingPaletteDefId] = useState<string | null>(null);
+  const [dropPreview, setDropPreview] = useState<{
+    defId: string;
+    x: number;
+    y: number;
+    snapped: boolean;
+    holeRefs: string[];
+    pinAlignments: PinAlignmentInfo[];
+  } | null>(null);
+  const [activeSnapPreview, setActiveSnapPreview] = useState<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    snappedToHoles: boolean;
+    pinAlignments: PinAlignmentInfo[];
+  } | null>(null);
   const [showCompMenu, setShowCompMenu] = useState(false);
+  const [editingPropsCompId, setEditingPropsCompId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
+    worldX: number;
+    worldY: number;
     compId?: string;
     wireId?: string;
+    noteId?: string;
   } | null>(null);
   const [resistorDraft, setResistorDraft] = useState('220');
   const [pulsePhase, setPulsePhase] = useState(0);
   const [svgTick, setSvgTick] = useState(0);
+  const [isExportingPng, setIsExportingPng] = useState(false);
+  const [pngExportSuccess, setPngExportSuccess] = useState(false);
 
   const pointerDragRef = useRef<{
-    mode: 'NONE' | 'PAN' | 'COMP' | 'ROTATE' | 'RESIZE';
+    mode: 'NONE' | 'PAN' | 'COMP' | 'ROTATE' | 'RESIZE' | 'NOTE' | 'NOTE_RESIZE';
     startScreenX: number;
     startScreenY: number;
     startPanX: number;
@@ -168,6 +252,11 @@ export const Simulator2DCanvas: React.FC = () => {
     compId?: string;
     compStartX?: number;
     compStartY?: number;
+    noteId?: string;
+    noteStartX?: number;
+    noteStartY?: number;
+    noteStartW?: number;
+    noteStartH?: number;
     centerX?: number;
     centerY?: number;
     startAngleRad?: number;
@@ -175,6 +264,7 @@ export const Simulator2DCanvas: React.FC = () => {
     startCornerDist?: number;
     compStartScale?: number;
     handleId?: TransformHandleId;
+    beforeCircuit?: { components: PlacedComponent[]; wires: WireConnection[]; notes: CircuitNote[] };
     moved: boolean;
   }>({ mode: 'NONE', startScreenX: 0, startScreenY: 0, startPanX: 0, startPanY: 0, moved: false });
 
@@ -187,10 +277,11 @@ export const Simulator2DCanvas: React.FC = () => {
     midY: number;
   } | null>(null);
 
-  // Animate energized wire pulses smoothly while simulation runs (~30fps, only when wires exist)
+  // Animate energized wire pulses and yellow selected-trace flow smoothly
   const hasWires = state.wires.length > 0;
   useEffect(() => {
-    if (!state.simRunning || state.simPaused || !hasWires) return;
+    const activeSimFlow = state.simRunning && !state.simPaused;
+    if (!hasWires || (!activeSimFlow && !selectedWireId)) return;
     let raf = 0;
     let last = performance.now();
     const loop = (now: number) => {
@@ -203,7 +294,7 @@ export const Simulator2DCanvas: React.FC = () => {
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [state.simRunning, state.simPaused, hasWires]);
+  }, [state.simRunning, state.simPaused, hasWires, selectedWireId]);
 
   const userAdjustedViewRef = useRef(false);
   const lastContainerSizeRef = useRef({ w: 0, h: 0 });
@@ -215,15 +306,17 @@ export const Simulator2DCanvas: React.FC = () => {
     (w = canvasSize.w, h = canvasSize.h, targetZoomMultiplier = 1, resetAdjusted = true) => {
       if (w <= 10 || h <= 10) return;
       const fitScale = Math.min((w - 28) / WORLD_W, (h - 28) / WORLD_H);
-      const nextZoom = Math.max(0.35, Math.min(2.6, fitScale * targetZoomMultiplier));
+      const nextZoom = Math.max(0.3, Math.min(5.0, fitScale * targetZoomMultiplier));
       const worldCenterX = WORLD_MIN_X + WORLD_W / 2;
       const worldCenterY = WORLD_MIN_Y + WORLD_H / 2;
-      if (resetAdjusted) userAdjustedViewRef.current = false;
-      setZoom(nextZoom);
-      setPan({
+      const nextPan = {
         x: w / 2 - worldCenterX * nextZoom,
         y: h / 2 - worldCenterY * nextZoom,
-      });
+      };
+      if (resetAdjusted) userAdjustedViewRef.current = false;
+      viewRef.current = { zoom: nextZoom, pan: nextPan };
+      setZoom(nextZoom);
+      setPan(nextPan);
     },
     [canvasSize.h, canvasSize.w]
   );
@@ -233,13 +326,31 @@ export const Simulator2DCanvas: React.FC = () => {
       userAdjustedViewRef.current = false;
       const worldCenterX = WORLD_MIN_X + WORLD_W / 2;
       const worldCenterY = WORLD_MIN_Y + WORLD_H / 2;
-      setPan({
-        x: w / 2 - worldCenterX * zoom,
-        y: h / 2 - worldCenterY * zoom,
-      });
+      const curZoom = viewRef.current.zoom;
+      const nextPan = {
+        x: w / 2 - worldCenterX * curZoom,
+        y: h / 2 - worldCenterY * curZoom,
+      };
+      viewRef.current = { zoom: curZoom, pan: nextPan };
+      setPan(nextPan);
     },
-    [canvasSize.h, canvasSize.w, zoom]
+    [canvasSize.h, canvasSize.w]
   );
+
+  const zoomAtScreenPoint = useCallback((sx: number, sy: number, factor: number) => {
+    userAdjustedViewRef.current = true;
+    const { zoom: curZoom, pan: curPan } = viewRef.current;
+    const nextZoom = Math.max(0.3, Math.min(5.0, curZoom * factor));
+    const wx = (sx - curPan.x) / curZoom;
+    const wy = (sy - curPan.y) / curZoom;
+    const nextPan = {
+      x: sx - wx * nextZoom,
+      y: sy - wy * nextZoom,
+    };
+    viewRef.current = { zoom: nextZoom, pan: nextPan };
+    setZoom(nextZoom);
+    setPan(nextPan);
+  }, []);
 
   const initialFitDoneRef = useRef(false);
   useEffect(() => {
@@ -296,7 +407,106 @@ export const Simulator2DCanvas: React.FC = () => {
       setSelectedCompId(null);
       setShowCompMenu(false);
     }
-  }, [selectedCompId, state.components]);
+    if (editingPropsCompId && !state.components.some((c) => c.instanceId === editingPropsCompId)) {
+      setEditingPropsCompId(null);
+    }
+  }, [editingPropsCompId, selectedCompId, state.components]);
+
+  useEffect(() => {
+    if (selectedNoteId && !state.notes.some((n) => n.id === selectedNoteId)) {
+      setSelectedNoteId(null);
+    }
+    if (editingNoteId && !state.notes.some((n) => n.id === editingNoteId)) {
+      setEditingNoteId(null);
+    }
+  }, [editingNoteId, selectedNoteId, state.notes]);
+
+  const componentLabelMap = useMemo(
+    () => resolveComponentLabels(state.components, state.definitions),
+    [state.components, state.definitions]
+  );
+
+  const selectedNote = useMemo(
+    () => state.notes.find((n) => n.id === selectedNoteId) ?? null,
+    [selectedNoteId, state.notes]
+  );
+  const selectedWire = useMemo(
+    () => state.wires.find((w) => w.id === selectedWireId) ?? null,
+    [selectedWireId, state.wires]
+  );
+  useEffect(() => {
+    if (selectedWireId && !state.wires.some((w) => w.id === selectedWireId)) {
+      setSelectedWireId(null);
+    }
+    if (inspectorCallout && !state.wires.some((w) => w.id === inspectorCallout.wireId)) {
+      setInspectorCallout(null);
+    }
+  }, [inspectorCallout, selectedWireId, state.wires]);
+  const editingNote = useMemo(
+    () => state.notes.find((n) => n.id === editingNoteId) ?? null,
+    [editingNoteId, state.notes]
+  );
+
+  const openNoteEditor = useCallback(
+    (noteId: string) => {
+      const target = state.notes.find((n) => n.id === noteId);
+      if (!target) return;
+      setSelectedNoteId(noteId);
+      setSelectedCompId(null);
+      setSelectedWireId(null);
+      setEditingNoteId(noteId);
+      setEditingNoteDraft(target.text);
+    },
+    [state.notes]
+  );
+
+  const commitNoteEditor = useCallback(() => {
+    if (!editingNoteId) return;
+    const target = state.notes.find((n) => n.id === editingNoteId);
+    if (target && target.text !== editingNoteDraft) {
+      updateNote(editingNoteId, { text: editingNoteDraft });
+    }
+    setEditingNoteId(null);
+  }, [editingNoteDraft, editingNoteId, state.notes, updateNote]);
+
+  const handleExportCircuitPng = useCallback(async () => {
+    if (isExportingPng) return;
+    setIsExportingPng(true);
+    try {
+      await exportCircuitToPngFile({
+        sketchName: state.sketchName,
+        board: selectedBoard,
+        components: state.components,
+        definitions: state.definitions,
+        wires: state.wires,
+        notes: state.notes,
+        pinStates: state.pinStates,
+        netlist: state.netlist,
+        breadboardColor: state.breadboardColor,
+        showComponentLabels: state.showComponentLabels,
+        isDark: state.theme !== 'LIGHT',
+        lang: state.lang,
+      });
+      setPngExportSuccess(true);
+      window.setTimeout(() => setPngExportSuccess(false), 2000);
+    } finally {
+      setIsExportingPng(false);
+    }
+  }, [
+    isExportingPng,
+    selectedBoard,
+    state.breadboardColor,
+    state.components,
+    state.definitions,
+    state.lang,
+    state.netlist,
+    state.notes,
+    state.pinStates,
+    state.showComponentLabels,
+    state.sketchName,
+    state.theme,
+    state.wires,
+  ]);
 
   const routedWirePaths = useMemo(
     () =>
@@ -350,12 +560,98 @@ export const Simulator2DCanvas: React.FC = () => {
     [selectedComp, selectedDef, zoom]
   );
 
-  const findPinAtWorld = useCallback(
-    (wx: number, wy: number): string | null => {
-      for (const bp of getBoardPins(selectedBoard)) {
-        if (Math.hypot(bp.x - wx, bp.y - wy) <= 9) return bp.ref;
+  const formatPinRefLabel = useCallback(
+    (ref: string): string => {
+      if (ref.startsWith('board:')) {
+        return `${selectedBoard.name.split(' ')[0]}:${ref.slice(6)}`;
       }
-      // Prioritize direct clicks on component pins (<= 7.5px) so Auto-Connect between two component pins works cleanly
+      if (ref.startsWith('bb:')) {
+        const h = getHoleByRef(ref);
+        if (!h) return ref;
+        if (h.rowLabel === 'TP') return `BB +Top(${h.col})`;
+        if (h.rowLabel === 'TN') return `BB -Top(${h.col})`;
+        if (h.rowLabel === 'BP') return `BB +Bot(${h.col})`;
+        if (h.rowLabel === 'BN') return `BB -Bot(${h.col})`;
+        return `BB ${h.rowLabel}${h.col}`;
+      }
+      if (ref.includes(':')) {
+        const [cid, pin] = ref.split(':');
+        const comp = state.components.find((c) => c.instanceId === cid);
+        const def = comp ? state.definitions.find((d) => d.id === comp.defId) : undefined;
+        const designator = componentLabelMap.get(cid);
+        return `${designator || def?.name || 'Part'}:${pin}`;
+      }
+      return ref;
+    },
+    [componentLabelMap, selectedBoard.name, state.components, state.definitions]
+  );
+
+  const describeWireEndpoint = useCallback(
+    (ref: string): { title: string; subtitle: string; coords: string; rawRef: string } => {
+      const worldPt = resolvePinWorldPos(ref, selectedBoard, state.components, state.definitions);
+      const coords = worldPt ? `(${Math.round(worldPt[0])}, ${Math.round(worldPt[1])})` : '—';
+      const isMsLocal = state.lang === 'ms';
+
+      if (ref.startsWith('board:')) {
+        const pinName = ref.slice(6);
+        const bp = getBoardPins(selectedBoard).find((p) => p.ref === ref);
+        const caps = bp?.functions.length ? bp.functions.join(' · ') : 'MCU Pin';
+        return {
+          title: `${selectedBoard.name} · ${pinName}`,
+          subtitle: `${caps} (${bp?.side === 'bottom' ? (isMsLocal ? 'Baris Bawah' : 'Bottom Header') : (isMsLocal ? 'Baris Atas' : 'Top Header')})`,
+          coords,
+          rawRef: ref,
+        };
+      }
+
+      if (ref.startsWith('bb:')) {
+        const h = getHoleByRef(ref);
+        if (h) {
+          const railNames: Record<string, string> = {
+            TP: isMsLocal ? 'Rel + Atas' : 'Top + Rail',
+            TN: isMsLocal ? 'Rel − Atas' : 'Top − Rail',
+            BP: isMsLocal ? 'Rel + Bawah' : 'Bottom + Rail',
+            BN: isMsLocal ? 'Rel − Bawah' : 'Bottom − Rail',
+          };
+          const holeName = railNames[h.rowLabel]
+            ? `${railNames[h.rowLabel]} · Col ${h.col}`
+            : `${isMsLocal ? 'Lubang' : 'Hole'} ${h.rowLabel}${h.col}`;
+          return {
+            title: `Breadboard · ${holeName}`,
+            subtitle: `${isMsLocal ? 'Jalur' : 'Strip'}: ${h.stripId} · R:${h.rowLabel} C:${h.col}`,
+            coords,
+            rawRef: ref,
+          };
+        }
+      }
+
+      if (ref.includes(':')) {
+        const [cid, pin] = ref.split(':');
+        const comp = state.components.find((c) => c.instanceId === cid);
+        const def = comp ? state.definitions.find((d) => d.id === comp.defId) : undefined;
+        const designator = componentLabelMap.get(cid);
+        const compTitle = designator || (isMsLocal ? def?.nameMs : def?.name) || 'Part';
+        const compFull = (isMsLocal ? def?.nameMs : def?.name) ?? def?.model ?? 'Component';
+        const pinDef = def?.pins.find((p) => p.name === pin);
+        const funcs = pinDef?.functions?.length ? ` · ${pinDef.functions.join('/')}` : '';
+        return {
+          title: `${compTitle} · ${pin}`,
+          subtitle: `${compFull}${funcs}`,
+          coords,
+          rawRef: ref,
+        };
+      }
+
+      return { title: ref, subtitle: 'Endpoint', coords, rawRef: ref };
+    },
+    [componentLabelMap, selectedBoard, state.components, state.definitions, state.lang]
+  );
+
+  const findDirectPinAtWorld = useCallback(
+    (wx: number, wy: number, boardRadius = 8, compDirectRadius = 7): string | null => {
+      for (const bp of getBoardPins(selectedBoard)) {
+        if (Math.hypot(bp.x - wx, bp.y - wy) <= boardRadius) return bp.ref;
+      }
       let closestCompPin: { ref: string; dist: number } | null = null;
       for (const comp of state.components) {
         const def = state.definitions.find((d) => d.id === comp.defId);
@@ -363,26 +659,40 @@ export const Simulator2DCanvas: React.FC = () => {
         for (const p of def.pins) {
           const [px, py] = getRotatedComponentPinPos(comp, def, p.name);
           const d = Math.hypot(px - wx, py - wy);
-          if (d <= 7.5 && (!closestCompPin || d < closestCompPin.dist)) {
+          if (d <= compDirectRadius && (!closestCompPin || d < closestCompPin.dist)) {
             closestCompPin = { ref: `${comp.instanceId}:${p.name}`, dist: d };
           }
         }
       }
-      if (closestCompPin) return closestCompPin.ref;
+      return closestCompPin ? closestCompPin.ref : null;
+    },
+    [selectedBoard, state.components, state.definitions]
+  );
 
-      const hole = findNearestBreadboardHole(wx, wy, 9.5);
+  const findPinAtWorld = useCallback(
+    (wx: number, wy: number): string | null => {
+      const direct = findDirectPinAtWorld(
+        wx,
+        wy,
+        wireMode ? 11 : 9,
+        wireMode ? 9.5 : 7.5
+      );
+      if (direct) return direct;
+
+      const holeRadius = wireMode ? 13.5 : 9.5;
+      const hole = findNearestBreadboardHole(wx, wy, holeRadius);
       if (hole) return hole.ref;
       for (const comp of state.components) {
         const def = state.definitions.find((d) => d.id === comp.defId);
         if (!def) continue;
         for (const p of def.pins) {
           const [px, py] = getRotatedComponentPinPos(comp, def, p.name);
-          if (Math.hypot(px - wx, py - wy) <= 10) return `${comp.instanceId}:${p.name}`;
+          if (Math.hypot(px - wx, py - wy) <= 10.5) return `${comp.instanceId}:${p.name}`;
         }
       }
       return null;
     },
-    [selectedBoard, state.components, state.definitions]
+    [findDirectPinAtWorld, state.components, state.definitions, wireMode]
   );
 
   const findComponentAtWorld = useCallback(
@@ -406,6 +716,30 @@ export const Simulator2DCanvas: React.FC = () => {
       return null;
     },
     [state.components, state.definitions]
+  );
+
+  const findNoteResizeHandleAtWorld = useCallback(
+    (wx: number, wy: number): string | null => {
+      if (!selectedNote) return null;
+      const hitRadius = Math.max(9.5, Math.min(16, 12 / Math.max(0.5, zoom)));
+      const hx = selectedNote.x + selectedNote.width;
+      const hy = selectedNote.y + selectedNote.height;
+      return Math.hypot(wx - hx, wy - hy) <= hitRadius ? selectedNote.id : null;
+    },
+    [selectedNote, zoom]
+  );
+
+  const findNoteAtWorld = useCallback(
+    (wx: number, wy: number): string | null => {
+      for (let i = state.notes.length - 1; i >= 0; i--) {
+        const n = state.notes[i];
+        if (wx >= n.x && wx <= n.x + n.width && wy >= n.y && wy <= n.y + n.height) {
+          return n.id;
+        }
+      }
+      return null;
+    },
+    [state.notes]
   );
 
   const findWireAtWorld = useCallback(
@@ -460,17 +794,51 @@ export const Simulator2DCanvas: React.FC = () => {
     ctx.translate(pan.x, pan.y);
     ctx.scale(zoom, zoom);
 
-    // Subtle workbench grid
-    ctx.strokeStyle = isDark ? 'rgba(148,163,184,0.06)' : 'rgba(15,23,42,0.05)';
+    // Breadboard-aligned 16px snapping grid (major lines every 5 columns / 80px)
+    const minorStartX =
+      GRID_ORIGIN_X + Math.floor((WORLD_MIN_X - 200 - GRID_ORIGIN_X) / BB_PITCH) * BB_PITCH;
+    const minorStartY =
+      GRID_ORIGIN_Y + Math.floor((WORLD_MIN_Y - 200 - GRID_ORIGIN_Y) / BB_PITCH) * BB_PITCH;
     ctx.lineWidth = 1 / zoom;
-    const step = 32;
-    for (let gx = Math.floor((WORLD_MIN_X - 200) / step) * step; gx < WORLD_MAX_X + 200; gx += step) {
+    for (let gx = minorStartX; gx < WORLD_MAX_X + 200; gx += BB_PITCH) {
+      const colStep = Math.round((gx - GRID_ORIGIN_X) / BB_PITCH);
+      const isMajor = colStep % 5 === 0;
+      ctx.strokeStyle = snapGridEnabled
+        ? isMajor
+          ? isDark
+            ? 'rgba(45,212,191,0.11)'
+            : 'rgba(13,148,136,0.12)'
+          : isDark
+          ? 'rgba(148,163,184,0.065)'
+          : 'rgba(15,23,42,0.05)'
+        : isMajor
+        ? isDark
+          ? 'rgba(148,163,184,0.045)'
+          : 'rgba(15,23,42,0.04)'
+        : 'transparent';
+      if (ctx.strokeStyle === 'transparent') continue;
       ctx.beginPath();
       ctx.moveTo(gx, WORLD_MIN_Y - 200);
       ctx.lineTo(gx, WORLD_MAX_Y + 200);
       ctx.stroke();
     }
-    for (let gy = Math.floor((WORLD_MIN_Y - 200) / step) * step; gy < WORLD_MAX_Y + 200; gy += step) {
+    for (let gy = minorStartY; gy < WORLD_MAX_Y + 200; gy += BB_PITCH) {
+      const rowStep = Math.round((gy - GRID_ORIGIN_Y) / BB_PITCH);
+      const isMajor = rowStep % 5 === 0;
+      ctx.strokeStyle = snapGridEnabled
+        ? isMajor
+          ? isDark
+            ? 'rgba(45,212,191,0.11)'
+            : 'rgba(13,148,136,0.12)'
+          : isDark
+          ? 'rgba(148,163,184,0.065)'
+          : 'rgba(15,23,42,0.05)'
+        : isMajor
+        ? isDark
+          ? 'rgba(148,163,184,0.045)'
+          : 'rgba(15,23,42,0.04)'
+        : 'transparent';
+      if (ctx.strokeStyle === 'transparent') continue;
       ctx.beginPath();
       ctx.moveTo(WORLD_MIN_X - 200, gy);
       ctx.lineTo(WORLD_MAX_X + 200, gy);
@@ -482,7 +850,8 @@ export const Simulator2DCanvas: React.FC = () => {
       isDark,
       hoveredRef?.startsWith('bb:') ? hoveredRef : null,
       wiringFromRef,
-      state.netlist
+      state.netlist,
+      state.breadboardColor
     );
     drawMcuBoard(ctx, selectedBoard, state.pinStates, state.netlist, hoveredRef, wiringFromRef);
 
@@ -510,36 +879,200 @@ export const Simulator2DCanvas: React.FC = () => {
       state.netlist,
       selectedWireId,
       pulsePhase,
-      routedWirePaths
+      routedWirePaths,
+      hoveredWireId
     );
 
-    // Wiring preview rubberband (obstacle-avoiding path when Auto-Connect is active)
-    if (wiringFromRef && hoveredRef && wiringFromRef !== hoveredRef) {
-      if (autoConnectMode && previewAutoRoute && previewAutoRoute.length >= 2) {
+    // Component Auto-Labels (e.g. R1, LED1, BTN1)
+    if (state.showComponentLabels) {
+      for (const comp of state.components) {
+        const def = state.definitions.find((d) => d.id === comp.defId);
+        if (!def) continue;
+        const designator = componentLabelMap.get(comp.instanceId) ?? '';
+        drawComponentDesignatorLabel(
+          ctx,
+          comp,
+          def,
+          designator,
+          comp.instanceId === selectedCompId,
+          isDark
+        );
+      }
+    }
+
+    // Sticky text notes
+    drawStickyNotes(
+      ctx,
+      state.notes,
+      selectedNoteId,
+      zoom,
+      state.lang === 'ms' ? 'Klik 2x untuk edit nota...' : 'Double-click to edit...'
+    );
+
+    // Selected wire origin -> destination endpoint callouts directly on breadboard
+    if (selectedWire && !wiringFromRef) {
+      const p1 = resolvePinWorldPos(
+        selectedWire.fromRef,
+        selectedBoard,
+        state.components,
+        state.definitions
+      );
+      const p2 = resolvePinWorldPos(
+        selectedWire.toRef,
+        selectedBoard,
+        state.components,
+        state.definitions
+      );
+      if (p1 && p2) {
+        const isMsCanvas = state.lang === 'ms';
+        const fromBadge = `${isMsCanvas ? 'MULA' : 'START'}: ${formatPinRefLabel(selectedWire.fromRef)}`;
+        const toBadge = `${isMsCanvas ? 'TUJUAN' : 'TO'}: ${formatPinRefLabel(selectedWire.toRef)}`;
+        const placeEndBelow = Math.abs(p1[1] - p2[1]) < 26 && Math.abs(p1[0] - p2[0]) < 150;
+
+        const drawEndpointBadge = (
+          pt: [number, number],
+          text: string,
+          accent: string,
+          below: boolean
+        ) => {
+          ctx.save();
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(pt[0], pt[1], 7.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = accent;
+          ctx.beginPath();
+          ctx.arc(pt[0], pt[1], 3.4, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.font = 'bold 9px "JetBrains Mono", monospace';
+          const tw = ctx.measureText(text).width;
+          const bw = tw + 12;
+          const bh = 16;
+          const bx = pt[0] - bw / 2;
+          const by = below ? pt[1] + 10 : pt[1] - bh - 10;
+
+          ctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.94)' : 'rgba(255, 255, 255, 0.96)';
+          ctx.strokeStyle = accent;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, bw, bh, 4);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(text, pt[0], by + bh / 2 + 0.3);
+          ctx.restore();
+        };
+
+        drawEndpointBadge(p1, fromBadge, '#10b981', false);
+        drawEndpointBadge(p2, toBadge, '#38bdf8', placeEndBelow);
+      }
+    }
+
+    // Live visual wiring rubberband & endpoint snap indicator
+    if (wiringFromRef) {
+      const p1 = resolvePinWorldPos(wiringFromRef, selectedBoard, state.components, state.definitions);
+      if (p1) {
         ctx.save();
-        ctx.setLineDash([6, 4]);
         ctx.strokeStyle = selectedWireColor;
-        ctx.lineWidth = 2.6;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        traceRoundedPolyline(ctx, previewAutoRoute, 7.5);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(p1[0], p1[1], 7, 0, Math.PI * 2);
         ctx.stroke();
+        ctx.fillStyle = selectedWireColor;
+        ctx.beginPath();
+        ctx.arc(p1[0], p1[1], 3.2, 0, Math.PI * 2);
+        ctx.fill();
         ctx.restore();
-      } else {
-        const p1 = resolvePinWorldPos(wiringFromRef, selectedBoard, state.components, state.definitions);
-        const p2 = resolvePinWorldPos(hoveredRef, selectedBoard, state.components, state.definitions);
-        if (p1 && p2) {
-          const [cx, cy] = getWireBezierControlPoint(p1[0], p1[1], p2[0], p2[1]);
+
+        if (hoveredRef && hoveredRef !== wiringFromRef) {
+          const p2 = resolvePinWorldPos(hoveredRef, selectedBoard, state.components, state.definitions);
+          if (autoConnectMode && previewAutoRoute && previewAutoRoute.length >= 2) {
+            ctx.save();
+            ctx.setLineDash([6, 4]);
+            ctx.strokeStyle = selectedWireColor;
+            ctx.lineWidth = 2.8;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            traceRoundedPolyline(ctx, previewAutoRoute, 7.5);
+            ctx.stroke();
+            ctx.restore();
+          } else if (p2) {
+            const [cx, cy] = getWireBezierControlPoint(p1[0], p1[1], p2[0], p2[1]);
+            ctx.save();
+            ctx.setLineDash([6, 4]);
+            ctx.strokeStyle = selectedWireColor;
+            ctx.lineWidth = 2.8;
+            ctx.beginPath();
+            ctx.moveTo(p1[0], p1[1]);
+            ctx.quadraticCurveTo(cx, cy, p2[0], p2[1]);
+            ctx.stroke();
+            ctx.restore();
+          }
+          if (p2) {
+            ctx.save();
+            ctx.strokeStyle = selectedWireColor;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(p2[0], p2[1], 7, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.fillStyle = selectedWireColor;
+            ctx.beginPath();
+            ctx.arc(p2[0], p2[1], 3.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+        } else if (wiringCursorWorld) {
+          const [tx, ty] = wiringCursorWorld;
+          const [cx, cy] = getWireBezierControlPoint(p1[0], p1[1], tx, ty);
           ctx.save();
           ctx.setLineDash([6, 4]);
           ctx.strokeStyle = selectedWireColor;
-          ctx.lineWidth = 2.5;
+          ctx.lineWidth = 2.4;
+          ctx.lineCap = 'round';
           ctx.beginPath();
           ctx.moveTo(p1[0], p1[1]);
-          ctx.quadraticCurveTo(cx, cy, p2[0], p2[1]);
+          ctx.quadraticCurveTo(cx, cy, tx, ty);
           ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = selectedWireColor;
+          ctx.beginPath();
+          ctx.arc(tx, ty, 3.8, 0, Math.PI * 2);
+          ctx.fill();
           ctx.restore();
         }
+      }
+    }
+
+    // Floating pin label near hovered pin while wiring or using Wire Tool
+    if ((wireMode || wiringFromRef) && hoveredRef) {
+      const hp = resolvePinWorldPos(hoveredRef, selectedBoard, state.components, state.definitions);
+      if (hp) {
+        const label = formatPinRefLabel(hoveredRef);
+        ctx.save();
+        ctx.font = 'bold 9.5px "JetBrains Mono", monospace';
+        const padX = 6;
+        const textW = ctx.measureText(label).width;
+        const boxW = textW + padX * 2;
+        const boxH = 16;
+        const bx = hp[0] - boxW / 2;
+        const by = hp[1] - 24;
+        ctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+        ctx.strokeStyle = selectedWireColor;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, boxW, boxH, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isDark ? '#f8fafc' : '#0f172a';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, hp[0], by + boxH / 2);
+        ctx.restore();
       }
     }
 
@@ -556,13 +1089,163 @@ export const Simulator2DCanvas: React.FC = () => {
       );
     }
 
+    // Live drag-to-breadboard snap alignment indicators (crosshairs, hole rings, & coordinate badge)
+    if (activeSnapPreview) {
+      ctx.save();
+      if (activeSnapPreview.snappedToHoles && activeSnapPreview.pinAlignments.length > 0) {
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1 / Math.max(0.5, zoom);
+        ctx.strokeStyle = 'rgba(20, 184, 166, 0.35)';
+        for (const pa of activeSnapPreview.pinAlignments) {
+          ctx.beginPath();
+          ctx.moveTo(pa.x, BB_ORIGIN_Y + 10);
+          ctx.lineTo(pa.x, BB_ORIGIN_Y + BB_HEIGHT - 10);
+          ctx.moveTo(BB_ORIGIN_X + 8, pa.y);
+          ctx.lineTo(BB_ORIGIN_X + BB_WIDTH - 8, pa.y);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        for (const pa of activeSnapPreview.pinAlignments) {
+          ctx.beginPath();
+          ctx.arc(pa.x, pa.y, 5.8, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(20, 184, 166, 0.25)';
+          ctx.fill();
+          ctx.lineWidth = 1.6;
+          ctx.strokeStyle = '#14b8a6';
+          ctx.stroke();
+        }
+      }
+      const badgeLabel =
+        activeSnapPreview.pinAlignments.length > 0
+          ? activeSnapPreview.pinAlignments
+              .slice(0, 3)
+              .map((p) => `${p.pinName}:${p.holeLabel}`)
+              .join(' · ') + (activeSnapPreview.pinAlignments.length > 3 ? ' …' : '')
+          : 'Grid 16px';
+      ctx.font = 'bold 9.5px "JetBrains Mono", monospace';
+      const tw = ctx.measureText(badgeLabel).width;
+      const bw = tw + 12;
+      const bh = 16;
+      const bx = activeSnapPreview.x + activeSnapPreview.w / 2 - bw / 2;
+      const by = activeSnapPreview.y - 24;
+      ctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+      ctx.strokeStyle = activeSnapPreview.snappedToHoles ? '#14b8a6' : '#38bdf8';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = activeSnapPreview.snappedToHoles ? '#2dd4bf' : isDark ? '#e2e8f0' : '#0f172a';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(badgeLabel, activeSnapPreview.x + activeSnapPreview.w / 2, by + bh / 2);
+      ctx.restore();
+    }
+
+    // Live drag-and-drop preview from ComponentLibraryPane onto breadboard
+    if (dropPreview) {
+      const previewDef = state.definitions.find((d) => d.id === dropPreview.defId);
+      if (previewDef) {
+        if (dropPreview.pinAlignments.length > 0) {
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.lineWidth = 1 / Math.max(0.5, zoom);
+          ctx.strokeStyle = 'rgba(20, 184, 166, 0.32)';
+          for (const pa of dropPreview.pinAlignments) {
+            ctx.beginPath();
+            ctx.moveTo(pa.x, BB_ORIGIN_Y + 10);
+            ctx.lineTo(pa.x, BB_ORIGIN_Y + BB_HEIGHT - 10);
+            ctx.moveTo(BB_ORIGIN_X + 8, pa.y);
+            ctx.lineTo(BB_ORIGIN_X + BB_WIDTH - 8, pa.y);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+        for (const hRef of dropPreview.holeRefs) {
+          const h = getHoleByRef(hRef);
+          if (!h) continue;
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(h.x, h.y, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(20, 184, 166, 0.28)';
+          ctx.fill();
+          ctx.lineWidth = 1.6;
+          ctx.strokeStyle = '#14b8a6';
+          ctx.stroke();
+          ctx.restore();
+        }
+        const ghostComp: PlacedComponent = {
+          instanceId: '__drop_preview__',
+          defId: previewDef.id,
+          x: dropPreview.x,
+          y: dropPreview.y,
+          rotation: 0,
+          params: { ...previewDef.params },
+          runtimeState: defaultRuntimeState(previewDef.params),
+        };
+        ctx.save();
+        ctx.globalAlpha = 0.72;
+        drawPlacedComponent(
+          ctx,
+          ghostComp,
+          previewDef,
+          false,
+          state.netlist,
+          null,
+          null,
+          () => setSvgTick((n) => n + 1)
+        );
+        ctx.globalAlpha = 0.95;
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.8 / Math.max(0.5, zoom);
+        ctx.strokeStyle = dropPreview.snapped ? '#14b8a6' : '#38bdf8';
+        ctx.strokeRect(
+          dropPreview.x - 3,
+          dropPreview.y - 3,
+          previewDef.width + 6,
+          previewDef.height + 6
+        );
+        if (dropPreview.pinAlignments.length > 0) {
+          const dropLabel =
+            dropPreview.pinAlignments
+              .slice(0, 3)
+              .map((p) => `${p.pinName}:${p.holeLabel}`)
+              .join(' · ') + (dropPreview.pinAlignments.length > 3 ? ' …' : '');
+          ctx.setLineDash([]);
+          ctx.font = 'bold 9.5px "JetBrains Mono", monospace';
+          const tw = ctx.measureText(dropLabel).width;
+          const bw = tw + 12;
+          const bh = 16;
+          const bx = dropPreview.x + previewDef.width / 2 - bw / 2;
+          const by = dropPreview.y - 24;
+          ctx.fillStyle = isDark ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+          ctx.strokeStyle = '#14b8a6';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, bw, bh, 4);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#2dd4bf';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(dropLabel, dropPreview.x + previewDef.width / 2, by + bh / 2);
+        }
+        ctx.restore();
+      }
+    }
+
     ctx.restore();
   }, [
     activeHandle,
+    activeSnapPreview,
     autoConnectMode,
     canvasSize,
+    componentLabelMap,
+    dropPreview,
+    formatPinRefLabel,
     hoveredHandle,
     hoveredRef,
+    hoveredWireId,
     pan,
     previewAutoRoute,
     pulsePhase,
@@ -571,15 +1254,24 @@ export const Simulator2DCanvas: React.FC = () => {
     selectedComp,
     selectedCompId,
     selectedDef,
+    selectedNoteId,
+    selectedWire,
     selectedWireColor,
     selectedWireId,
+    snapGridEnabled,
+    state.breadboardColor,
     state.components,
     state.definitions,
+    state.lang,
     state.netlist,
+    state.notes,
     state.pinStates,
+    state.showComponentLabels,
     state.theme,
     state.wires,
     svgTick,
+    wireMode,
+    wiringCursorWorld,
     wiringFromRef,
     zoom,
   ]);
@@ -628,6 +1320,185 @@ export const Simulator2DCanvas: React.FC = () => {
     }
   }, [updateComponentRuntime]);
 
+  // Non-passive wheel zoom-to-cursor & Spacebar temporary pan
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      userAdjustedViewRef.current = true;
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+
+      const deltaMultiplier = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.height : 1;
+      const rawDeltaY = e.deltaY * deltaMultiplier;
+      const rawDeltaX = e.deltaX * deltaMultiplier;
+
+      if (e.shiftKey && Math.abs(rawDeltaY) > 0 && !e.ctrlKey && !e.metaKey) {
+        const cur = viewRef.current;
+        const nextPan = {
+          x: cur.pan.x - (Math.abs(rawDeltaX) > 0 ? rawDeltaX : rawDeltaY),
+          y: cur.pan.y,
+        };
+        viewRef.current = { ...cur, pan: nextPan };
+        setPan(nextPan);
+        return;
+      }
+
+      const clampedDelta = Math.max(-240, Math.min(240, rawDeltaY));
+      if (Math.abs(clampedDelta) < 0.01) return;
+      const factor = Math.exp(-clampedDelta * 0.0018);
+      zoomAtScreenPoint(sx, sy, factor);
+    };
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', onWheel);
+  }, [zoomAtScreenPoint]);
+
+  useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      const tag = el.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (editingNoteId) {
+          e.preventDefault();
+          setEditingNoteId(null);
+          return;
+        }
+        if (noteMode) {
+          e.preventDefault();
+          setNoteMode(false);
+          return;
+        }
+        if (wiringFromRef) {
+          e.preventDefault();
+          setWiringFromRef(null);
+          setWiringCursorWorld(null);
+          return;
+        }
+        if (inspectorCallout) {
+          e.preventDefault();
+          setInspectorCallout(null);
+          return;
+        }
+        if (wireInspectorMode) {
+          e.preventDefault();
+          setWireInspectorMode(false);
+          setHoveredWireId(null);
+          return;
+        }
+        if (wireMode) {
+          e.preventDefault();
+          setWireMode(false);
+          return;
+        }
+      }
+
+      if (
+        !isEditableTarget(e.target) &&
+        !editingPropsCompId &&
+        !editingNoteId &&
+        !state.activeModal &&
+        !state.pendingUnsavedAction &&
+        !state.showKeyboardShortcuts &&
+        !state.showHardwareUpload
+      ) {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.repeat) {
+          const key = e.key.toLowerCase();
+          if (key === 'z' && !e.shiftKey) {
+            e.preventDefault();
+            undoCircuit();
+            return;
+          }
+          if ((key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey)) {
+            e.preventDefault();
+            redoCircuit();
+            return;
+          }
+        }
+
+        if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          if (selectedNoteId) {
+            e.preventDefault();
+            removeNote(selectedNoteId);
+            setSelectedNoteId(null);
+            return;
+          }
+          if (selectedCompId) {
+            e.preventDefault();
+            removeComponent(selectedCompId);
+            setSelectedCompId(null);
+            setShowCompMenu(false);
+            return;
+          }
+          if (selectedWireId) {
+            e.preventDefault();
+            removeWire(selectedWireId);
+            setSelectedWireId(null);
+            return;
+          }
+        }
+      }
+
+      if (e.code !== 'Space' || e.repeat) return;
+      if (isEditableTarget(e.target)) return;
+      if (!isPointerInsideCanvasRef.current && document.activeElement !== canvasRef.current) return;
+      e.preventDefault();
+      setSpacePanActive(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePanActive(false);
+      }
+    };
+    const onBlur = () => setSpacePanActive(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [
+    editingNoteId,
+    editingPropsCompId,
+    inspectorCallout,
+    noteMode,
+    redoCircuit,
+    removeComponent,
+    removeNote,
+    removeWire,
+    selectedCompId,
+    selectedNoteId,
+    selectedWireId,
+    state.activeModal,
+    state.pendingUnsavedAction,
+    state.showHardwareUpload,
+    state.showKeyboardShortcuts,
+    undoCircuit,
+    wireInspectorMode,
+    wireMode,
+    wiringFromRef,
+  ]);
+
+  const snapshotCurrentCircuit = useCallback(
+    () => ({
+      components: state.components.map((c) => ({
+        ...c,
+        params: { ...c.params },
+        runtimeState: { ...c.runtimeState },
+      })),
+      wires: state.wires.map((w) => ({ ...w })),
+      notes: state.notes.map((n) => ({ ...n })),
+    }),
+    [state.components, state.notes, state.wires]
+  );
+
   const handlePointerDown: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
     setContextMenu(null);
     if (e.button === 2 || pinchRef.current) return;
@@ -635,6 +1506,79 @@ export const Simulator2DCanvas: React.FC = () => {
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const [wx, wy] = screenToWorld(sx, sy);
+
+    if (e.button === 1 || panMode || spacePanActive) {
+      e.preventDefault();
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if unsupported
+      }
+      setIsPanning(true);
+      pointerDragRef.current = {
+        mode: 'PAN',
+        startScreenX: sx,
+        startScreenY: sy,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        moved: false,
+      };
+      return;
+    }
+
+    if (noteMode || wireInspectorMode) {
+      pointerDragRef.current = {
+        mode: 'NONE',
+        startScreenX: sx,
+        startScreenY: sy,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        moved: false,
+      };
+      return;
+    }
+
+    if (wireMode) {
+      const pinRef = findPinAtWorld(wx, wy);
+      if (pinRef) {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        pointerDragRef.current = {
+          mode: 'NONE',
+          startScreenX: sx,
+          startScreenY: sy,
+          startPanX: pan.x,
+          startPanY: pan.y,
+          moved: false,
+        };
+        return;
+      }
+    }
+
+    const noteResizeId = findNoteResizeHandleAtWorld(wx, wy);
+    if (noteResizeId && selectedNote) {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      pointerDragRef.current = {
+        mode: 'NOTE_RESIZE',
+        startScreenX: sx,
+        startScreenY: sy,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        noteId: selectedNote.id,
+        noteStartW: selectedNote.width,
+        noteStartH: selectedNote.height,
+        beforeCircuit: snapshotCurrentCircuit(),
+        moved: false,
+      };
+      return;
+    }
 
     const hitHandle = findSelectedHandleAtWorld(wx, wy);
     if (hitHandle && selectedComp && selectedDef) {
@@ -644,6 +1588,7 @@ export const Simulator2DCanvas: React.FC = () => {
       } catch {
         // ignore if unsupported
       }
+      const beforeCircuit = snapshotCurrentCircuit();
       setActiveHandle(hitHandle);
       if (hitHandle === 'rotate') {
         pointerDragRef.current = {
@@ -658,6 +1603,7 @@ export const Simulator2DCanvas: React.FC = () => {
           startAngleRad: Math.atan2(wy - handles.centerY, wx - handles.centerX),
           compStartRotation: selectedComp.rotation ?? 0,
           handleId: 'rotate',
+          beforeCircuit,
           moved: false,
         };
       } else {
@@ -673,16 +1619,42 @@ export const Simulator2DCanvas: React.FC = () => {
           startCornerDist: Math.max(8, Math.hypot(wx - handles.centerX, wy - handles.centerY)),
           compStartScale: selectedComp.scale ?? 1,
           handleId: hitHandle,
+          beforeCircuit,
           moved: false,
         };
       }
       return;
     }
 
+    const noteId = !wireMode ? findNoteAtWorld(wx, wy) : null;
+    if (noteId) {
+      const n = state.notes.find((item) => item.id === noteId);
+      if (n) {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        pointerDragRef.current = {
+          mode: 'NOTE',
+          startScreenX: sx,
+          startScreenY: sy,
+          startPanX: pan.x,
+          startPanY: pan.y,
+          noteId,
+          noteStartX: n.x,
+          noteStartY: n.y,
+          beforeCircuit: snapshotCurrentCircuit(),
+          moved: false,
+        };
+        return;
+      }
+    }
+
     const compId = findComponentAtWorld(wx, wy);
     const pinRef = findPinAtWorld(wx, wy);
 
-    if (compId && !pinRef) {
+    if (compId && !pinRef && !wireMode) {
       const comp = state.components.find((c) => c.instanceId === compId);
       const def = comp ? state.definitions.find((d) => d.id === comp.defId) : undefined;
       if (def?.model === 'pushbutton') {
@@ -707,6 +1679,7 @@ export const Simulator2DCanvas: React.FC = () => {
         compId,
         compStartX: comp?.x ?? 0,
         compStartY: comp?.y ?? 0,
+        beforeCircuit: snapshotCurrentCircuit(),
         moved: false,
       };
       return;
@@ -717,6 +1690,7 @@ export const Simulator2DCanvas: React.FC = () => {
     } catch {
       // ignore if unsupported
     }
+    setIsPanning(true);
     pointerDragRef.current = {
       mode: 'PAN',
       startScreenX: sx,
@@ -735,6 +1709,44 @@ export const Simulator2DCanvas: React.FC = () => {
     const [wx, wy] = screenToWorld(sx, sy);
 
     const drag = pointerDragRef.current;
+    if (drag.mode === 'NOTE_RESIZE' && drag.noteId) {
+      const dx = (sx - drag.startScreenX) / zoom;
+      const dy = (sy - drag.startScreenY) / zoom;
+      if (Math.hypot(sx - drag.startScreenX, sy - drag.startScreenY) > 2) {
+        drag.moved = true;
+      }
+      if (drag.moved) {
+        updateNote(
+          drag.noteId,
+          {
+            width: Math.max(92, Math.min(360, Math.round((drag.noteStartW ?? 148) + dx))),
+            height: Math.max(54, Math.min(280, Math.round((drag.noteStartH ?? 76) + dy))),
+          },
+          { skipHistory: true }
+        );
+      }
+      return;
+    }
+
+    if (drag.mode === 'NOTE' && drag.noteId) {
+      const dx = sx - drag.startScreenX;
+      const dy = sy - drag.startScreenY;
+      if (Math.hypot(dx, dy) > 4) {
+        drag.moved = true;
+      }
+      if (drag.moved) {
+        updateNote(
+          drag.noteId,
+          {
+            x: Math.round((drag.noteStartX ?? 0) + dx / zoom),
+            y: Math.round((drag.noteStartY ?? 0) + dy / zoom),
+          },
+          { skipHistory: true }
+        );
+      }
+      return;
+    }
+
     if (drag.mode === 'ROTATE' && drag.compId && drag.centerX !== undefined && drag.centerY !== undefined) {
       if (Math.hypot(sx - drag.startScreenX, sy - drag.startScreenY) > 3) {
         drag.moved = true;
@@ -751,7 +1763,7 @@ export const Simulator2DCanvas: React.FC = () => {
           nextDeg = nearest45 % 360;
         }
       }
-      transformComponent(drag.compId, { rotation: nextDeg });
+      transformComponent(drag.compId, { rotation: nextDeg }, { skipHistory: true });
       return;
     }
 
@@ -765,7 +1777,7 @@ export const Simulator2DCanvas: React.FC = () => {
       if (!e.altKey && Math.abs(nextScale - 1) <= 0.04) {
         nextScale = 1;
       }
-      transformComponent(drag.compId, { scale: nextScale });
+      transformComponent(drag.compId, { scale: nextScale }, { skipHistory: true });
       return;
     }
 
@@ -780,11 +1792,25 @@ export const Simulator2DCanvas: React.FC = () => {
         }
       }
       if (drag.moved) {
-        moveComponent(
-          drag.compId,
-          (drag.compStartX ?? 0) + dx / zoom,
-          (drag.compStartY ?? 0) + dy / zoom
-        );
+        const rawX = (drag.compStartX ?? 0) + dx / zoom;
+        const rawY = (drag.compStartY ?? 0) + dy / zoom;
+        const comp = state.components.find((c) => c.instanceId === drag.compId);
+        const def = comp ? state.definitions.find((d) => d.id === comp.defId) : undefined;
+        if (comp && def && snapGridEnabled && !e.altKey) {
+          const snap = snapComponentToBreadboardGrid({ ...comp, x: rawX, y: rawY }, def, 24);
+          moveComponent(drag.compId, snap.x, snap.y, { skipHistory: true });
+          setActiveSnapPreview({
+            x: snap.x,
+            y: snap.y,
+            w: def.width,
+            h: def.height,
+            snappedToHoles: snap.snappedToHoles,
+            pinAlignments: snap.pinAlignments,
+          });
+        } else {
+          moveComponent(drag.compId, rawX, rawY, { skipHistory: true });
+          setActiveSnapPreview(null);
+        }
       }
       return;
     }
@@ -796,15 +1822,32 @@ export const Simulator2DCanvas: React.FC = () => {
         userAdjustedViewRef.current = true;
       }
       if (drag.moved) {
-        setPan({ x: drag.startPanX + dx, y: drag.startPanY + dy });
+        const nextPan = { x: drag.startPanX + dx, y: drag.startPanY + dy };
+        viewRef.current = { zoom: viewRef.current.zoom, pan: nextPan };
+        setPan(nextPan);
       }
       return;
     }
 
-    const handle = findSelectedHandleAtWorld(wx, wy);
+    const noteResize = wireMode || noteMode || wireInspectorMode ? null : findNoteResizeHandleAtWorld(wx, wy);
+    setHoveredNoteResize(Boolean(noteResize));
+    const handle = wireMode || noteMode || wireInspectorMode || noteResize ? null : findSelectedHandleAtWorld(wx, wy);
     setHoveredHandle(handle);
-    const pin = handle ? null : findPinAtWorld(wx, wy);
+    const wireHover =
+      wireMode || wiringFromRef || noteMode || noteResize || handle
+        ? null
+        : findWireAtWorld(wx, wy);
+    setHoveredWireId(wireHover);
+    const pin =
+      handle || noteResize || noteMode || (wireInspectorMode && wireHover)
+        ? null
+        : findPinAtWorld(wx, wy);
     setHoveredRef(pin);
+    if (wiringFromRef) {
+      setWiringCursorWorld([wx, wy]);
+    } else if (wiringCursorWorld) {
+      setWiringCursorWorld(null);
+    }
   };
 
   const releaseCaptureSafe = (target: HTMLCanvasElement, pointerId: number) => {
@@ -820,7 +1863,13 @@ export const Simulator2DCanvas: React.FC = () => {
   const handlePointerCancel: React.PointerEventHandler<HTMLCanvasElement> = (e) => {
     releaseActivePushbutton();
     releaseCaptureSafe(e.currentTarget, e.pointerId);
+    const drag = pointerDragRef.current;
+    if (drag.moved && drag.beforeCircuit) {
+      pushCircuitUndoSnapshot(drag.beforeCircuit);
+    }
     setActiveHandle(null);
+    setActiveSnapPreview(null);
+    setIsPanning(false);
     pointerDragRef.current = {
       mode: 'NONE',
       startScreenX: 0,
@@ -842,45 +1891,151 @@ export const Simulator2DCanvas: React.FC = () => {
     const drag = pointerDragRef.current;
     pointerDragRef.current = { mode: 'NONE', startScreenX: 0, startScreenY: 0, startPanX: 0, startPanY: 0, moved: false };
     setActiveHandle(null);
+    setActiveSnapPreview(null);
+    setIsPanning(false);
     if (pinchRef.current) return;
+
+    if (drag.mode === 'NOTE_RESIZE' && drag.noteId) {
+      if (drag.moved && drag.beforeCircuit) {
+        pushCircuitUndoSnapshot(drag.beforeCircuit);
+      }
+      return;
+    }
+
+    if (drag.mode === 'NOTE' && drag.noteId) {
+      if (drag.moved && drag.beforeCircuit) {
+        pushCircuitUndoSnapshot(drag.beforeCircuit);
+      }
+      setSelectedNoteId(drag.noteId);
+      setSelectedCompId(null);
+      setSelectedWireId(null);
+      setShowCompMenu(false);
+      return;
+    }
 
     if (drag.mode === 'ROTATE' && drag.compId) {
       if (!drag.moved) {
         rotateComponent(drag.compId);
       } else {
-        transformComponent(drag.compId, { snapIfAligned: true });
+        transformComponent(
+          drag.compId,
+          { snapIfAligned: snapGridEnabled && !e.altKey },
+          { skipHistory: true }
+        );
+        if (drag.beforeCircuit) pushCircuitUndoSnapshot(drag.beforeCircuit);
       }
       return;
     }
 
     if (drag.mode === 'RESIZE' && drag.compId) {
       if (drag.moved) {
-        transformComponent(drag.compId, { snapIfAligned: true });
+        transformComponent(
+          drag.compId,
+          { snapIfAligned: snapGridEnabled && !e.altKey },
+          { skipHistory: true }
+        );
+        if (drag.beforeCircuit) pushCircuitUndoSnapshot(drag.beforeCircuit);
       }
       return;
     }
 
     if (drag.mode === 'COMP' && drag.moved && drag.compId) {
-      snapComponentToHole(drag.compId);
+      if (snapGridEnabled && !e.altKey) {
+        snapComponentToHole(drag.compId, { skipHistory: true });
+      }
+      if (drag.beforeCircuit) {
+        pushCircuitUndoSnapshot(drag.beforeCircuit);
+      }
       setSelectedCompId(drag.compId);
       setSelectedWireId(null);
+      setSelectedNoteId(null);
       return;
     }
 
     if (drag.moved) return;
 
-    // Treat as Tap / Click
-    const pinRef = findPinAtWorld(wx, wy);
-    if (pinRef) {
-      setProbedPinRef(pinRef);
-      if (!wiringFromRef) {
-        setWiringFromRef(pinRef);
-      } else if (wiringFromRef === pinRef) {
-        setWiringFromRef(null);
-      } else {
-        addWire(wiringFromRef, pinRef, selectedWireColor, { autoRoute: autoConnectMode });
-        setWiringFromRef(null);
+    if (noteMode) {
+      const id = addNote(wx - 74, wy - 38, '', 'AMBER');
+      setSelectedNoteId(id);
+      setSelectedCompId(null);
+      setSelectedWireId(null);
+      setShowCompMenu(false);
+      setEditingNoteId(id);
+      setEditingNoteDraft('');
+      if (!e.shiftKey) setNoteMode(false);
+      return;
+    }
+
+    // Wiring Inspector mode: clicking any wire highlights its trace in yellow and opens transient callout
+    if (wireInspectorMode) {
+      const inspectedWireId = findWireAtWorld(wx, wy);
+      if (inspectedWireId) {
+        setSelectedWireId(inspectedWireId);
+        setInspectorCallout({ wireId: inspectedWireId, worldX: wx, worldY: wy });
+        setSelectedCompId(null);
+        setSelectedNoteId(null);
+        setProbedPinRef(null);
+        setShowCompMenu(false);
+        return;
       }
+      const probed = findPinAtWorld(wx, wy);
+      if (probed) {
+        setProbedPinRef(probed);
+        setInspectorCallout(null);
+        setSelectedWireId(null);
+        return;
+      }
+      setInspectorCallout(null);
+      setSelectedWireId(null);
+      setSelectedCompId(null);
+      setSelectedNoteId(null);
+      setShowCompMenu(false);
+      return;
+    }
+
+    // Treat as Tap / Click
+    if (wireMode || wiringFromRef) {
+      const pinRef = findPinAtWorld(wx, wy);
+      if (pinRef) {
+        setProbedPinRef(pinRef);
+        setSelectedNoteId(null);
+        setSelectedWireId(null);
+        setInspectorCallout(null);
+        if (!wiringFromRef) {
+          setWiringFromRef(pinRef);
+          setWiringCursorWorld([wx, wy]);
+        } else if (wiringFromRef === pinRef) {
+          setWiringFromRef(null);
+          setWiringCursorWorld(null);
+        } else {
+          addWire(wiringFromRef, pinRef, selectedWireColor, { autoRoute: autoConnectMode });
+          setWiringFromRef(null);
+          setWiringCursorWorld(null);
+        }
+        return;
+      }
+    }
+
+    // In normal mode, let direct board/component pins match first, then wires on breadboard, then components, then empty holes
+    const directPinRef = findDirectPinAtWorld(wx, wy, 7.5, 6.8);
+    if (directPinRef) {
+      setProbedPinRef(directPinRef);
+      setSelectedNoteId(null);
+      setSelectedWireId(null);
+      setInspectorCallout(null);
+      setWiringFromRef(directPinRef);
+      setWiringCursorWorld([wx, wy]);
+      return;
+    }
+
+    const wireId = findWireAtWorld(wx, wy);
+    if (wireId) {
+      setSelectedWireId(wireId);
+      setInspectorCallout(null);
+      setSelectedCompId(null);
+      setSelectedNoteId(null);
+      setProbedPinRef(null);
+      setShowCompMenu(false);
       return;
     }
 
@@ -893,45 +2048,55 @@ export const Simulator2DCanvas: React.FC = () => {
       }
       setSelectedCompId(compId);
       setSelectedWireId(null);
+      setInspectorCallout(null);
+      setSelectedNoteId(null);
       setShowCompMenu(false);
       return;
     }
 
-    const wireId = findWireAtWorld(wx, wy);
-    if (wireId) {
-      setSelectedWireId(wireId);
-      setSelectedCompId(null);
+    const holePinRef = findPinAtWorld(wx, wy);
+    if (holePinRef) {
+      setProbedPinRef(holePinRef);
+      setSelectedNoteId(null);
+      setSelectedWireId(null);
+      setInspectorCallout(null);
+      setWiringFromRef(holePinRef);
+      setWiringCursorWorld([wx, wy]);
       return;
     }
 
     setSelectedCompId(null);
     setSelectedWireId(null);
+    setInspectorCallout(null);
+    setSelectedNoteId(null);
     setShowCompMenu(false);
   };
 
   const handleDoubleClick: React.MouseEventHandler<HTMLCanvasElement> = (e) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const [wx, wy] = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
-    const hitHandle = findSelectedHandleAtWorld(wx, wy);
-    if (!hitHandle || !selectedComp) return;
-    if (hitHandle === 'rotate') {
-      transformComponent(selectedComp.instanceId, { rotation: 0, snapIfAligned: true });
-    } else {
-      transformComponent(selectedComp.instanceId, { scale: 1, snapIfAligned: true });
+    const noteId = findNoteAtWorld(wx, wy);
+    if (noteId) {
+      openNoteEditor(noteId);
+      return;
     }
-  };
-
-  const handleWheel: React.WheelEventHandler<HTMLCanvasElement> = (e) => {
-    e.preventDefault();
-    userAdjustedViewRef.current = true;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-    const [wx, wy] = screenToWorld(sx, sy);
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    const nextZoom = Math.max(0.35, Math.min(3.2, zoom * factor));
-    setZoom(nextZoom);
-    setPan({ x: sx - wx * nextZoom, y: sy - wy * nextZoom });
+    const hitHandle = findSelectedHandleAtWorld(wx, wy);
+    if (hitHandle && selectedComp) {
+      if (hitHandle === 'rotate') {
+        transformComponent(selectedComp.instanceId, { rotation: 0, snapIfAligned: true });
+      } else {
+        transformComponent(selectedComp.instanceId, { scale: 1, snapIfAligned: true });
+      }
+      return;
+    }
+    const compId = findComponentAtWorld(wx, wy);
+    if (compId) {
+      setSelectedCompId(compId);
+      setSelectedWireId(null);
+      setSelectedNoteId(null);
+      setShowCompMenu(false);
+      setEditingPropsCompId(compId);
+    }
   };
 
   const handleTouchStart: React.TouchEventHandler<HTMLCanvasElement> = (e) => {
@@ -969,13 +2134,15 @@ export const Simulator2DCanvas: React.FC = () => {
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       const d = Math.hypot(dx, dy);
       const scale = d / Math.max(10, pinchRef.current.dist);
-      const nextZoom = Math.max(0.35, Math.min(3.2, pinchRef.current.zoom * scale));
+      const nextZoom = Math.max(0.3, Math.min(5.0, pinchRef.current.zoom * scale));
       const wx = (pinchRef.current.midX - pinchRef.current.panX) / pinchRef.current.zoom;
       const wy = (pinchRef.current.midY - pinchRef.current.panY) / pinchRef.current.zoom;
       const curMidX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
       const curMidY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
+      const nextPan = { x: curMidX - wx * nextZoom, y: curMidY - wy * nextZoom };
+      viewRef.current = { zoom: nextZoom, pan: nextPan };
       setZoom(nextZoom);
-      setPan({ x: curMidX - wx * nextZoom, y: curMidY - wy * nextZoom });
+      setPan(nextPan);
     }
   };
 
@@ -987,20 +2154,152 @@ export const Simulator2DCanvas: React.FC = () => {
 
   const handleContextMenu: React.MouseEventHandler<HTMLCanvasElement> = (e) => {
     e.preventDefault();
+    if (wiringFromRef) {
+      setWiringFromRef(null);
+      setWiringCursorWorld(null);
+      return;
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const [wx, wy] = screenToWorld(sx, sy);
-    const compId = findComponentAtWorld(wx, wy);
-    const wireId = compId ? undefined : findWireAtWorld(wx, wy) ?? undefined;
-    if (compId) {
+    const noteId = findNoteAtWorld(wx, wy) ?? undefined;
+    const compId = noteId ? undefined : findComponentAtWorld(wx, wy) ?? undefined;
+    const wireId = noteId || compId ? undefined : findWireAtWorld(wx, wy) ?? undefined;
+    if (noteId) {
+      setSelectedNoteId(noteId);
+      setSelectedCompId(null);
+      setSelectedWireId(null);
+    } else if (compId) {
       setSelectedCompId(compId);
       setSelectedWireId(null);
+      setSelectedNoteId(null);
     } else if (wireId) {
       setSelectedWireId(wireId);
       setSelectedCompId(null);
+      setSelectedNoteId(null);
     }
-    setContextMenu({ x: sx, y: sy, compId: compId ?? undefined, wireId });
+    setContextMenu({ x: sx, y: sy, worldX: wx, worldY: wy, compId, wireId, noteId });
+  };
+
+  const computeDropPreview = useCallback(
+    (defId: string, clientX: number, clientY: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (
+        clientX < rect.left ||
+        clientX > rect.right ||
+        clientY < rect.top ||
+        clientY > rect.bottom
+      ) {
+        return null;
+      }
+      const def = state.definitions.find((d) => d.id === defId);
+      if (!def) return null;
+      const [wx, wy] = screenToWorld(clientX - rect.left, clientY - rect.top);
+      const rawX = wx - def.width / 2;
+      const rawY = wy - def.height / 2;
+      let x = rawX;
+      let y = rawY;
+      let snapped = false;
+      const candidate: PlacedComponent = {
+        instanceId: '__drop_preview__',
+        defId,
+        x: rawX,
+        y: rawY,
+        rotation: 0,
+        params: { ...def.params },
+        runtimeState: defaultRuntimeState(def.params),
+      };
+      if (snapGridEnabled) {
+        const snap = snapComponentToBreadboardGrid(candidate, def, 28);
+        x = snap.x;
+        y = snap.y;
+        snapped = snap.snappedToHoles;
+        return {
+          defId,
+          x,
+          y,
+          snapped,
+          holeRefs: snap.matchedHoleRefs,
+          pinAlignments: snap.pinAlignments,
+        };
+      }
+      return { defId, x, y, snapped: false, holeRefs: [], pinAlignments: [] };
+    },
+    [screenToWorld, snapGridEnabled, state.definitions]
+  );
+
+  const commitPaletteDropAtClient = useCallback(
+    (defId: string, clientX: number, clientY: number) => {
+      setDropPreview(null);
+      setDraggingPaletteDefId(null);
+      const canvas = canvasRef.current;
+      if (!canvas) return false;
+      const rect = canvas.getBoundingClientRect();
+      if (
+        clientX < rect.left ||
+        clientX > rect.right ||
+        clientY < rect.top ||
+        clientY > rect.bottom
+      ) {
+        return false;
+      }
+      if (!state.definitions.some((d) => d.id === defId)) return false;
+      const [wx, wy] = screenToWorld(clientX - rect.left, clientY - rect.top);
+      const newId = addComponent(defId, {
+        worldX: wx,
+        worldY: wy,
+        snapToBreadboard: snapGridEnabled,
+      });
+      if (newId) {
+        setSelectedCompId(newId);
+        setSelectedWireId(null);
+        setShowCompMenu(false);
+      }
+      return true;
+    },
+    [addComponent, screenToWorld, snapGridEnabled, state.definitions]
+  );
+
+  const isComponentDragEvent = (dt: DataTransfer) =>
+    dt.types.includes('application/x-arduinosim-component') ||
+    (dt.types.includes('text/plain') && Boolean(draggingPaletteDefId)) ||
+    Boolean(draggingPaletteDefId);
+
+  const handleCanvasDragEnter: React.DragEventHandler<HTMLCanvasElement> = (e) => {
+    if (!isComponentDragEvent(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleCanvasDragOver: React.DragEventHandler<HTMLCanvasElement> = (e) => {
+    if (!isComponentDragEvent(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (draggingPaletteDefId) {
+      setDropPreview(computeDropPreview(draggingPaletteDefId, e.clientX, e.clientY));
+    }
+  };
+
+  const handleCanvasDragLeave: React.DragEventHandler<HTMLCanvasElement> = (e) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDropPreview(null);
+  };
+
+  const handleCanvasDrop: React.DragEventHandler<HTMLCanvasElement> = (e) => {
+    const droppedDefId =
+      e.dataTransfer.getData('application/x-arduinosim-component') ||
+      e.dataTransfer.getData('text/plain') ||
+      draggingPaletteDefId;
+    if (!droppedDefId) {
+      setDropPreview(null);
+      setDraggingPaletteDefId(null);
+      return;
+    }
+    e.preventDefault();
+    commitPaletteDropAtClient(droppedDefId, e.clientX, e.clientY);
   };
 
   const isMs = state.lang === 'ms';
@@ -1031,11 +2330,76 @@ export const Simulator2DCanvas: React.FC = () => {
           <span>{t.addComponent}</span>
         </button>
 
-        {/* Wire Colors & Auto-Connect Routing */}
+        {/* Visual Wire Tool, Colors & Auto-Connect Routing */}
         <div className="flex items-center gap-1 px-1.5 border-x border-[var(--ide-border-subtle)] shrink-0">
-          <Cable className="w-3.5 h-3.5 text-slate-400 mr-0.5" />
+          <button
+            type="button"
+            onClick={() => {
+              setWireMode((v) => {
+                const next = !v;
+                if (next) {
+                  setPanMode(false);
+                  setNoteMode(false);
+                  setWireInspectorMode(false);
+                  setInspectorCallout(null);
+                } else {
+                  setWiringFromRef(null);
+                  setWiringCursorWorld(null);
+                }
+                return next;
+              });
+            }}
+            aria-pressed={wireMode}
+            title={
+              isMs
+                ? 'Alat Wayar: klik dua lubang breadboard atau pin untuk melukis wayar berwarna'
+                : 'Wire Tool: click two breadboard holes or pins to create a colored wire'
+            }
+            className={`h-7 px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer border transition-colors ${
+              wireMode || wiringFromRef
+                ? 'bg-amber-500/20 border-amber-500 text-amber-600 dark:text-amber-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+          >
+            <Cable className="w-3.5 h-3.5" />
+            <span>{isMs ? 'Wayar' : 'Wire'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setWireInspectorMode((v) => {
+                const next = !v;
+                if (next) {
+                  setWireMode(false);
+                  setPanMode(false);
+                  setNoteMode(false);
+                  setWiringFromRef(null);
+                  setWiringCursorWorld(null);
+                } else {
+                  setInspectorCallout(null);
+                }
+                return next;
+              });
+            }}
+            aria-pressed={wireInspectorMode}
+            title={
+              isMs
+                ? 'Pemeriksa Wayar: klik mana-mana wayar untuk sorot laluan kuning dan lihat pin mula/tujuan serta koordinat'
+                : 'Wiring Inspector: click any wire to highlight its trace in yellow and inspect start/end pin coordinates & labels'
+            }
+            className={`h-7 px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer border transition-colors ${
+              wireInspectorMode
+                ? 'bg-yellow-400/20 border-yellow-400 text-yellow-600 dark:text-yellow-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-yellow-400'
+            }`}
+          >
+            <ScanSearch className="w-3.5 h-3.5" />
+            <span>{isMs ? 'Periksa Wayar' : 'Inspect'}</span>
+          </button>
+
           {WIRE_PALETTE.map((c) => {
-            const active = selectedWireColor === c.hex;
+            const active = selectedWireColor.toLowerCase() === c.hex.toLowerCase();
             return (
               <button
                 key={c.hex}
@@ -1050,6 +2414,23 @@ export const Simulator2DCanvas: React.FC = () => {
             );
           })}
 
+          <label
+            title={isMs ? 'Pilih warna wayar tersuai' : 'Custom wire color'}
+            className="w-4 h-4 rounded-full border border-[var(--ide-border-subtle)] overflow-hidden cursor-pointer shrink-0 flex items-center justify-center"
+            style={{
+              background:
+                'conic-gradient(#ef4444, #eab308, #22c55e, #3b82f6, #a855f7, #ef4444)',
+            }}
+          >
+            <input
+              type="color"
+              value={selectedWireColor}
+              onChange={(e) => setSelectedWireColor(e.target.value)}
+              aria-label={isMs ? 'Pilih warna wayar tersuai' : 'Custom wire color'}
+              className="opacity-0 w-full h-full cursor-pointer"
+            />
+          </label>
+
           <button
             type="button"
             onClick={() => setAutoConnectMode((v) => !v)}
@@ -1059,7 +2440,7 @@ export const Simulator2DCanvas: React.FC = () => {
                 ? 'Auto-Connect: klik dua pin untuk melukis wayar laluan pintar mengelak komponen'
                 : 'Auto-Connect: click two pins to draw an obstacle-avoiding routed wire'
             }
-            className={`ml-1.5 h-7 px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer border transition-colors ${
+            className={`ml-1 h-7 px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer border transition-colors ${
               autoConnectMode
                 ? 'bg-teal-500/20 border-teal-500 text-teal-600 dark:text-teal-300'
                 : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500'
@@ -1085,8 +2466,67 @@ export const Simulator2DCanvas: React.FC = () => {
           )}
         </div>
 
-        {/* Zoom 0.5x / 1x / 2x & Auto Fit / Center */}
+        {/* Pan Mode, Zoom Controls & Auto Fit / Center */}
         <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setPanMode((v) => {
+                const next = !v;
+                if (next) {
+                  setWireMode(false);
+                  setWireInspectorMode(false);
+                  setNoteMode(false);
+                  setInspectorCallout(null);
+                  setWiringFromRef(null);
+                  setWiringCursorWorld(null);
+                }
+                return next;
+              });
+            }}
+            aria-pressed={panMode}
+            title={
+              isMs
+                ? 'Mod Alih / Pan: seret di mana-mana kawasan breadboard (atau tahan Space / klik tengah tetikus)'
+                : 'Pan Mode: drag anywhere across breadboard & dense parts (or hold Space / middle-drag)'
+            }
+            className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+              panMode
+                ? 'bg-teal-500/20 border-teal-500 text-teal-600 dark:text-teal-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+          >
+            <Hand className="w-3.5 h-3.5" />
+            <span>{isMs ? 'Alih' : 'Pan'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => zoomAtScreenPoint(canvasSize.w / 2, canvasSize.h / 2, 0.85)}
+            title={isMs ? 'Zum keluar' : 'Zoom out'}
+            aria-label={isMs ? 'Zum keluar' : 'Zoom out'}
+            className="h-7 w-7 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500 flex items-center justify-center cursor-pointer"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+
+          <span
+            title={isMs ? 'Tahap zum semasa (tatal tetikus ke kursor)' : 'Current zoom (scroll wheel zooms to cursor)'}
+            className="h-7 px-1.5 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-mono-code text-slate-600 dark:text-slate-300 flex items-center"
+          >
+            {Math.round(zoom * 100)}%
+          </span>
+
+          <button
+            type="button"
+            onClick={() => zoomAtScreenPoint(canvasSize.w / 2, canvasSize.h / 2, 1.18)}
+            title={isMs ? 'Zum masuk' : 'Zoom in'}
+            aria-label={isMs ? 'Zum masuk' : 'Zoom in'}
+            className="h-7 w-7 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500 flex items-center justify-center cursor-pointer"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+
           {[0.5, 1, 2].map((mult) => (
             <button
               key={mult}
@@ -1117,6 +2557,101 @@ export const Simulator2DCanvas: React.FC = () => {
           </button>
         </div>
 
+        {/* Snap-to-Grid, Component Labels, Sticky Note & Breadboard Undo / Redo */}
+        <div className="flex items-center gap-1 px-1.5 border-l border-[var(--ide-border-subtle)] shrink-0">
+          <button
+            type="button"
+            onClick={() => setSnapGridEnabled((v) => !v)}
+            aria-pressed={snapGridEnabled}
+            title={
+              isMs
+                ? 'Grid Snap: sejajarkan komponen ke lubang breadboard (tahan Alt untuk alih bebas)'
+                : 'Snap to Breadboard Grid: align parts precisely to holes (hold Alt while dragging to bypass)'
+            }
+            className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+              snapGridEnabled
+                ? 'bg-teal-500/20 border-teal-500 text-teal-600 dark:text-teal-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+          >
+            <Grid3x3 className="w-3.5 h-3.5" />
+            <span>{isMs ? 'Snap' : 'Snap'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleComponentLabels}
+            aria-pressed={state.showComponentLabels}
+            title={
+              isMs
+                ? 'Tunjuk/sembunyi label auto komponen (cth. R1, LED1)'
+                : 'Toggle component auto-labels (e.g. R1, LED1)'
+            }
+            className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+              state.showComponentLabels
+                ? 'bg-teal-500/20 border-teal-500 text-teal-600 dark:text-teal-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+          >
+            <Tag className="w-3.5 h-3.5" />
+            <span>{isMs ? 'Label' : 'Labels'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setNoteMode((v) => {
+                const next = !v;
+                if (next) {
+                  setWireMode(false);
+                  setWireInspectorMode(false);
+                  setPanMode(false);
+                  setInspectorCallout(null);
+                  setWiringFromRef(null);
+                  setWiringCursorWorld(null);
+                }
+                return next;
+              });
+            }}
+            aria-pressed={noteMode}
+            title={
+              isMs
+                ? 'Tambah Nota Lekat: klik di mana-mana kawasan breadboard untuk menambah nota teks'
+                : 'Sticky Note Tool: click anywhere on the breadboard canvas to place a sticky note'
+            }
+            className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+              noteMode
+                ? 'bg-amber-400/25 border-amber-400 text-amber-600 dark:text-amber-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-amber-400'
+            }`}
+          >
+            <StickyNote className="w-3.5 h-3.5" />
+            <span>{isMs ? 'Nota' : 'Note'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={undoCircuit}
+            disabled={!canUndoCircuit}
+            title={isMs ? 'Buat Asal breadboard (Ctrl+Z)' : 'Undo breadboard action (Ctrl+Z)'}
+            aria-label={isMs ? 'Buat Asal breadboard' : 'Undo breadboard action'}
+            className="h-7 w-7 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center cursor-pointer"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={redoCircuit}
+            disabled={!canRedoCircuit}
+            title={isMs ? 'Buat Semula breadboard (Ctrl+Y)' : 'Redo breadboard action (Ctrl+Y)'}
+            aria-label={isMs ? 'Buat Semula breadboard' : 'Redo breadboard action'}
+            className="h-7 w-7 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center cursor-pointer"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
         {/* Gated Component Menu + Quick Paste */}
         {selectedComp && (
           <div className="relative shrink-0">
@@ -1130,6 +2665,18 @@ export const Simulator2DCanvas: React.FC = () => {
             </button>
             {showCompMenu && (
               <div className="absolute right-0 top-8 z-30 w-44 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-xl py-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingPropsCompId(selectedComp.instanceId);
+                    setShowCompMenu(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 font-semibold text-teal-600 dark:text-teal-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Sifat Komponen' : 'Properties'}</span>
+                </button>
+                <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
                 <button
                   type="button"
                   onClick={() => {
@@ -1236,7 +2783,29 @@ export const Simulator2DCanvas: React.FC = () => {
           </button>
         )}
 
-        <div className="ml-auto shrink-0">
+        <div className="ml-auto flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleExportCircuitPng()}
+            disabled={isExportingPng}
+            title={
+              isMs
+                ? 'Eksport litar breadboard semasa sebagai imej PNG'
+                : 'Export current breadboard circuit as PNG image'
+            }
+            className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
+              pngExportSuccess
+                ? 'bg-emerald-500/20 border-emerald-500 text-emerald-600 dark:text-emerald-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+          >
+            {pngExportSuccess ? (
+              <Check className="w-3.5 h-3.5" />
+            ) : (
+              <Camera className="w-3.5 h-3.5" />
+            )}
+            <span>{pngExportSuccess ? (isMs ? 'Dieksport' : 'Saved PNG') : 'PNG'}</span>
+          </button>
           <SimulatorMoreMenu />
         </div>
       </div>
@@ -1249,22 +2818,105 @@ export const Simulator2DCanvas: React.FC = () => {
         </div>
       )}
 
-      {wiringFromRef && (
+      {(wiringFromRef || wireMode) && (
         <div className="shrink-0 px-3 py-1 bg-amber-500/20 border-b border-amber-500/40 text-amber-600 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
-          <span>
-            {autoConnectMode
-              ? isMs
-                ? 'Auto-Sambung: klik pin kedua untuk laluan mengelak komponen'
-                : 'Auto-Connect: click destination pin to route wire cleanly'
-              : t.wiringActive}
-            : <strong className="font-mono-code">{wiringFromRef}</strong>
+          <span className="flex items-center gap-2 min-w-0 truncate">
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/40"
+              style={{ backgroundColor: selectedWireColor }}
+            />
+            {wiringFromRef ? (
+              <span className="truncate">
+                {autoConnectMode
+                  ? isMs
+                    ? 'Auto-Sambung: klik pin kedua untuk sambung wayar dari'
+                    : 'Auto-Connect: click destination point to wire from'
+                  : t.wiringActive}{' '}
+                <strong className="font-mono-code">{formatPinRefLabel(wiringFromRef)}</strong>
+                {hoveredRef && hoveredRef !== wiringFromRef ? (
+                  <>
+                    {' → '}
+                    <strong className="font-mono-code">{formatPinRefLabel(hoveredRef)}</strong>
+                  </>
+                ) : null}
+              </span>
+            ) : (
+              <span className="truncate">
+                {isMs
+                  ? 'Alat Wayar Aktif: klik mana-mana dua lubang breadboard atau pin untuk sambung wayar.'
+                  : 'Wire Tool Active: click any two breadboard holes or pins to create a colored wire.'}
+              </span>
+            )}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {wiringFromRef && (
+              <button
+                type="button"
+                onClick={() => {
+                  setWiringFromRef(null);
+                  setWiringCursorWorld(null);
+                }}
+                className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 font-semibold cursor-pointer"
+              >
+                {t.cancelWire}
+              </button>
+            )}
+            {wireMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  setWireMode(false);
+                  setWiringFromRef(null);
+                  setWiringCursorWorld(null);
+                }}
+                className="px-2 py-0.5 rounded bg-slate-900/20 hover:bg-slate-900/35 font-semibold cursor-pointer"
+              >
+                {isMs ? 'Selesai' : 'Done'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {wireInspectorMode && (
+        <div className="shrink-0 px-3 py-1 bg-yellow-400/15 border-b border-yellow-400/40 text-yellow-700 dark:text-yellow-300 text-xs flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2 truncate">
+            <ScanSearch className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              {isMs
+                ? 'Pemeriksa Wayar Aktif: klik mana-mana wayar untuk sorot laluan kuning dan papar koordinat pin mula & tujuan.'
+                : 'Wiring Inspector Active: click any wire to highlight its trace in yellow and inspect start/end pin coordinates.'}
+            </span>
           </span>
           <button
             type="button"
-            onClick={() => setWiringFromRef(null)}
-            className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 font-semibold cursor-pointer"
+            onClick={() => {
+              setWireInspectorMode(false);
+              setInspectorCallout(null);
+            }}
+            className="px-2 py-0.5 rounded bg-slate-900/20 hover:bg-slate-900/35 font-semibold cursor-pointer shrink-0"
           >
-            {t.cancelWire}
+            {isMs ? 'Selesai' : 'Done'}
+          </button>
+        </div>
+      )}
+
+      {noteMode && (
+        <div className="shrink-0 px-3 py-1 bg-amber-400/20 border-b border-amber-400/40 text-amber-700 dark:text-amber-300 text-xs flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2 truncate">
+            <StickyNote className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              {isMs
+                ? 'Alat Nota Aktif: klik di mana-mana kanvas untuk meletakkan nota lekat (tahan Shift untuk banyak nota).'
+                : 'Note Tool Active: click anywhere on the canvas to drop a sticky note (hold Shift for multiple).'}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setNoteMode(false)}
+            className="px-2 py-0.5 rounded bg-slate-900/20 hover:bg-slate-900/35 font-semibold cursor-pointer shrink-0"
+          >
+            {isMs ? 'Batal' : 'Cancel'}
           </button>
         </div>
       )}
@@ -1307,41 +2959,75 @@ export const Simulator2DCanvas: React.FC = () => {
       <div ref={containerRef} className="relative flex-1 min-h-0 overflow-hidden">
         <canvas
           ref={canvasRef}
+          tabIndex={0}
+          onMouseDown={(e) => {
+            if (e.button === 1) e.preventDefault();
+          }}
+          onPointerEnter={() => {
+            isPointerInsideCanvasRef.current = true;
+          }}
+          onPointerLeave={() => {
+            isPointerInsideCanvasRef.current = false;
+            setWiringCursorWorld(null);
+          }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
           onDoubleClick={handleDoubleClick}
-          onWheel={handleWheel}
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
           onTouchCancel={handleTouchEnd}
           onContextMenu={handleContextMenu}
-          className={`w-full h-full block touch-none ${
-            activeHandle === 'rotate' || hoveredHandle === 'rotate'
+          onDragEnter={handleCanvasDragEnter}
+          onDragOver={handleCanvasDragOver}
+          onDragLeave={handleCanvasDragLeave}
+          onDrop={handleCanvasDrop}
+          className={`w-full h-full block touch-none focus:outline-none ${
+            isPanning
+              ? 'cursor-grabbing'
+              : panMode || spacePanActive
+              ? 'cursor-grab'
+              : hoveredNoteResize
+              ? 'cursor-nwse-resize'
+              : activeHandle === 'rotate' || hoveredHandle === 'rotate'
               ? 'cursor-grab'
               : activeHandle === 'nw' || activeHandle === 'se' || hoveredHandle === 'nw' || hoveredHandle === 'se'
               ? 'cursor-nwse-resize'
               : activeHandle === 'ne' || activeHandle === 'sw' || hoveredHandle === 'ne' || hoveredHandle === 'sw'
               ? 'cursor-nesw-resize'
-              : hoveredRef
+              : hoveredRef || (wireInspectorMode && hoveredWireId)
               ? 'cursor-pointer'
+              : wireInspectorMode
+              ? 'cursor-crosshair'
               : 'cursor-crosshair'
           }`}
         />
 
         {/* Desktop Right-Click Context Menu */}
-        {contextMenu && (contextMenu.compId || contextMenu.wireId) && (
+        {contextMenu && (
           <div
             style={{
-              left: Math.max(8, Math.min(contextMenu.x, Math.max(8, canvasSize.w - 170))),
-              top: Math.max(8, Math.min(contextMenu.y, Math.max(8, canvasSize.h - 170))),
+              left: Math.max(8, Math.min(contextMenu.x, Math.max(8, canvasSize.w - 185))),
+              top: Math.max(8, Math.min(contextMenu.y, Math.max(8, canvasSize.h - 190))),
             }}
-            className="absolute z-30 w-40 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-xl py-1 text-xs"
+            className="absolute z-30 w-44 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-xl py-1 text-xs"
           >
             {contextMenu.compId && (
               <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingPropsCompId(contextMenu.compId!);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left font-semibold text-teal-600 dark:text-teal-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-1.5"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Sifat...' : 'Properties...'}</span>
+                </button>
+                <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
                 <button
                   type="button"
                   onClick={() => {
@@ -1399,29 +3085,419 @@ export const Simulator2DCanvas: React.FC = () => {
                 {t.deleteWire}
               </button>
             )}
+            {contextMenu.noteId && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = contextMenu.noteId!;
+                    setContextMenu(null);
+                    openNoteEditor(id);
+                  }}
+                  className="w-full px-3 py-1.5 text-left font-semibold text-amber-600 dark:text-amber-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-1.5"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Edit Nota' : 'Edit Note'}</span>
+                </button>
+                <div className="px-3 py-1.5 flex items-center gap-1.5">
+                  {STICKY_NOTE_COLOR_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={isMs ? opt.labelMs : opt.labelEn}
+                      onClick={() => {
+                        updateNote(contextMenu.noteId!, { color: opt.id });
+                        setContextMenu(null);
+                      }}
+                      style={{ backgroundColor: opt.bgHex, borderColor: opt.borderHex }}
+                      className="w-4 h-4 rounded-full border cursor-pointer hover:scale-110 transition-transform"
+                    />
+                  ))}
+                </div>
+                <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    removeNote(contextMenu.noteId!);
+                    setSelectedNoteId(null);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                >
+                  {isMs ? 'Padam Nota' : 'Delete Note'}
+                </button>
+              </>
+            )}
+            {!contextMenu.compId && !contextMenu.wireId && !contextMenu.noteId && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = addNote(contextMenu.worldX - 74, contextMenu.worldY - 38, '', 'AMBER');
+                    setContextMenu(null);
+                    setSelectedNoteId(id);
+                    setEditingNoteId(id);
+                    setEditingNoteDraft('');
+                  }}
+                  className="w-full px-3 py-1.5 text-left font-semibold text-amber-600 dark:text-amber-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-1.5"
+                >
+                  <StickyNote className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Tambah Nota Di Sini' : 'Add Sticky Note Here'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    void handleExportCircuitPng();
+                  }}
+                  className="w-full px-3 py-1.5 text-left font-medium text-teal-600 dark:text-teal-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-1.5"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Eksport Litar (PNG)' : 'Export Circuit (PNG)'}</span>
+                </button>
+              </>
+            )}
           </div>
         )}
 
-        {/* Selected Wire Quick Bar */}
-        {selectedWireId && (
+        {/* Selected Wire Origin -> Destination Quick Bar */}
+        {selectedWire && !inspectorCallout && (() => {
+          const fromLabel = formatPinRefLabel(selectedWire.fromRef);
+          const toLabel = formatPinRefLabel(selectedWire.toRef);
+          const netInfo = state.netlist.getRefInfo(selectedWire.fromRef);
+          return (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[94%] flex flex-wrap items-center justify-center gap-2 px-3 py-1.5 rounded-full bg-[var(--ide-panel-surface)] border border-yellow-400/60 shadow-lg text-xs">
+              <span
+                className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/40"
+                style={{ backgroundColor: selectedWire.color }}
+              />
+              <span className="flex items-center gap-1.5 min-w-0">
+                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                  {isMs ? 'Dari:' : 'From:'}
+                </span>
+                <strong className="font-mono-code text-slate-900 dark:text-slate-100 truncate">
+                  {fromLabel}
+                </strong>
+                <span className="text-yellow-500 font-bold">→</span>
+                <span className="text-sky-600 dark:text-sky-400 font-semibold">
+                  {isMs ? 'Ke:' : 'To:'}
+                </span>
+                <strong className="font-mono-code text-slate-900 dark:text-slate-100 truncate">
+                  {toLabel}
+                </strong>
+              </span>
+              {netInfo.connected && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full font-mono-code text-[10px] font-semibold ${
+                    netInfo.shortCircuit
+                      ? 'bg-rose-500/20 text-rose-500'
+                      : 'bg-teal-500/15 text-teal-600 dark:text-teal-300'
+                  }`}
+                >
+                  {netInfo.shortCircuit
+                    ? 'SHORT!'
+                    : netInfo.voltage !== null
+                    ? `${netInfo.voltage.toFixed(1)}V`
+                    : netInfo.netId}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  removeWire(selectedWire.id);
+                  setSelectedWireId(null);
+                }}
+                className="px-2 py-0.5 rounded-full bg-rose-500 hover:bg-rose-400 text-white font-semibold cursor-pointer"
+              >
+                {t.deleteWire}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedWireId(null)}
+                aria-label={isMs ? 'Tutup info wayar' : 'Close wire info'}
+                className="px-1.5 py-0.5 rounded-full hover:bg-slate-200/70 dark:hover:bg-slate-800/70 text-slate-400 font-bold cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+          );
+        })()}
+
+        {/* Transient Wiring Inspector Callout Overlay */}
+        {inspectorCallout && (() => {
+          const w = state.wires.find((item) => item.id === inspectorCallout.wireId);
+          if (!w) return null;
+          const fromDesc = describeWireEndpoint(w.fromRef);
+          const toDesc = describeWireEndpoint(w.toRef);
+          const netInfo = state.netlist.getRefInfo(w.fromRef);
+          const screenX = inspectorCallout.worldX * zoom + pan.x;
+          const screenY = inspectorCallout.worldY * zoom + pan.y;
+          const cardW = 286;
+          const cardH = 200;
+          const left = Math.max(10, Math.min(screenX + 12, Math.max(10, canvasSize.w - cardW - 10)));
+          const top = Math.max(10, Math.min(screenY - cardH / 2, Math.max(10, canvasSize.h - cardH - 10)));
+
+          return (
+            <div
+              style={{ left, top, width: cardW }}
+              onClick={(e) => e.stopPropagation()}
+              className="absolute z-40 rounded-xl border border-yellow-400/75 bg-[var(--ide-panel-surface)] shadow-2xl overflow-hidden text-xs"
+            >
+              <div className="px-3 py-2 flex items-center justify-between gap-2 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ScanSearch className="w-3.5 h-3.5 text-yellow-400 shrink-0" />
+                  <span
+                    className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/40"
+                    style={{ backgroundColor: w.color }}
+                  />
+                  <span className="font-bold truncate">
+                    {isMs ? 'Pemeriksa Wayar' : 'Wiring Inspector'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono-code text-[10px] font-semibold ${
+                      netInfo.shortCircuit
+                        ? 'bg-rose-500/20 text-rose-500'
+                        : netInfo.connected
+                        ? 'bg-teal-500/15 text-teal-600 dark:text-teal-300'
+                        : 'bg-slate-500/15 text-slate-400'
+                    }`}
+                  >
+                    {netInfo.shortCircuit
+                      ? 'SHORT!'
+                      : netInfo.connected
+                      ? netInfo.voltage !== null
+                        ? `${netInfo.voltage.toFixed(1)}V · ${netInfo.netId}`
+                        : netInfo.netId
+                      : 'NC'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorCallout(null)}
+                    aria-label={isMs ? 'Tutup panggilan' : 'Close callout'}
+                    className="w-5 h-5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800/70 text-slate-400 font-bold flex items-center justify-center cursor-pointer"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-2.5 space-y-2">
+                <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/8 px-2.5 py-1.5 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                      {isMs ? 'Mula (Asal)' : 'Start Pin'}
+                    </span>
+                    <span className="font-mono-code text-[10px] text-slate-500 dark:text-slate-400">
+                      {fromDesc.coords}
+                    </span>
+                  </div>
+                  <div className="font-mono-code font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {fromDesc.title}
+                  </div>
+                  <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                    {fromDesc.subtitle}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-sky-500/35 bg-sky-500/8 px-2.5 py-1.5 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">
+                      {isMs ? 'Tujuan (Akhir)' : 'End Pin'}
+                    </span>
+                    <span className="font-mono-code text-[10px] text-slate-500 dark:text-slate-400">
+                      {toDesc.coords}
+                    </span>
+                  </div>
+                  <div className="font-mono-code font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {toDesc.title}
+                  </div>
+                  <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                    {toDesc.subtitle}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      removeWire(w.id);
+                      setInspectorCallout(null);
+                      setSelectedWireId(null);
+                    }}
+                    className="px-2 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 font-semibold cursor-pointer flex items-center gap-1"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>{t.deleteWire}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorCallout(null)}
+                    className="px-2.5 py-1 rounded-md bg-yellow-400/20 hover:bg-yellow-400/30 text-yellow-700 dark:text-yellow-300 font-semibold cursor-pointer"
+                  >
+                    {isMs ? 'Tutup' : 'Close'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Selected Sticky Note Quick Bar */}
+        {selectedNote && !editingNote && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] shadow-lg text-xs">
-            <span className="font-mono-code">Wire #{selectedWireId.slice(-4)}</span>
+            <StickyNote className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <div className="flex items-center gap-1">
+              {STICKY_NOTE_COLOR_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  title={isMs ? opt.labelMs : opt.labelEn}
+                  onClick={() => updateNote(selectedNote.id, { color: opt.id })}
+                  style={{ backgroundColor: opt.bgHex, borderColor: opt.borderHex }}
+                  className={`w-3.5 h-3.5 rounded-full border cursor-pointer ${
+                    selectedNote.color === opt.id ? 'ring-2 ring-teal-400 scale-110' : 'opacity-85 hover:opacity-100'
+                  }`}
+                />
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => openNoteEditor(selectedNote.id)}
+              className="px-2 py-0.5 rounded-full bg-teal-600 hover:bg-teal-500 text-white font-semibold cursor-pointer flex items-center gap-1"
+            >
+              <Pencil className="w-3 h-3" />
+              <span>{isMs ? 'Edit' : 'Edit'}</span>
+            </button>
             <button
               type="button"
               onClick={() => {
-                removeWire(selectedWireId);
-                setSelectedWireId(null);
+                removeNote(selectedNote.id);
+                setSelectedNoteId(null);
               }}
               className="px-2 py-0.5 rounded-full bg-rose-500 text-white font-semibold cursor-pointer"
             >
-              {t.deleteWire}
+              {isMs ? 'Padam' : 'Delete'}
             </button>
+          </div>
+        )}
+
+        {/* Inline Floating Sticky Note Editor */}
+        {editingNote && (
+          <div
+            style={{
+              left: Math.max(
+                10,
+                Math.min(
+                  editingNote.x * zoom + pan.x,
+                  Math.max(10, canvasSize.w - 256)
+                )
+              ),
+              top: Math.max(
+                10,
+                Math.min(
+                  editingNote.y * zoom + pan.y,
+                  Math.max(10, canvasSize.h - 190)
+                )
+              ),
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="absolute z-40 w-60 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-2xl overflow-hidden text-xs"
+          >
+            <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
+              <div className="flex items-center gap-1.5">
+                <StickyNote className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span className="font-semibold text-[11px]">
+                  {isMs ? 'Nota Lekat' : 'Sticky Note'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1">
+                {STICKY_NOTE_COLOR_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    title={isMs ? opt.labelMs : opt.labelEn}
+                    onClick={() => updateNote(editingNote.id, { color: opt.id })}
+                    style={{ backgroundColor: opt.bgHex, borderColor: opt.borderHex }}
+                    className={`w-3.5 h-3.5 rounded-full border cursor-pointer ${
+                      editingNote.color === opt.id ? 'ring-2 ring-teal-400 scale-110' : 'opacity-85 hover:opacity-100'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+            <div className="p-2.5 space-y-2">
+              <textarea
+                autoFocus
+                rows={4}
+                value={editingNoteDraft}
+                onChange={(e) => setEditingNoteDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    commitNoteEditor();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setEditingNoteId(null);
+                  }
+                }}
+                placeholder={
+                  isMs
+                    ? 'Catat sambungan pin, voltan, atau logik litar...'
+                    : 'Document circuit connections, pinouts, or logic...'
+                }
+                className="w-full rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-2 text-xs text-slate-900 dark:text-slate-100 resize-y focus:outline-none focus:border-teal-500"
+              />
+              <div className="flex items-center justify-between gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    removeNote(editingNote.id);
+                    setEditingNoteId(null);
+                    setSelectedNoteId(null);
+                  }}
+                  className="px-2 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 font-semibold cursor-pointer flex items-center gap-1"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>{isMs ? 'Padam' : 'Delete'}</span>
+                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEditingNoteId(null)}
+                    className="px-2 py-1 rounded-md bg-slate-200/70 dark:bg-slate-800/70 text-[11px] cursor-pointer"
+                  >
+                    {isMs ? 'Batal' : 'Cancel'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={commitNoteEditor}
+                    className="px-2.5 py-1 rounded-md bg-teal-600 hover:bg-teal-500 text-white font-semibold cursor-pointer"
+                  >
+                    {isMs ? 'Simpan' : 'Save'}
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
         {/* Searchable Component Library Pane with Live Artwork Preview */}
         {showPalette && (
-          <ComponentLibraryPane onClose={() => setShowPalette(false)} />
+          <ComponentLibraryPane
+            onClose={() => setShowPalette(false)}
+            onDragComponentChange={(defId) => {
+              setDraggingPaletteDefId(defId);
+              if (!defId) setDropPreview(null);
+            }}
+            onTouchDragMove={(defId, cx, cy) => {
+              setDropPreview(computeDropPreview(defId, cx, cy));
+            }}
+            onTouchDragDrop={(defId, cx, cy) => {
+              commitPaletteDropAtClient(defId, cx, cy);
+            }}
+          />
         )}
       </div>
 
@@ -1459,6 +3535,14 @@ export const Simulator2DCanvas: React.FC = () => {
                   <span>{isMs ? 'Set Semula' : 'Reset'}</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setEditingPropsCompId(selectedComp.instanceId)}
+                className="px-2 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3 h-3" />
+                <span>{isMs ? 'Sifat' : 'Properties'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => rotateComponent(selectedComp.instanceId)}
@@ -1828,6 +3912,17 @@ export const Simulator2DCanvas: React.FC = () => {
       )}
 
       <SimulationTransportBar />
+
+      {editingPropsCompId && (
+        <ComponentPropertiesModal
+          componentId={editingPropsCompId}
+          onClose={() => setEditingPropsCompId(null)}
+          onDeleted={() => {
+            setSelectedCompId(null);
+            setEditingPropsCompId(null);
+          }}
+        />
+      )}
     </div>
   );
 };

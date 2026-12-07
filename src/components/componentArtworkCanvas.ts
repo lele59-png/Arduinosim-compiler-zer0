@@ -16,11 +16,15 @@ import {
 } from '../sim/breadboardLayout';
 import type { BoardPinElectricalState, NetlistResult } from '../sim/netlistSolver';
 import { samplePointAlongPolyline, type Point2D } from '../sim/wireRouter';
-import type {
-  BoardDefinition,
-  ComponentDefinition,
-  PlacedComponent,
-  WireConnection,
+import {
+  STICKY_NOTE_COLOR_OPTIONS,
+  type BoardDefinition,
+  type BreadboardColor,
+  type CircuitNote,
+  type ComponentDefinition,
+  type ComponentParams,
+  type PlacedComponent,
+  type WireConnection,
 } from '../types/models';
 
 export function parseHexColor(hex?: string | null, fallback = '#22c55e'): string {
@@ -105,17 +109,83 @@ function roundRect(
   ctx.closePath();
 }
 
+const BB_2D_PALETTES: Record<
+  BreadboardColor,
+  {
+    bodyDark: string;
+    bodyLight: string;
+    borderDark: string;
+    borderLight: string;
+    ravine: string;
+    label: string;
+    holeFill: string;
+    holeRim?: string;
+    redRail: string;
+    blueRail: string;
+  }
+> = {
+  WHITE: {
+    bodyDark: '#e6e8ec',
+    bodyLight: '#f8fafc',
+    borderDark: '#94a3b8',
+    borderLight: '#cbd5e1',
+    ravine: '#cbd5e1',
+    label: '#64748b',
+    holeFill: '#1e293b',
+    redRail: '#ef4444',
+    blueRail: '#3b82f6',
+  },
+  BLACK: {
+    bodyDark: '#181c24',
+    bodyLight: '#222733',
+    borderDark: '#475569',
+    borderLight: '#64748b',
+    ravine: '#0b0f17',
+    label: '#94a3b8',
+    holeFill: '#05070b',
+    holeRim: 'rgba(148, 163, 184, 0.25)',
+    redRail: '#f87171',
+    blueRail: '#60a5fa',
+  },
+  BLUE: {
+    bodyDark: '#1b3b6f',
+    bodyLight: '#1e4280',
+    borderDark: '#60a5fa',
+    borderLight: '#3b82f6',
+    ravine: '#11264a',
+    label: '#bfdbfe',
+    holeFill: '#091529',
+    holeRim: 'rgba(191, 219, 254, 0.22)',
+    redRail: '#fb7185',
+    blueRail: '#7dd3fc',
+  },
+  GREEN: {
+    bodyDark: '#164e34',
+    bodyLight: '#195a3c',
+    borderDark: '#4ade80',
+    borderLight: '#22c55e',
+    ravine: '#0d3322',
+    label: '#bbf7d0',
+    holeFill: '#071c12',
+    holeRim: 'rgba(187, 247, 208, 0.22)',
+    redRail: '#f87171',
+    blueRail: '#60a5fa',
+  },
+};
+
 export function drawBreadboardSurface(
   ctx: CanvasRenderingContext2D,
   isDark: boolean,
   hoveredHoleRef: string | null,
   activeWireFromRef: string | null,
-  netlist: NetlistResult
+  netlist: NetlistResult,
+  breadboardColor: BreadboardColor = 'WHITE'
 ): void {
   const bx = BB_ORIGIN_X;
   const by = BB_ORIGIN_Y;
   const bw = BB_WIDTH;
   const bh = BB_HEIGHT;
+  const pal = BB_2D_PALETTES[breadboardColor] ?? BB_2D_PALETTES.WHITE;
 
   // Drop shadow + board body
   ctx.save();
@@ -123,11 +193,11 @@ export function drawBreadboardSurface(
   roundRect(ctx, bx + 3, by + 5, bw, bh, 12);
   ctx.fill();
 
-  ctx.fillStyle = isDark ? '#e6e8ec' : '#f8fafc';
+  ctx.fillStyle = isDark ? pal.bodyDark : pal.bodyLight;
   roundRect(ctx, bx, by, bw, bh, 12);
   ctx.fill();
 
-  ctx.strokeStyle = isDark ? '#94a3b8' : '#cbd5e1';
+  ctx.strokeStyle = isDark ? pal.borderDark : pal.borderLight;
   ctx.lineWidth = 1.5;
   roundRect(ctx, bx, by, bw, bh, 12);
   ctx.stroke();
@@ -139,7 +209,7 @@ export function drawBreadboardSurface(
   const botBlueY = by + 256;
 
   ctx.lineWidth = 2;
-  ctx.strokeStyle = '#ef4444';
+  ctx.strokeStyle = pal.redRail;
   ctx.beginPath();
   ctx.moveTo(bx + 14, topRedY);
   ctx.lineTo(bx + bw - 14, topRedY);
@@ -147,7 +217,7 @@ export function drawBreadboardSurface(
   ctx.lineTo(bx + bw - 14, botRedY);
   ctx.stroke();
 
-  ctx.strokeStyle = '#3b82f6';
+  ctx.strokeStyle = pal.blueRail;
   ctx.beginPath();
   ctx.moveTo(bx + 14, topBlueY);
   ctx.lineTo(bx + bw - 14, topBlueY);
@@ -158,15 +228,15 @@ export function drawBreadboardSurface(
   // + / - labels on rails
   ctx.font = 'bold 9px "JetBrains Mono", monospace';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#ef4444';
+  ctx.fillStyle = pal.redRail;
   ctx.fillText('+', bx + 5, by + 14);
   ctx.fillText('+', bx + 5, by + 234);
-  ctx.fillStyle = '#2563eb';
+  ctx.fillStyle = pal.blueRail;
   ctx.fillText('-', bx + 6, by + 30);
   ctx.fillText('-', bx + 6, by + 250);
 
   // Center DIP ravine channel
-  ctx.fillStyle = '#cbd5e1';
+  ctx.fillStyle = pal.ravine;
   roundRect(ctx, bx + 10, by + 126, bw - 20, 12, 3);
   ctx.fill();
 
@@ -183,7 +253,7 @@ export function drawBreadboardSurface(
     ['I', by + 194],
     ['J', by + 210],
   ];
-  ctx.fillStyle = '#64748b';
+  ctx.fillStyle = pal.label;
   ctx.font = 'bold 8px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
   for (const [label, ry] of rowLabels) {
@@ -222,13 +292,17 @@ export function drawBreadboardSurface(
     const energized = net?.voltage !== null && net?.voltage !== undefined && net.voltage > 0.4;
     const isSelectedWireStart = activeWireFromRef === h.ref;
 
-    ctx.fillStyle = '#1e293b';
+    ctx.fillStyle = pal.holeFill;
     roundRect(ctx, h.x - 3, h.y - 3, 6, 6, 1.4);
     ctx.fill();
 
     if (energized) {
       ctx.strokeStyle = net?.isGnd ? '#64748b' : '#2dd4bf';
       ctx.lineWidth = 0.8;
+      ctx.stroke();
+    } else if (pal.holeRim) {
+      ctx.strokeStyle = pal.holeRim;
+      ctx.lineWidth = 0.7;
       ctx.stroke();
     }
 
@@ -495,9 +569,25 @@ export function drawBezierWires(
   netlist: NetlistResult,
   selectedWireId: string | null,
   pulsePhase: number,
-  routedPaths?: Map<string, Point2D[]>
+  routedPaths?: Map<string, Point2D[]>,
+  hoveredWireId: string | null = null
 ): void {
-  for (const w of wires) {
+  // Draw unselected wires first so any clicked/selected wire trace always renders cleanly on top
+  const orderedWires = selectedWireId
+    ? [...wires.filter((w) => w.id !== selectedWireId), ...wires.filter((w) => w.id === selectedWireId)]
+    : wires;
+
+  const tracePath = (pts: Point2D[] | null, p1: Point2D, cx: number, cy: number, p2: Point2D) => {
+    if (pts && pts.length >= 2) {
+      traceRoundedPolyline(ctx, pts, 7.5);
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(p1[0], p1[1]);
+      ctx.quadraticCurveTo(cx, cy, p2[0], p2[1]);
+    }
+  };
+
+  for (const w of orderedWires) {
     const p1 = resolvePinWorldPos(w.fromRef, board, components, definitions);
     const p2 = resolvePinWorldPos(w.toRef, board, components, definitions);
     if (!p1 || !p2) continue;
@@ -506,44 +596,55 @@ export function drawBezierWires(
     const [cx, cy] = getWireBezierControlPoint(p1[0], p1[1], p2[0], p2[1]);
     const color = parseHexColor(w.color, '#22c55e');
     const isSelected = w.id === selectedWireId;
+    const isHovered = !isSelected && w.id === hoveredWireId;
     const fromInfo = netlist.getRefInfo(w.fromRef);
     const energized = fromInfo.voltage !== null && fromInfo.voltage > 0.4;
 
     ctx.save();
-    // Outer shadow / selection halo
-    if (routedPts && routedPts.length >= 2) {
-      traceRoundedPolyline(ctx, routedPts, 7.5);
+    // Outer shadow / yellow selection glow / hover preview
+    tracePath(routedPts, p1, cx, cy, p2);
+    if (isSelected) {
+      ctx.shadowColor = 'rgba(250, 204, 21, 0.85)';
+      ctx.shadowBlur = 10;
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.45)';
+      ctx.lineWidth = 11.5;
+    } else if (isHovered) {
+      ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
+      ctx.lineWidth = 8;
     } else {
-      ctx.beginPath();
-      ctx.moveTo(p1[0], p1[1]);
-      ctx.quadraticCurveTo(cx, cy, p2[0], p2[1]);
+      ctx.strokeStyle = fromInfo.shortCircuit
+        ? 'rgba(244, 63, 94, 0.55)'
+        : 'rgba(0, 0, 0, 0.35)';
+      ctx.lineWidth = 5;
     }
-    ctx.strokeStyle = isSelected
-      ? 'rgba(250, 204, 21, 0.7)'
-      : fromInfo.shortCircuit
-      ? 'rgba(244, 63, 94, 0.55)'
-      : 'rgba(0, 0, 0, 0.35)';
-    ctx.lineWidth = isSelected ? 7.5 : 5;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    // Main wire body (or bright yellow highlighted trace when selected)
+    tracePath(routedPts, p1, cx, cy, p2);
+    ctx.strokeStyle = isSelected ? '#facc15' : color;
+    ctx.lineWidth = isSelected ? 5.2 : isHovered ? 3.8 : 3;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.stroke();
 
-    // Main wire body
-    if (routedPts && routedPts.length >= 2) {
-      traceRoundedPolyline(ctx, routedPts, 7.5);
-    } else {
-      ctx.beginPath();
-      ctx.moveTo(p1[0], p1[1]);
-      ctx.quadraticCurveTo(cx, cy, p2[0], p2[1]);
+    // Directional dashed tracer along selected wire from start -> end
+    if (isSelected) {
+      ctx.save();
+      tracePath(routedPts, p1, cx, cy, p2);
+      ctx.strokeStyle = '#fef9c3';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([7, 7]);
+      ctx.lineDashOffset = -(pulsePhase * 28);
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.restore();
     }
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.stroke();
 
     // Animated signal flow dot on energized wire
-    if (energized) {
+    if (energized || isSelected) {
       const t = (pulsePhase % 1 + 1) % 1;
       let px: number;
       let py: number;
@@ -556,25 +657,35 @@ export function drawBezierWires(
         px = omt * omt * p1[0] + 2 * omt * t * cx + t * t * p2[0];
         py = omt * omt * p1[1] + 2 * omt * t * cy + t * t * p2[1];
       }
-      ctx.fillStyle = '#fef08a';
+      ctx.fillStyle = isSelected ? '#ffffff' : '#fef08a';
       ctx.beginPath();
-      ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+      ctx.arc(px, py, isSelected ? 3.8 : 3.2, 0, Math.PI * 2);
       ctx.fill();
     }
 
     // Endpoint insulation boots
     const endA = routedPts && routedPts.length >= 2 ? routedPts[0] : p1;
     const endB = routedPts && routedPts.length >= 2 ? routedPts[routedPts.length - 1] : p2;
-    for (const [ex, ey] of [endA, endB]) {
-      ctx.fillStyle = '#0f172a';
+    [
+      { pt: endA, accent: '#10b981' },
+      { pt: endB, accent: '#38bdf8' },
+    ].forEach(({ pt: [ex, ey], accent }) => {
+      if (isSelected) {
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(ex, ey, 6.2, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = isSelected ? accent : '#0f172a';
       ctx.beginPath();
-      ctx.arc(ex, ey, 3.6, 0, Math.PI * 2);
+      ctx.arc(ex, ey, isSelected ? 4.4 : 3.6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = color;
+      ctx.fillStyle = isSelected ? '#fef08a' : color;
       ctx.beginPath();
-      ctx.arc(ex, ey, 2, 0, Math.PI * 2);
+      ctx.arc(ex, ey, 2.1, 0, Math.PI * 2);
       ctx.fill();
-    }
+    });
     ctx.restore();
   }
 }
@@ -943,20 +1054,43 @@ function drawComponentBody(
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Color bands
-    const bands = ohms >= 10000 ? ['#92400e', '#0f172a', '#f97316'] : ohms >= 1000 ? ['#92400e', '#0f172a', '#ef4444'] : ['#ef4444', '#ef4444', '#92400e'];
+    // Color bands (standard 4-band EIA code matching 3D resistor texture)
+    const safeOhms = Math.max(1, Math.round(Number(ohms) || 220));
+    const str = String(safeOhms);
+    const d1 = Math.min(9, Math.max(0, Number(str[0] || 2)));
+    const d2 = Math.min(9, Math.max(0, Number(str[1] || 0)));
+    const mult = Math.max(0, Math.min(7, str.length - 2));
+    const eiaColors = [
+      '#111827',
+      '#78350f',
+      '#dc2626',
+      '#f97316',
+      '#facc15',
+      '#16a34a',
+      '#2563eb',
+      '#9333ea',
+      '#64748b',
+      '#f8fafc',
+    ];
+    const bands = [eiaColors[d1], eiaColors[d2], eiaColors[mult]];
     bands.forEach((c, idx) => {
       ctx.fillStyle = c;
       ctx.fillRect(15 + idx * 7, 4.5, 3, h - 9);
     });
-    ctx.fillStyle = '#b45309';
+    ctx.fillStyle = '#eab308';
     ctx.fillRect(w - 17, 4.5, 2.5, h - 9);
 
     ctx.fillStyle = '#1e293b';
     ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
-    ctx.fillText(ohms >= 1000 ? `${(ohms / 1000).toFixed(ohms % 1000 === 0 ? 0 : 1)}k` : `${ohms}Ω`, w / 2, h + 1);
+    const resistorLabel =
+      ohms >= 1_000_000
+        ? `${(ohms / 1_000_000).toFixed(ohms % 1_000_000 === 0 ? 0 : 1)}M`
+        : ohms >= 1000
+        ? `${(ohms / 1000).toFixed(ohms % 1000 === 0 ? 0 : 1)}k`
+        : `${ohms}Ω`;
+    ctx.fillText(resistorLabel, w / 2, h + 1);
   } else if (model === 'diode') {
     ctx.strokeStyle = '#cbd5e1';
     ctx.lineWidth = 2.5;
@@ -1268,7 +1402,8 @@ export function drawComponentPreview(
   def: ComponentDefinition,
   canvasWidth: number,
   canvasHeight: number,
-  onPluginImageLoaded?: () => void
+  onPluginImageLoaded?: () => void,
+  overrideParams?: ComponentParams
 ): void {
   ctx.clearRect(0, 0, canvasWidth, canvasHeight);
   const pad = 6;
@@ -1280,13 +1415,14 @@ export function drawComponentPreview(
   const offsetX = (canvasWidth - drawW) / 2;
   const offsetY = (canvasHeight - drawH) / 2;
 
+  const mergedParams = overrideParams ? { ...def.params, ...overrideParams } : { ...def.params };
   const previewComp: PlacedComponent = {
     instanceId: '_preview',
     defId: def.id,
     x: 0,
     y: 0,
     rotation: 0,
-    params: { ...def.params },
+    params: mergedParams,
     runtimeState: {
       brightness: def.model === 'led' ? 0.65 : 0,
       rgb: def.model === 'led_rgb' ? [45, 212, 191] : [0, 0, 0],
@@ -1333,4 +1469,201 @@ export function drawComponentPreview(
     drawComponentBody(ctx, previewComp, def, previewComp.runtimeState);
   }
   ctx.restore();
+}
+
+export function drawComponentDesignatorLabel(
+  ctx: CanvasRenderingContext2D,
+  comp: PlacedComponent,
+  def: ComponentDefinition,
+  label: string,
+  selected: boolean,
+  isDark: boolean
+): void {
+  if (!label) return;
+  const scale = comp.scale ?? 1;
+  const rad = ((comp.rotation ?? 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const cx = comp.x + def.width / 2;
+  const cy = comp.y + def.height / 2;
+  const hw = (def.width * scale) / 2;
+  const hh = (def.height * scale) / 2;
+
+  const corners = [
+    [-hw, -hh],
+    [hw, -hh],
+    [hw, hh],
+    [-hw, hh],
+  ].map(([lx, ly]) => [cx + lx * cos - ly * sin, cy + lx * sin + ly * cos] as const);
+
+  let minY = Infinity;
+  for (const [, wy] of corners) {
+    if (wy < minY) minY = wy;
+  }
+
+  ctx.save();
+  ctx.font = 'bold 8.5px "JetBrains Mono", monospace';
+  const tw = ctx.measureText(label).width;
+  const padX = 4.5;
+  const bw = tw + padX * 2;
+  const bh = 13;
+  const bx = cx - bw / 2;
+  const by = minY - bh - 4;
+
+  ctx.fillStyle = selected
+    ? 'rgba(13, 148, 136, 0.92)'
+    : isDark
+    ? 'rgba(15, 23, 42, 0.86)'
+    : 'rgba(255, 255, 255, 0.92)';
+  ctx.strokeStyle = selected
+    ? '#5eead4'
+    : isDark
+    ? 'rgba(148, 163, 184, 0.48)'
+    : 'rgba(100, 116, 139, 0.45)';
+  ctx.lineWidth = 0.9;
+  roundRect(ctx, bx, by, bw, bh, 3.5);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = selected ? '#ffffff' : isDark ? '#e2e8f0' : '#0f172a';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, cx, by + bh / 2 + 0.3);
+  ctx.restore();
+}
+
+function wrapNoteLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const rawParagraphs = text.split('\n');
+  const lines: string[] = [];
+  for (const para of rawParagraphs) {
+    if (!para) {
+      lines.push('');
+      continue;
+    }
+    const words = para.split(/(\s+)/);
+    let current = '';
+    for (const token of words) {
+      const test = current + token;
+      if (ctx.measureText(test).width <= maxWidth || current.length === 0) {
+        if (ctx.measureText(test).width > maxWidth && current.length === 0) {
+          // Break single very long word by character
+          let chunk = '';
+          for (const ch of token) {
+            if (ctx.measureText(chunk + ch).width > maxWidth && chunk.length > 0) {
+              lines.push(chunk);
+              chunk = ch;
+            } else {
+              chunk += ch;
+            }
+          }
+          current = chunk;
+        } else {
+          current = test;
+        }
+      } else {
+        lines.push(current.trimEnd());
+        current = token.trimStart();
+      }
+    }
+    if (current.length > 0) {
+      lines.push(current.trimEnd());
+    }
+  }
+  return lines.length > 0 ? lines : [''];
+}
+
+export function drawStickyNotes(
+  ctx: CanvasRenderingContext2D,
+  notes: CircuitNote[],
+  selectedNoteId: string | null,
+  zoom: number,
+  emptyPlaceholder: string
+): void {
+  if (!notes.length) return;
+  const invZ = 1 / Math.max(0.5, zoom);
+
+  for (const note of notes) {
+    const pal =
+      STICKY_NOTE_COLOR_OPTIONS.find((o) => o.id === note.color) ??
+      STICKY_NOTE_COLOR_OPTIONS[0];
+    const selected = note.id === selectedNoteId;
+    const headerH = 14;
+
+    ctx.save();
+    // Drop shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+    roundRect(ctx, note.x + 2, note.y + 3, note.width, note.height, 6);
+    ctx.fill();
+
+    // Note paper body
+    ctx.fillStyle = pal.bgHex;
+    roundRect(ctx, note.x, note.y, note.width, note.height, 6);
+    ctx.fill();
+
+    // Header bar clipped to rounded top
+    ctx.save();
+    roundRect(ctx, note.x, note.y, note.width, note.height, 6);
+    ctx.clip();
+
+    ctx.fillStyle = pal.headerHex;
+    ctx.fillRect(note.x, note.y, note.width, headerH);
+
+    // Subtle drag handle dots in header
+    ctx.fillStyle = withAlpha(pal.borderHex, 0.6);
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.arc(note.x + 9 + i * 5, note.y + headerH / 2, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Body text
+    const padX = 7;
+    const padTop = headerH + 5;
+    const maxTextW = Math.max(24, note.width - padX * 2);
+    const hasText = note.text.trim().length > 0;
+    ctx.font = hasText
+      ? '500 10px "Plus Jakarta Sans", sans-serif'
+      : 'italic 9.5px "Plus Jakarta Sans", sans-serif';
+    ctx.fillStyle = hasText ? pal.textHex : withAlpha(pal.textHex, 0.55);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+
+    const lines = wrapNoteLines(ctx, hasText ? note.text : emptyPlaceholder, maxTextW);
+    const lineH = 13;
+    const maxLines = Math.max(1, Math.floor((note.height - padTop - 5) / lineH));
+    for (let i = 0; i < Math.min(lines.length, maxLines); i++) {
+      let line = lines[i];
+      if (i === maxLines - 1 && lines.length > maxLines) {
+        line = line.length > 3 ? `${line.slice(0, -1)}…` : `${line}…`;
+      }
+      ctx.fillText(line, note.x + padX, note.y + padTop + i * lineH);
+    }
+
+    ctx.restore();
+
+    // Border & selection ring
+    ctx.strokeStyle = selected ? '#14b8a6' : pal.borderHex;
+    ctx.lineWidth = selected ? Math.max(1.8, 2 * invZ) : 1.1;
+    roundRect(ctx, note.x, note.y, note.width, note.height, 6);
+    ctx.stroke();
+
+    // Bottom-right resize handle when selected
+    if (selected) {
+      const hs = Math.max(7, Math.min(11, 8.5 * invZ));
+      const hx = note.x + note.width;
+      const hy = note.y + note.height;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#0d9488';
+      ctx.lineWidth = Math.max(1.3, 1.6 * invZ);
+      roundRect(ctx, hx - hs / 2, hy - hs / 2, hs, hs, 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
 }

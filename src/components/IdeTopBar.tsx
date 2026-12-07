@@ -11,6 +11,7 @@ import {
   GraduationCap,
   HardDrive,
   Home,
+  Keyboard,
   Maximize2,
   Pause,
   Play,
@@ -45,6 +46,7 @@ export const IdeTopBar: React.FC = () => {
     openMainMenuSection,
     setActiveModal,
     setShowTeaching,
+    setShowKeyboardShortcuts,
     setShowHardwareUpload,
     setPaneView,
     selectFileTab,
@@ -910,6 +912,20 @@ export const IdeTopBar: React.FC = () => {
           className="h-8 w-8 rounded-lg hidden sm:flex items-center justify-center text-teal-500 hover:bg-teal-500/15 cursor-pointer"
         >
           <GraduationCap className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowKeyboardShortcuts(true)}
+          title={isMs ? 'Pintasan Papan Kekunci' : 'Keyboard Shortcuts'}
+          aria-label={isMs ? 'Pintasan Papan Kekunci' : 'Keyboard Shortcuts'}
+          className={`h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer ${
+            state.showKeyboardShortcuts
+              ? 'text-teal-500 bg-teal-500/15'
+              : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+          }`}
+        >
+          <Keyboard className="w-4 h-4" />
         </button>
 
         <button

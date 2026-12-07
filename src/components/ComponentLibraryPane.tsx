@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, RotateCcw, Search, X } from 'lucide-react';
+import { GripVertical, Plus, RotateCcw, Search, X } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
 import type { ComponentDefinition } from '../types/models';
 import { drawComponentPreview } from './componentArtworkCanvas';
@@ -61,9 +61,17 @@ export const ComponentArtworkPreview: React.FC<{
 
 interface ComponentLibraryPaneProps {
   onClose: () => void;
+  onDragComponentChange?: (defId: string | null) => void;
+  onTouchDragMove?: (defId: string, clientX: number, clientY: number) => void;
+  onTouchDragDrop?: (defId: string, clientX: number, clientY: number) => void;
 }
 
-export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({ onClose }) => {
+export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({
+  onClose,
+  onDragComponentChange,
+  onTouchDragMove,
+  onTouchDragDrop,
+}) => {
   const { state, selectedBoard, t, addComponent } = useIde();
   const isMs = state.lang === 'ms';
 
@@ -97,14 +105,16 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({ onCl
       const pinHaystack = d.pins
         .map((p) => `${p.name} ${(p.functions ?? []).join(' ')}`)
         .join(' ');
+      const paramKeys = Object.keys(d.params ?? {}).join(' ');
       const searchableText = [
         d.name,
         d.nameMs,
         d.id,
         d.model,
         d.category,
-        ESP32_KIT_IDS.has(d.id) ? 'esp32' : '',
+        ESP32_KIT_IDS.has(d.id) ? 'esp32 kit' : '',
         pinHaystack,
+        paramKeys,
       ]
         .join(' ')
         .toLowerCase();
@@ -150,10 +160,81 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({ onCl
       }
       return;
     }
+    if (e.key === 'ArrowDown' && filteredDefs.length > 0) {
+      e.preventDefault();
+      const idx = previewDef ? filteredDefs.findIndex((d) => d.id === previewDef.id) : -1;
+      const next = filteredDefs[(idx + 1) % filteredDefs.length];
+      if (next) setPreviewDefId(next.id);
+      return;
+    }
+    if (e.key === 'ArrowUp' && filteredDefs.length > 0) {
+      e.preventDefault();
+      const idx = previewDef ? filteredDefs.findIndex((d) => d.id === previewDef.id) : 0;
+      const prev = filteredDefs[(idx - 1 + filteredDefs.length) % filteredDefs.length];
+      if (prev) setPreviewDefId(prev.id);
+      return;
+    }
     if (e.key === 'Enter' && previewDef) {
       e.preventDefault();
       addComponent(previewDef.id);
     }
+  };
+
+  const handleComponentDragStart = (e: React.DragEvent, def: ComponentDefinition) => {
+    e.dataTransfer.setData('application/x-arduinosim-component', def.id);
+    e.dataTransfer.setData('text/plain', def.id);
+    e.dataTransfer.effectAllowed = 'copy';
+    setPreviewDefId(def.id);
+    onDragComponentChange?.(def.id);
+  };
+
+  const handleComponentDragEnd = () => {
+    onDragComponentChange?.(null);
+  };
+
+  const handleTouchHandlePointerDown = (
+    e: React.PointerEvent<HTMLSpanElement>,
+    def: ComponentDefinition
+  ) => {
+    if (e.pointerType === 'mouse') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = e.currentTarget;
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if unsupported
+    }
+    setPreviewDefId(def.id);
+    onDragComponentChange?.(def.id);
+    onTouchDragMove?.(def.id, e.clientX, e.clientY);
+
+    const onMove = (mv: PointerEvent) => {
+      onTouchDragMove?.(def.id, mv.clientX, mv.clientY);
+    };
+    const finish = (up: PointerEvent, commit: boolean) => {
+      try {
+        if (el.hasPointerCapture(e.pointerId)) {
+          el.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (commit) {
+        onTouchDragDrop?.(def.id, up.clientX, up.clientY);
+      } else {
+        onDragComponentChange?.(null);
+      }
+    };
+    const onUp = (up: PointerEvent) => finish(up, true);
+    const onCancel = (up: PointerEvent) => finish(up, false);
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
   };
 
   return (
@@ -209,6 +290,16 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({ onCl
             </button>
           )}
         </div>
+        {normalizedQuery && (
+          <div className="flex items-center justify-between px-0.5 text-[10px] text-slate-400">
+            <span>
+              {isMs
+                ? `${filteredDefs.length} komponen sepadan`
+                : `${filteredDefs.length} matching component${filteredDefs.length === 1 ? '' : 's'}`}
+            </span>
+            <span className="font-mono-code">↑↓ · Enter</span>
+          </div>
+        )}
 
         <div className="flex gap-1 overflow-x-auto no-scrollbar text-[10px]">
           {(
@@ -244,7 +335,17 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({ onCl
       {/* Large Selected Component Artwork Preview Card */}
       {previewDef && (
         <div className="p-2.5 border-b border-[var(--ide-border-subtle)] bg-slate-950/35 space-y-2">
-          <div className="flex items-center gap-2.5">
+          <div
+            draggable
+            onDragStart={(e) => handleComponentDragStart(e, previewDef)}
+            onDragEnd={handleComponentDragEnd}
+            title={
+              isMs
+                ? 'Seret komponen ini ke breadboard untuk letak'
+                : 'Drag this component onto the breadboard to place'
+            }
+            className="flex items-center gap-2.5 cursor-grab active:cursor-grabbing"
+          >
             <div className="w-28 h-20 rounded-lg border border-slate-700/60 bg-slate-900/75 flex items-center justify-center shrink-0 overflow-hidden">
               <ComponentArtworkPreview
                 def={previewDef}
@@ -325,13 +426,28 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({ onCl
             return (
               <div
                 key={def.id}
+                draggable
+                onDragStart={(e) => handleComponentDragStart(e, def)}
+                onDragEnd={handleComponentDragEnd}
                 onClick={() => setPreviewDefId(def.id)}
-                className={`w-full text-left px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                title={
+                  isMs
+                    ? 'Seret ke breadboard atau klik + untuk tambah'
+                    : 'Drag onto breadboard or click + to add'
+                }
+                className={`w-full text-left px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing transition-colors ${
                   isSelectedPreview
                     ? 'bg-teal-500/15 border-teal-500/50'
                     : 'border-transparent hover:bg-teal-500/10 hover:border-teal-500/25'
                 }`}
               >
+                <span
+                  onPointerDown={(e) => handleTouchHandlePointerDown(e, def)}
+                  className="text-slate-400 hover:text-teal-400 touch-none shrink-0 flex items-center"
+                  aria-hidden="true"
+                >
+                  <GripVertical className="w-3.5 h-3.5" />
+                </span>
                 <div className="w-11 h-8 rounded bg-slate-900/60 border border-slate-700/50 flex items-center justify-center shrink-0 overflow-hidden">
                   <ComponentArtworkPreview
                     def={def}

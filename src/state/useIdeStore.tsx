@@ -60,6 +60,7 @@ import {
   findBestBreadboardSnap,
   findFreeBreadboardPlacement,
   getRotatedComponentPinPos,
+  snapComponentToBreadboardGrid,
 } from '../sim/breadboardLayout';
 import { buzzerAudioEngine } from '../sim/buzzerAudioEngine';
 import {
@@ -76,15 +77,22 @@ import {
   type NetlistResult,
 } from '../sim/netlistSolver';
 import {
+  getNextAutoLabel,
+  resolveComponentLabels,
+} from '../sim/componentLabels';
+import {
   defaultRuntimeState,
   type ActiveModalType,
   type ActivePane,
   type ActiveScreen,
   type ArduinoLibrary,
   type BoardDefinition,
+  type BreadboardColor,
   type BuiltInExample,
+  type CircuitNote,
   type CompileResult,
   type ComponentDefinition,
+  type ComponentParams,
   type ComponentRuntimeState,
   type FirmwareSource,
   type HardwareUploadUiState,
@@ -101,6 +109,7 @@ import {
   type SerialTab,
   type SimViewMode,
   type SketchFileTab,
+  type StickyNoteColor,
   type ThemeMode,
   type WireConnection,
   type WirelessPacket,
@@ -144,9 +153,48 @@ const INITIAL_WIRELESS_STATE: WirelessSimState = {
   packets: [],
 };
 
+export interface CircuitHistorySnapshot {
+  components: PlacedComponent[];
+  wires: WireConnection[];
+  notes?: CircuitNote[];
+}
+
+function cloneCircuitSnapshot(
+  components: PlacedComponent[],
+  wires: WireConnection[],
+  notes: CircuitNote[] = []
+): CircuitHistorySnapshot {
+  return {
+    components: components.map((c) => ({
+      ...c,
+      params: { ...c.params },
+      runtimeState: { ...c.runtimeState },
+    })),
+    wires: wires.map((w) => ({
+      ...w,
+      ...(w.waypoints
+        ? { waypoints: w.waypoints.map(([x, y]) => [x, y] as [number, number]) }
+        : {}),
+    })),
+    notes: notes.map((n) => ({ ...n })),
+  };
+}
+
+function pushUndoEntry(
+  stack: CircuitHistorySnapshot[],
+  components: PlacedComponent[],
+  wires: WireConnection[],
+  notes: CircuitNote[] = []
+): CircuitHistorySnapshot[] {
+  const snap = cloneCircuitSnapshot(components, wires, notes);
+  return stack.length >= 50 ? [...stack.slice(-49), snap] : [...stack, snap];
+}
+
 export interface IdeState {
   lang: LanguageCode;
   theme: ThemeMode;
+  breadboardColor: BreadboardColor;
+  showComponentLabels: boolean;
   fontSize: number;
   layoutMode: LayoutMode;
   buzzerAudio: boolean;
@@ -156,6 +204,7 @@ export interface IdeState {
   autoSyncCircuit: boolean;
   activeModal: ActiveModalType;
   showTeaching: boolean;
+  showKeyboardShortcuts: boolean;
   showHardwareUpload: boolean;
 
   sketchId: string;
@@ -176,6 +225,9 @@ export interface IdeState {
 
   components: PlacedComponent[];
   wires: WireConnection[];
+  notes: CircuitNote[];
+  circuitUndoStack: CircuitHistorySnapshot[];
+  circuitRedoStack: CircuitHistorySnapshot[];
   clipboardComponent: PlacedComponent | null;
   pinStates: Record<string, BoardPinElectricalState>;
   netlist: NetlistResult;
@@ -215,6 +267,8 @@ export interface IdeState {
 interface PrefsSnapshot {
   lang: LanguageCode;
   theme: ThemeMode;
+  breadboardColor: BreadboardColor;
+  showComponentLabels: boolean;
   fontSize: number;
   layoutMode: LayoutMode;
   buzzerAudio: boolean;
@@ -384,6 +438,7 @@ export interface IdeContextValue {
 
   setActiveModal: (modal: ActiveModalType) => void;
   setShowTeaching: (show: boolean) => void;
+  setShowKeyboardShortcuts: (show: boolean) => void;
   setShowHardwareUpload: (show: boolean) => void;
   setPaneView: (view: ActivePane) => void;
   setSimViewMode: (mode: SimViewMode) => void;
@@ -406,17 +461,26 @@ export interface IdeContextValue {
   resetSimulation: () => void;
   setSimSpeed: (speed: number) => void;
 
-  addComponent: (defId: string) => void;
+  addComponent: (
+    defId: string,
+    options?: { worldX?: number; worldY?: number; snapToBreadboard?: boolean }
+  ) => string | null;
   copyComponent: (instanceId: string) => void;
   cutComponent: (instanceId: string) => void;
   pasteComponent: () => string | null;
   duplicateComponent: (instanceId: string) => string | null;
-  moveComponent: (instanceId: string, x: number, y: number) => void;
-  snapComponentToHole: (instanceId: string) => void;
+  moveComponent: (
+    instanceId: string,
+    x: number,
+    y: number,
+    options?: { skipHistory?: boolean }
+  ) => void;
+  snapComponentToHole: (instanceId: string, options?: { skipHistory?: boolean }) => void;
   rotateComponent: (instanceId: string) => void;
   transformComponent: (
     instanceId: string,
-    patch: { rotation?: number; scale?: number; snapIfAligned?: boolean }
+    patch: { rotation?: number; scale?: number; snapIfAligned?: boolean },
+    options?: { skipHistory?: boolean }
   ) => void;
   removeComponent: (instanceId: string) => void;
   updateComponentRuntime: (
@@ -424,6 +488,17 @@ export interface IdeContextValue {
     updater: (rt: ComponentRuntimeState) => ComponentRuntimeState
   ) => void;
   updateResistorValue: (instanceId: string, ohms: number) => void;
+  updateComponentParams: (instanceId: string, patch: Partial<ComponentParams>) => void;
+  updateComponentLabel: (instanceId: string, label: string) => void;
+
+  addNote: (x: number, y: number, text?: string, color?: StickyNoteColor) => string;
+  updateNote: (
+    noteId: string,
+    patch: Partial<Pick<CircuitNote, 'x' | 'y' | 'width' | 'height' | 'text' | 'color'>>,
+    options?: { skipHistory?: boolean }
+  ) => void;
+  removeNote: (noteId: string) => void;
+  clearNotes: () => void;
 
   addWire: (
     fromRef: string,
@@ -434,6 +509,11 @@ export interface IdeContextValue {
   autoRouteAllWires: () => void;
   removeWire: (wireId: string) => void;
   clearWires: () => void;
+  canUndoCircuit: boolean;
+  canRedoCircuit: boolean;
+  undoCircuit: () => void;
+  redoCircuit: () => void;
+  pushCircuitUndoSnapshot: (snapshot: CircuitHistorySnapshot) => void;
 
   setSerialTab: (tab: SerialTab) => void;
   toggleSerialCollapsed: () => void;
@@ -486,6 +566,9 @@ export interface IdeContextValue {
 
   setLang: (lang: LanguageCode) => void;
   setTheme: (theme: ThemeMode) => void;
+  setBreadboardColor: (color: BreadboardColor) => void;
+  setShowComponentLabels: (show: boolean) => void;
+  toggleComponentLabels: () => void;
   setFontSize: (size: number) => void;
   setLayoutMode: (mode: LayoutMode) => void;
   setBuzzerAudio: (enabled: boolean) => void;
@@ -545,6 +628,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [state, setState] = useState<IdeState>(() => ({
     lang: initialPrefs.lang ?? 'ms',
     theme: initialPrefs.theme ?? 'DARK',
+    breadboardColor: initialPrefs.breadboardColor ?? 'WHITE',
+    showComponentLabels: initialPrefs.showComponentLabels ?? true,
     fontSize: initialPrefs.fontSize ?? 14,
     layoutMode: initialPrefs.layoutMode ?? 'AUTO',
     buzzerAudio: initialPrefs.buzzerAudio ?? true,
@@ -554,6 +639,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     autoSyncCircuit: true,
     activeModal: null,
     showTeaching: false,
+    showKeyboardShortcuts: false,
     showHardwareUpload: false,
 
     sketchId: `sketch_${Date.now()}`,
@@ -574,6 +660,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     components: firstExample.circuit.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
     wires: firstExample.circuit.wires.map((w) => ({ ...w })),
+    notes: (firstExample.circuit.notes ?? []).map((n) => ({ ...n })),
+    circuitUndoStack: [],
+    circuitRedoStack: [],
     clipboardComponent: null,
     pinStates: {},
     netlist: initialNetlist,
@@ -697,6 +786,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const prefs: PrefsSnapshot = {
         lang: state.lang,
         theme: state.theme,
+        breadboardColor: state.breadboardColor,
+        showComponentLabels: state.showComponentLabels,
         fontSize: state.fontSize,
         layoutMode: state.layoutMode,
         buzzerAudio: state.buzzerAudio,
@@ -706,7 +797,16 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // ignore quota errors
     }
-  }, [state.lang, state.theme, state.fontSize, state.layoutMode, state.buzzerAudio, state.githubRepo]);
+  }, [
+    state.lang,
+    state.theme,
+    state.breadboardColor,
+    state.showComponentLabels,
+    state.fontSize,
+    state.layoutMode,
+    state.buzzerAudio,
+    state.githubRepo,
+  ]);
 
   // Persist libraries
   useEffect(() => {
@@ -1151,6 +1251,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       circuit: {
         components: cur.components.map((c) => ({ ...c })),
         wires: cur.wires.map((w) => ({ ...w })),
+        notes: cur.notes.map((n) => ({ ...n })),
       },
       updatedAt: Date.now(),
       saveLocation: location,
@@ -1184,7 +1285,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       persistCurrentSketch(stateRef.current.currentSaveLocation);
     }, 2200);
     return () => window.clearTimeout(id);
-  }, [state.hasUnsaved, state.files, state.components, state.wires, persistCurrentSketch]);
+  }, [state.hasUnsaved, state.files, state.components, state.wires, state.notes, persistCurrentSketch]);
 
   const applyPendingAction = useCallback(
     (action: PendingUnsavedAction) => {
@@ -1213,6 +1314,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           activeFileIndex: 0,
           components: ex.circuit.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
           wires: ex.circuit.wires.map((w) => ({ ...w })),
+          notes: (ex.circuit.notes ?? []).map((n) => ({ ...n })),
+          circuitUndoStack: [],
+          circuitRedoStack: [],
           netlist: nl,
           pinStates: {},
           compileResult: null,
@@ -1247,6 +1351,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           activeFileIndex: 0,
           components: sk.circuit.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
           wires: sk.circuit.wires.map((w) => ({ ...w })),
+          notes: (sk.circuit.notes ?? []).map((n) => ({ ...n })),
+          circuitUndoStack: [],
+          circuitRedoStack: [],
           netlist: nl,
           pinStates: {},
           compileResult: null,
@@ -1274,6 +1381,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           activeFileIndex: 0,
           components: [],
           wires: [],
+          notes: [],
+          circuitUndoStack: [],
+          circuitRedoStack: [],
           netlist: nl,
           pinStates: {},
           compileResult: null,
@@ -1306,6 +1416,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setActiveModal: (modal) => setState((s) => ({ ...s, activeModal: modal })),
       setShowTeaching: (show) => setState((s) => ({ ...s, showTeaching: show })),
+      setShowKeyboardShortcuts: (show) =>
+        setState((s) => ({ ...s, showKeyboardShortcuts: show })),
       setShowHardwareUpload: (show) => setState((s) => ({ ...s, showHardwareUpload: show })),
       setPaneView: (view) => setState((s) => ({ ...s, paneView: view })),
       setSimViewMode: (mode) => setState((s) => ({ ...s, simViewMode: mode })),
@@ -1337,6 +1449,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           selectedBoardId: targetBoard.id,
           components: updatedComps,
           wires: nextWires,
+          circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+          circuitRedoStack: [],
           netlist: nl,
         }));
       },
@@ -1392,14 +1506,43 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       resetSimulation,
       setSimSpeed: (speed) => setState((s) => ({ ...s, simSpeed: speed })),
 
-      addComponent: (defId) =>
+      addComponent: (defId, options) => {
+        const current = stateRef.current;
+        const exists = current.definitions.some((d) => d.id === defId);
+        if (!exists) return null;
+        const newId = `comp_${defId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
         setState((s) => {
           const def = s.definitions.find((d) => d.id === defId);
           if (!def) return s;
-          const [x, y] = findFreeBreadboardPlacement(def, s.components, s.definitions);
+          let x: number;
+          let y: number;
+          if (options?.worldX !== undefined && options?.worldY !== undefined) {
+            const rawX = options.worldX - def.width / 2;
+            const rawY = options.worldY - def.height / 2;
+            x = rawX;
+            y = rawY;
+            if (options.snapToBreadboard !== false) {
+              const candidate: PlacedComponent = {
+                instanceId: newId,
+                defId,
+                x: rawX,
+                y: rawY,
+                rotation: 0,
+                params: { ...def.params },
+                runtimeState: defaultRuntimeState(def.params),
+              };
+              const snap = snapComponentToBreadboardGrid(candidate, def, 28);
+              x = snap.x;
+              y = snap.y;
+            }
+          } else {
+            [x, y] = findFreeBreadboardPlacement(def, s.components, s.definitions);
+          }
+          const autoLabel = getNextAutoLabel(def, s.components, s.definitions);
           const comp: PlacedComponent = {
-            instanceId: `comp_${defId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+            instanceId: newId,
             defId,
+            label: autoLabel,
             x,
             y,
             rotation: 0,
@@ -1416,8 +1559,17 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             s.wires,
             pinSt
           );
-          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
-        }),
+          return {
+            ...s,
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        });
+        return newId;
+      },
       copyComponent: (instanceId) =>
         setState((s) => {
           const comp = s.components.find((c) => c.instanceId === instanceId);
@@ -1445,6 +1597,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             clipboardComponent: { ...comp },
             components: updatedComps,
             wires: nextWires,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
           };
@@ -1460,9 +1614,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             def && onBreadboard
               ? findFreeBreadboardPlacement(def, s.components, s.definitions, clip.rotation ?? 0)
               : [clip.x + 32, clip.y + 32];
+          const autoLabel = getNextAutoLabel(def, s.components, s.definitions);
           const pasted: PlacedComponent = {
             ...clip,
             instanceId: newId,
+            label: autoLabel,
             x: px,
             y: py,
             runtimeState: defaultRuntimeState(clip.params),
@@ -1477,7 +1633,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             s.wires,
             pinSt
           );
-          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
+          return {
+            ...s,
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
         });
         return newId;
       },
@@ -1494,9 +1657,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             def && onBreadboard
               ? findFreeBreadboardPlacement(def, s.components, s.definitions, target.rotation ?? 0)
               : [target.x + 32, target.y + 32];
+          const autoLabel = getNextAutoLabel(def, s.components, s.definitions);
           const copy: PlacedComponent = {
             ...target,
             instanceId: newId,
+            label: autoLabel,
             x: cx,
             y: cy,
             runtimeState: defaultRuntimeState(target.params),
@@ -1511,11 +1676,18 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             s.wires,
             pinSt
           );
-          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
+          return {
+            ...s,
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
         });
         return newId;
       },
-      moveComponent: (instanceId, x, y) =>
+      moveComponent: (instanceId, x, y, options) =>
         setState((s) => {
           const nextComps = s.components.map((c) => (c.instanceId === instanceId ? { ...c, x, y } : c));
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
@@ -1527,17 +1699,28 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             s.wires,
             pinSt
           );
-          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
+          return {
+            ...s,
+            components: updatedComps,
+            ...(options?.skipHistory
+              ? {}
+              : {
+                  circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+                  circuitRedoStack: [],
+                }),
+            netlist: nl,
+            hasUnsaved: true,
+          };
         }),
-      snapComponentToHole: (instanceId) =>
+      snapComponentToHole: (instanceId, options) =>
         setState((s) => {
           const comp = s.components.find((c) => c.instanceId === instanceId);
           const def = comp ? s.definitions.find((d) => d.id === comp.defId) : undefined;
-          if (!comp || !def || def.pins.length === 0) return s;
-          const snap = findBestBreadboardSnap(comp, def, 18);
-          if (!snap) return s;
+          if (!comp || !def) return s;
+          const snap = snapComponentToBreadboardGrid(comp, def, 24);
+          if (Math.abs(snap.x - comp.x) < 0.01 && Math.abs(snap.y - comp.y) < 0.01) return s;
           const nextComps = s.components.map((c) =>
-            c.instanceId === instanceId ? { ...c, x: c.x + snap.dx, y: c.y + snap.dy } : c
+            c.instanceId === instanceId ? { ...c, x: snap.x, y: snap.y } : c
           );
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
           const pinSt = vmRef.current?.pinStates ?? s.pinStates;
@@ -1548,10 +1731,23 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             s.wires,
             pinSt
           );
-          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
+          return {
+            ...s,
+            components: updatedComps,
+            ...(options?.skipHistory
+              ? {}
+              : {
+                  circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+                  circuitRedoStack: [],
+                }),
+            netlist: nl,
+            hasUnsaved: true,
+          };
         }),
       rotateComponent: (instanceId) =>
         setState((s) => {
+          const exists = s.components.some((c) => c.instanceId === instanceId);
+          if (!exists) return s;
           const nextComps = s.components.map((c) => {
             if (c.instanceId !== instanceId) return c;
             const rotated: PlacedComponent = { ...c, rotation: ((c.rotation ?? 0) + 90) % 360 };
@@ -1573,10 +1769,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             s.wires,
             pinSt
           );
-          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
+          return {
+            ...s,
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
         }),
-      transformComponent: (instanceId, patch) =>
+      transformComponent: (instanceId, patch, options) =>
         setState((s) => {
+          const exists = s.components.some((c) => c.instanceId === instanceId);
+          if (!exists) return s;
           const nextComps = s.components.map((c) => {
             if (c.instanceId !== instanceId) return c;
             const nextRot =
@@ -1612,10 +1817,22 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             s.wires,
             pinSt
           );
-          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
+          return {
+            ...s,
+            components: updatedComps,
+            ...(options?.skipHistory
+              ? {}
+              : {
+                  circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+                  circuitRedoStack: [],
+                }),
+            netlist: nl,
+            hasUnsaved: true,
+          };
         }),
       removeComponent: (instanceId) =>
         setState((s) => {
+          if (!s.components.some((c) => c.instanceId === instanceId)) return s;
           const nextComps = s.components.filter((c) => c.instanceId !== instanceId);
           const nextWires = s.wires.filter(
             (w) => !w.fromRef.startsWith(`${instanceId}:`) && !w.toRef.startsWith(`${instanceId}:`)
@@ -1629,7 +1846,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             nextWires,
             pinSt
           );
-          return { ...s, components: updatedComps, wires: nextWires, netlist: nl, hasUnsaved: true };
+          return {
+            ...s,
+            components: updatedComps,
+            wires: nextWires,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
         }),
       updateComponentRuntime: (instanceId, updater) =>
         setState((s) => {
@@ -1649,6 +1874,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }),
       updateResistorValue: (instanceId, ohms) =>
         setState((s) => {
+          if (!s.components.some((c) => c.instanceId === instanceId)) return s;
           const nextComps = s.components.map((c) =>
             c.instanceId === instanceId
               ? { ...c, params: { ...c.params, resistanceOhm: ohms } }
@@ -1663,7 +1889,158 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             s.wires,
             pinSt
           );
-          return { ...s, components: updatedComps, netlist: nl, hasUnsaved: true };
+          return {
+            ...s,
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        }),
+      updateComponentParams: (instanceId, patch) =>
+        setState((s) => {
+          if (!s.components.some((c) => c.instanceId === instanceId)) return s;
+          const nextComps = s.components.map((c) => {
+            if (c.instanceId !== instanceId) return c;
+            const nextParams: ComponentParams = { ...c.params, ...patch };
+            const nextRuntime: ComponentRuntimeState = { ...c.runtimeState };
+            if (patch.uid !== undefined && patch.uid !== null) {
+              nextRuntime.rfidUid = String(patch.uid);
+            }
+            if (typeof patch.knobPct === 'number') {
+              nextRuntime.knobPct = patch.knobPct;
+            }
+            if (typeof patch.lightPct === 'number') {
+              nextRuntime.lightPct = patch.lightPct;
+            }
+            if (typeof patch.distanceCm === 'number') {
+              nextRuntime.distanceCm = patch.distanceCm;
+            }
+            if (typeof patch.temperatureC === 'number') {
+              nextRuntime.temperatureC = patch.temperatureC;
+            }
+            if (typeof patch.humidityPct === 'number') {
+              nextRuntime.humidityPct = patch.humidityPct;
+            }
+            if (typeof patch.pressureHpa === 'number') {
+              nextRuntime.pressureHpa = patch.pressureHpa;
+            }
+            if (typeof patch.moisturePct === 'number') {
+              nextRuntime.moisturePct = patch.moisturePct;
+            }
+            if (typeof patch.toggled === 'boolean') {
+              nextRuntime.toggled = patch.toggled;
+            }
+            if (typeof patch.motionDetected === 'boolean') {
+              nextRuntime.motionDetected = patch.motionDetected;
+            }
+            return { ...c, params: nextParams, runtimeState: nextRuntime };
+          });
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        }),
+      updateComponentLabel: (instanceId, label) =>
+        setState((s) => {
+          const target = s.components.find((c) => c.instanceId === instanceId);
+          if (!target) return s;
+          const trimmed = label.trim().slice(0, 18);
+          const resolved =
+            trimmed ||
+            getNextAutoLabel(
+              s.definitions.find((d) => d.id === target.defId),
+              s.components.filter((c) => c.instanceId !== instanceId),
+              s.definitions
+            );
+          if ((target.label ?? resolveComponentLabels(s.components, s.definitions).get(instanceId)) === resolved) {
+            return s;
+          }
+          const nextComps = s.components.map((c) =>
+            c.instanceId === instanceId ? { ...c, label: resolved } : c
+          );
+          return {
+            ...s,
+            components: nextComps,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            hasUnsaved: true,
+          };
+        }),
+
+      addNote: (x, y, text = '', color = 'AMBER') => {
+        const id = `note_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        setState((s) => {
+          const note: CircuitNote = {
+            id,
+            x: Math.round(x),
+            y: Math.round(y),
+            width: 148,
+            height: 76,
+            text,
+            color,
+          };
+          return {
+            ...s,
+            notes: [...s.notes, note],
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            hasUnsaved: true,
+          };
+        });
+        return id;
+      },
+      updateNote: (noteId, patch, options) =>
+        setState((s) => {
+          if (!s.notes.some((n) => n.id === noteId)) return s;
+          const nextNotes = s.notes.map((n) => (n.id === noteId ? { ...n, ...patch } : n));
+          return {
+            ...s,
+            notes: nextNotes,
+            ...(options?.skipHistory
+              ? {}
+              : {
+                  circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+                  circuitRedoStack: [],
+                }),
+            hasUnsaved: true,
+          };
+        }),
+      removeNote: (noteId) =>
+        setState((s) => {
+          if (!s.notes.some((n) => n.id === noteId)) return s;
+          return {
+            ...s,
+            notes: s.notes.filter((n) => n.id !== noteId),
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            hasUnsaved: true,
+          };
+        }),
+      clearNotes: () =>
+        setState((s) => {
+          if (s.notes.length === 0) return s;
+          return {
+            ...s,
+            notes: [],
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            hasUnsaved: true,
+          };
         }),
 
       addWire: (fromRef, toRef, color, options) =>
@@ -1693,16 +2070,30 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             nextWires,
             pinSt
           );
-          return { ...s, wires: nextWires, components: updatedComps, netlist: nl, hasUnsaved: true };
+          return {
+            ...s,
+            wires: nextWires,
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
         }),
       autoRouteAllWires: () =>
-        setState((s) => ({
-          ...s,
-          wires: s.wires.map((w) => ({ ...w, autoRoute: true })),
-          hasUnsaved: true,
-        })),
+        setState((s) => {
+          if (s.wires.every((w) => w.autoRoute)) return s;
+          return {
+            ...s,
+            wires: s.wires.map((w) => ({ ...w, autoRoute: true })),
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            hasUnsaved: true,
+          };
+        }),
       removeWire: (wireId) =>
         setState((s) => {
+          if (!s.wires.some((w) => w.id === wireId)) return s;
           const nextWires = s.wires.filter((w) => w.id !== wireId);
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
           const pinSt = vmRef.current?.pinStates ?? s.pinStates;
@@ -1713,10 +2104,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             nextWires,
             pinSt
           );
-          return { ...s, wires: nextWires, components: updatedComps, netlist: nl, hasUnsaved: true };
+          return {
+            ...s,
+            wires: nextWires,
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
         }),
       clearWires: () =>
         setState((s) => {
+          if (s.wires.length === 0) return s;
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
           const pinSt = vmRef.current?.pinStates ?? s.pinStates;
           const { nl, updatedComps } = recomputeStaticNetlist(
@@ -1726,8 +2126,105 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             [],
             pinSt
           );
-          return { ...s, wires: [], components: updatedComps, netlist: nl, hasUnsaved: true };
+          return {
+            ...s,
+            wires: [],
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
         }),
+      canUndoCircuit: exposedState.circuitUndoStack.length > 0,
+      canRedoCircuit: exposedState.circuitRedoStack.length > 0,
+      undoCircuit: () =>
+        setState((s) => {
+          if (s.circuitUndoStack.length === 0) return s;
+          const prev = s.circuitUndoStack[s.circuitUndoStack.length - 1];
+          const nextUndo = s.circuitUndoStack.slice(0, -1);
+          const nextRedo = pushUndoEntry(s.circuitRedoStack, s.components, s.wires, s.notes);
+          const restoredComps = prev.components.map((c) => ({
+            ...c,
+            params: { ...c.params },
+            runtimeState: { ...c.runtimeState },
+          }));
+          const restoredWires = prev.wires.map((w) => ({
+            ...w,
+            ...(w.waypoints
+              ? { waypoints: w.waypoints.map(([x, y]) => [x, y] as [number, number]) }
+              : {}),
+          }));
+          const restoredNotes = (prev.notes ?? s.notes).map((n) => ({ ...n }));
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            restoredComps,
+            s.definitions,
+            restoredWires,
+            pinSt
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            wires: restoredWires,
+            notes: restoredNotes,
+            circuitUndoStack: nextUndo,
+            circuitRedoStack: nextRedo,
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        }),
+      redoCircuit: () =>
+        setState((s) => {
+          if (s.circuitRedoStack.length === 0) return s;
+          const next = s.circuitRedoStack[s.circuitRedoStack.length - 1];
+          const nextRedo = s.circuitRedoStack.slice(0, -1);
+          const nextUndo = pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes);
+          const restoredComps = next.components.map((c) => ({
+            ...c,
+            params: { ...c.params },
+            runtimeState: { ...c.runtimeState },
+          }));
+          const restoredWires = next.wires.map((w) => ({
+            ...w,
+            ...(w.waypoints
+              ? { waypoints: w.waypoints.map(([x, y]) => [x, y] as [number, number]) }
+              : {}),
+          }));
+          const restoredNotes = (next.notes ?? s.notes).map((n) => ({ ...n }));
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            restoredComps,
+            s.definitions,
+            restoredWires,
+            pinSt
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            wires: restoredWires,
+            notes: restoredNotes,
+            circuitUndoStack: nextUndo,
+            circuitRedoStack: nextRedo,
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        }),
+      pushCircuitUndoSnapshot: (snapshot) =>
+        setState((s) => ({
+          ...s,
+          circuitUndoStack: pushUndoEntry(
+            s.circuitUndoStack,
+            snapshot.components,
+            snapshot.wires,
+            snapshot.notes ?? s.notes
+          ),
+          circuitRedoStack: [],
+        })),
 
       setSerialTab: (tab) =>
         setState((s) => ({ ...s, serialTab: tab, serialCollapsed: false, serialHidden: false })),
@@ -1895,6 +2392,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           circuit: {
             components: cur.components.map((c) => ({ ...c })),
             wires: cur.wires.map((w) => ({ ...w })),
+            notes: cur.notes.map((n) => ({ ...n })),
           },
           updatedAt: Date.now(),
           saveLocation: 'STORAGE_ARDUINOSIM',
@@ -1947,6 +2445,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           circuit: {
             components: cur.components.map((c) => ({ ...c, runtimeState: { ...c.runtimeState } })),
             wires: cur.wires.map((w) => ({ ...w })),
+            notes: cur.notes.map((n) => ({ ...n })),
           },
           updatedAt: Date.now(),
           saveLocation: cur.currentSaveLocation === 'UNSAVED_DISCARDED' ? 'APK' : cur.currentSaveLocation,
@@ -1986,6 +2485,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               runtimeState: { ...c.runtimeState },
             })),
             wires: sketch.circuit.wires.map((w) => ({ ...w })),
+            notes: (sketch.circuit.notes ?? []).map((n) => ({ ...n })),
           },
           updatedAt: Date.now(),
           saveLocation: sketch.saveLocation === 'UNSAVED_DISCARDED' ? 'APK' : sketch.saveLocation,
@@ -2028,6 +2528,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             savedSketches: nextSaved,
             components: [],
             wires: [],
+            notes: [],
+            circuitUndoStack: [],
+            circuitRedoStack: [],
             netlist: solveCircuitNetlist(board, [], s.definitions, [], {}),
             pinStates: {},
             compileResult: null,
@@ -2066,6 +2569,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               boardId: cur.selectedBoardId,
               components: cur.components,
               wires: cur.wires,
+              notes: cur.notes,
             },
             null,
             2
@@ -2084,7 +2588,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const buf = await file.arrayBuffer();
           const zip = await JSZip.loadAsync(buf);
           const nextFiles: SketchFileTab[] = [];
-          let circuitData: { boardId?: string; components?: PlacedComponent[]; wires?: WireConnection[] } | null = null;
+          let circuitData: { boardId?: string; components?: PlacedComponent[]; wires?: WireConnection[]; notes?: CircuitNote[] } | null = null;
           for (const [path, entry] of Object.entries(zip.files)) {
             if (entry.dir) continue;
             const base = path.split('/').pop() ?? path;
@@ -2104,6 +2608,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const board = s.boards.find((b) => b.id === bId) ?? s.boards[0];
             const comps = circuitData?.components ?? [];
             const wires = circuitData?.wires ?? [];
+            const notes = circuitData?.notes ?? [];
             lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
             return {
               ...s,
@@ -2114,6 +2619,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               activeFileIndex: 0,
               components: comps,
               wires,
+              notes,
+              circuitUndoStack: [],
+              circuitRedoStack: [],
               netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
               pinStates: {},
               compileResult: null,
@@ -2135,7 +2643,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const buf = await file.arrayBuffer();
           const zip = await JSZip.loadAsync(buf);
           const nextFiles: SketchFileTab[] = [];
-          let circuitData: { boardId?: string; components?: PlacedComponent[]; wires?: WireConnection[] } | null = null;
+          let circuitData: { boardId?: string; components?: PlacedComponent[]; wires?: WireConnection[]; notes?: CircuitNote[] } | null = null;
           for (const [path, entry] of Object.entries(zip.files)) {
             if (entry.dir) continue;
             const base = path.split('/').pop() ?? path;
@@ -2154,13 +2662,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const board = s.boards.find((b) => b.id === (circuitData?.boardId ?? s.selectedBoardId)) ?? s.boards[0];
             const comps = circuitData?.components ?? [];
             const wires = circuitData?.wires ?? [];
+            const notes = circuitData?.notes ?? [];
             lastFingerprintRef.current = computeCircuitFingerprint(nextFiles, board);
             const imported: SavedSketch = {
               id: `import_${Date.now()}`,
               name: file.name.replace(/\.zip$/i, ''),
               boardId: board.id,
               files: nextFiles,
-              circuit: { components: comps, wires },
+              circuit: { components: comps, wires, notes },
               updatedAt: Date.now(),
               saveLocation: 'STORAGE_ARDUINOSIM',
               storagePath: `${ANDROID_STORAGE_PATH}/${file.name}`,
@@ -2177,6 +2686,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               activeFileIndex: 0,
               components: comps,
               wires,
+              notes,
+              circuitUndoStack: [],
+              circuitRedoStack: [],
               netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
               pinStates: {},
               compileResult: null,
@@ -2202,13 +2714,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 const board = s.boards.find((b) => b.id === (parsed.boardId ?? s.selectedBoardId)) ?? s.boards[0];
                 const comps = parsed.circuit?.components ?? [];
                 const wires = parsed.circuit?.wires ?? [];
+                const notes = parsed.circuit?.notes ?? [];
                 lastFingerprintRef.current = computeCircuitFingerprint(parsed.files!, board);
                 const imported: SavedSketch = {
                   id: `import_${Date.now()}`,
                   name: parsed.name || file.name.replace(/\.arduinosim\.json$|\.json$/i, ''),
                   boardId: board.id,
                   files: parsed.files!,
-                  circuit: { components: comps, wires },
+                  circuit: { components: comps, wires, notes },
                   updatedAt: Date.now(),
                   saveLocation: 'STORAGE_ARDUINOSIM',
                   storagePath: `${ANDROID_STORAGE_PATH}/${file.name}`,
@@ -2225,6 +2738,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   activeFileIndex: 0,
                   components: comps,
                   wires,
+                  notes,
+                  circuitUndoStack: [],
+                  circuitRedoStack: [],
                   netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
                   pinStates: {},
                   compileResult: null,
@@ -2283,6 +2799,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             activeFileIndex: 0,
             components: comps,
             wires,
+            circuitUndoStack: [],
+            circuitRedoStack: [],
             netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
             pinStates: {},
             compileResult: null,
@@ -2441,6 +2959,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setLang: (lang) => setState((s) => ({ ...s, lang })),
       setTheme: (theme) => setState((s) => ({ ...s, theme })),
+      setBreadboardColor: (breadboardColor) => setState((s) => ({ ...s, breadboardColor })),
+      setShowComponentLabels: (showComponentLabels) =>
+        setState((s) => ({ ...s, showComponentLabels })),
+      toggleComponentLabels: () =>
+        setState((s) => ({ ...s, showComponentLabels: !s.showComponentLabels })),
       setFontSize: (fontSize) => setState((s) => ({ ...s, fontSize })),
       setLayoutMode: (layoutMode) => setState((s) => ({ ...s, layoutMode })),
       setBuzzerAudio: (buzzerAudio) => setState((s) => ({ ...s, buzzerAudio })),
@@ -2621,6 +3144,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 boardId: sketch ? sketch.boardId : cur.selectedBoardId,
                 components: sketch ? sketch.circuit.components : cur.components,
                 wires: sketch ? sketch.circuit.wires : cur.wires,
+                notes: sketch ? sketch.circuit.notes ?? [] : cur.notes,
               },
               null,
               2
