@@ -1146,14 +1146,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         os.makedirs(build_dir, exist_ok=True)
         os.makedirs(sk, exist_ok=True)
         for idx, f in enumerate(body.get("files", [])):
-            name = "sketch.ino" if idx == 0 else os.path.basename(f["name"])
+            name = (slug + ".ino") if idx == 0 else os.path.basename(f["name"])
             fp = os.path.join(sk, name)
             if not (os.path.exists(fp) and open(fp).read() == f["content"]):
                 with open(fp, "w") as out: out.write(f["content"])
         with tempfile.TemporaryDirectory() as out_dir:
             cmd = [
                 "arduino-cli", "compile", "--fqbn", fqbn,
-                "--build-path", build_dir, "--build-cache-path", core_cache,
+                "--build-path", build_dir,
                 "--output-dir", out_dir, "--jobs", "0", "--no-color",
             ]
             if os.path.isdir(LIBS_DIR) and os.listdir(LIBS_DIR):
