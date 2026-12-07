@@ -248,28 +248,28 @@ export const TeachingDialog: React.FC = () => {
 
               <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
                 <h3 className="font-bold text-sm text-emerald-500">
-                  3. {isMs ? 'Cara Compile & Upload ke Board Asli (Arduino IDE / Web Serial)' : 'How to Compile & Upload to a Real Board'}
+                  3. {isMs ? 'Cara Compile & Upload ke Board Asli (USB Auto-Detect / EXE)' : 'How to Compile & Upload to a Real Board (USB Auto-Detect)'}
                 </h3>
                 <ol className="list-decimal pl-4 space-y-1 text-slate-500">
                   <li>
                     {isMs
-                      ? `Semak kod dahulu dengan butang Semak, dan sahkan board (${selectedBoard.name}) serta sambungan wayar pada panel kod.`
-                      : `Verify your sketch first and confirm the detected board (${selectedBoard.name}) and pin wiring shown below the code editor.`}
+                      ? `Buka Muat Naik ke Board USB dan pilih jenis board (${selectedBoard.name}) pada Langkah 1.`
+                      : `Open USB Board Uploader and choose your board (${selectedBoard.name}) in Step 1.`}
                   </li>
                   <li>
                     {isMs
-                      ? 'Pilihan A (Bridge + Web Serial terus dalam app): Jalankan skrip arduino_bridge.py di PC/Termux, klik "Kompil Penuh (Bridge)", pilih port USB board anda, dan klik "Muat Naik ke Board".'
-                      : 'Option A (In-app Bridge + Web Serial): Run arduino_bridge.py on PC/Termux, click "Compile Full (Bridge)", select your USB port, and click "Flash to Board".'}
+                      ? 'Sambungkan kabel USB data: port COM/USB board (Arduino/ESP32) akan dikesan secara automatik di Langkah 2 (atau tekan "+ Sambung Port USB" di pelayar).'
+                      : 'Plug in your USB data cable: the board COM/USB port auto-detects in Step 2 (or click "+ Grant USB Port" in browser mode).'}
                   </li>
                   <li>
                     {isMs
-                      ? 'Pilihan B (Fail .HEX/.BIN dari Arduino IDE): Di Arduino IDE pilih Sketch → Export Compiled Binary, kemudian muat fail .hex/.bin itu dalam dialog Muat Naik Perkakasan.'
-                      : 'Option B (Local .HEX/.BIN): In Arduino IDE choose Sketch → Export Compiled Binary, then load that .hex/.bin inside the Hardware Uploader dialog.'}
+                      ? 'Tekan "Semak + Compile + Upload" untuk semakan kod, kompil arduino-cli automatik (serta muat naik ke board melalui USB), atau guna pilihan Bridge / fail .HEX/.BIN di bahagian Lanjutan.'
+                      : 'Click "Verify + Compile + Upload" for AST verification, automatic arduino-cli build, and USB flashing—or use Bridge / local .HEX/.BIN under Advanced.'}
                   </li>
                   <li>
                     {isMs
-                      ? 'Tip ESP32 asli: Jika proses flash tersekat pada "Connecting...", tekan dan tahan butang BOOT/IO0, tekan butang EN/RESET sekali, kemudian lepas BOOT.'
-                      : 'Real ESP32 tip: If flashing stalls at "Connecting...", hold the BOOT/IO0 button, tap EN/RESET once, then release BOOT.'}
+                      ? 'Tip ESP32 asli: Pastikan pemacu CP210x / CH340 dipasang di Windows; jika flash tersekat pada "Connecting...", tahan BOOT/IO0, ketik EN/RESET sekali, kemudian lepas BOOT.'
+                      : 'Real ESP32 tip: Ensure CP210x / CH340 drivers are installed; if flashing stalls at "Connecting...", hold BOOT/IO0, tap EN/RESET once, then release BOOT.'}
                   </li>
                 </ol>
                 <button

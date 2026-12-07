@@ -3807,6 +3807,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...s.hardware,
               selectedUsbPortId: id,
               connectedPortLabel: brief.label,
+              bridgePort: brief.portPath || s.hardware.bridgePort,
               usbDevices: finalDevices,
               logs: [...s.hardware.logs, `Port USB disambung: ${brief.label}`],
             },

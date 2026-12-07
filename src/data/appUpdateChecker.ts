@@ -15,6 +15,22 @@ export interface VersionChangelogItem {
 
 export const VERSION_CHANGELOG: VersionChangelogItem[] = [
   {
+    version: '1.0.25',
+    date: '2026-12-07',
+    titleMs: 'Auto-Detect USB & ESP32 di EXE, Auto-Save, Cari & Ganti, serta Pembaikan Navigasi',
+    titleEn: 'USB & ESP32 Auto-Detect in EXE, Auto-Save, Search & Replace, and Navigation Polish',
+    highlightsMs: [
+      'Aliran baharu Muat Naik USB 3-langkah: pilih board -> port USB dikesan automatik (termasuk ESP32 CP210x/CH340 pada Windows .exe) -> Semak, Compile & Upload terus dengan arduino-cli.',
+      'Sokongan Auto-Save berkala ke storan, pemilih tema warna sintaks editor (Monokai, Dracula, Solarized), dialog Pintasan Papan Kekunci, dan Cari & Ganti (Ctrl+F / Ctrl+H).',
+      'Pembaikan tatal tetikus/keypad pada toolbar & kanvas, drag-and-drop komponen ke breadboard, menu klik-kanan komponen (Duplicate/Copy/Paste/Padam) serta klik-kanan luar breadboard untuk kembali ke ruang kerja utama.',
+    ],
+    highlightsEn: [
+      'Streamlined 3-step USB Uploader: select board -> live USB port auto-detection (including ESP32 CP210x/CH340 in Windows .exe) -> Verify, Compile & Upload with arduino-cli.',
+      'Periodic sketch Auto-Save, editor syntax highlighting themes (Monokai, Dracula, Solarized), Keyboard Shortcuts dialog, and Search & Replace (Ctrl+F / Ctrl+H).',
+      'Fixed mouse-wheel/touchpad scrolling across toolbars and canvases, component drag-and-drop onto breadboard, right-click component actions, and quick return to main workspace.',
+    ],
+  },
+  {
     version: '1.0.3',
     date: '2026-12-06',
     titleMs: 'Penjajaran Pin Breadboard Tepat & Auto-Versi Kemas Kini',

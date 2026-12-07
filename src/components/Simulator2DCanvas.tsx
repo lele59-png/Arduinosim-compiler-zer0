@@ -4,6 +4,8 @@ import {
   Cable,
   Camera,
   Check,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCopy,
   ClipboardPaste,
   CopyPlus,
@@ -246,6 +248,41 @@ export const Simulator2DCanvas: React.FC = () => {
   const [svgTick, setSvgTick] = useState(0);
   const [isExportingPng, setIsExportingPng] = useState(false);
   const [pngExportSuccess, setPngExportSuccess] = useState(false);
+  const [canScroll2dLeft, setCanScroll2dLeft] = useState(false);
+  const [canScroll2dRight, setCanScroll2dRight] = useState(false);
+  const toolbar2dRef = useRef<HTMLDivElement | null>(null);
+
+  const update2dToolbarScroll = useCallback(() => {
+    const el = toolbar2dRef.current;
+    if (!el) return;
+    setCanScroll2dLeft(el.scrollLeft > 4);
+    setCanScroll2dRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    const el = toolbar2dRef.current;
+    if (!el) return;
+    update2dToolbarScroll();
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 2) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (delta !== 0) {
+        el.scrollLeft += delta;
+        e.preventDefault();
+        update2dToolbarScroll();
+      }
+    };
+    const onScroll = () => update2dToolbarScroll();
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('scroll', onScroll, { passive: true });
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update2dToolbarScroll) : null;
+    ro?.observe(el);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('scroll', onScroll);
+      ro?.disconnect();
+    };
+  }, [update2dToolbarScroll]);
 
   const pointerDragRef = useRef<{
     mode: 'NONE' | 'PAN' | 'COMP' | 'ROTATE' | 'RESIZE' | 'NOTE' | 'NOTE_RESIZE';
@@ -2370,7 +2407,22 @@ export const Simulator2DCanvas: React.FC = () => {
   return (
     <div className="flex flex-col flex-1 min-h-0 bg-[var(--ide-canvas-bench)] overflow-hidden select-none">
       {/* Top 2D Simulator Toolbar */}
-      <div className="shrink-0 flex items-center gap-1.5 px-2.5 py-1.5 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] overflow-x-auto no-scrollbar">
+      <div className="shrink-0 flex items-center gap-1 px-2 py-1.5 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
+        {canScroll2dLeft && (
+          <button
+            type="button"
+            onClick={() => toolbar2dRef.current?.scrollBy({ left: -200, behavior: 'smooth' })}
+            title={isMs ? 'Tatal bar alat ke kiri' : 'Scroll toolbar left'}
+            aria-label="Scroll 2D toolbar left"
+            className="h-7 w-6 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] hover:border-teal-500 flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+        )}
+        <div
+          ref={toolbar2dRef}
+          className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+        >
         <button
           type="button"
           onClick={() => setSimViewMode('VIEW_3D')}
@@ -2871,6 +2923,18 @@ export const Simulator2DCanvas: React.FC = () => {
           </button>
           <SimulatorMoreMenu />
         </div>
+        </div>
+        {canScroll2dRight && (
+          <button
+            type="button"
+            onClick={() => toolbar2dRef.current?.scrollBy({ left: 200, behavior: 'smooth' })}
+            title={isMs ? 'Tatal bar alat ke kanan' : 'Scroll toolbar right'}
+            aria-label="Scroll 2D toolbar right"
+            className="h-7 w-6 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] hover:border-teal-500 flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
       {/* Contextual Banners */}

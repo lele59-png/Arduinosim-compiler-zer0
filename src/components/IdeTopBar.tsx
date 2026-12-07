@@ -84,8 +84,7 @@ export const IdeTopBar: React.FC = () => {
   }>({ active: false, startX: 0, startScrollLeft: 0, moved: false });
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const overviewContainerRef = useRef<HTMLDivElement | null>(null);
-  const desktopInputRef = useRef<HTMLInputElement | null>(null);
-  const mobileInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const updateToolbarScrollButtons = useCallback(() => {
     const el = toolbarScrollRef.current;
@@ -283,12 +282,8 @@ export const IdeTopBar: React.FC = () => {
         e.preventDefault();
         setSearchOpen(true);
         window.requestAnimationFrame(() => {
-          const target =
-            desktopInputRef.current && desktopInputRef.current.offsetParent !== null
-              ? desktopInputRef.current
-              : mobileInputRef.current;
-          target?.focus();
-          target?.select();
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
         });
       }
     };
@@ -612,106 +607,64 @@ export const IdeTopBar: React.FC = () => {
 
       {/* Find in Project (Global Sketch Search) */}
       <div ref={searchContainerRef} className="relative shrink-0">
-        {/* Compact trigger on narrow viewports */}
         <button
           type="button"
           onClick={() => {
-            setSearchOpen((prev) => !prev);
-            window.requestAnimationFrame(() => mobileInputRef.current?.focus());
+            setOverviewOpen(false);
+            setSearchOpen((prev) => {
+              const next = !prev;
+              if (next) {
+                window.requestAnimationFrame(() => {
+                  searchInputRef.current?.focus();
+                  searchInputRef.current?.select();
+                });
+              }
+              return next;
+            });
           }}
           title={
             isMs
               ? 'Cari dalam Projek (Ctrl+Shift+F)'
               : 'Find in Project (Ctrl+Shift+F)'
           }
-          className={`sm:hidden h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer border ${
+          aria-label={isMs ? 'Cari dalam Projek' : 'Find in Project'}
+          className={`h-8 px-2 rounded-lg flex items-center gap-1.5 cursor-pointer border text-xs font-mono-code font-semibold transition-colors ${
             searchOpen || trimmedQuery
-              ? 'bg-teal-500/15 border-teal-500/40 text-teal-500'
-              : 'bg-slate-200/70 dark:bg-slate-800/80 border-transparent text-slate-600 dark:text-slate-300'
+              ? 'bg-teal-500/15 border-teal-500/40 text-teal-600 dark:text-teal-300'
+              : 'bg-slate-200/70 dark:bg-slate-800/80 border-[var(--ide-border-subtle)] text-slate-700 dark:text-slate-200 hover:border-teal-500/40'
           }`}
         >
-          <Search className="w-3.5 h-3.5" />
-        </button>
-
-        {/* Inline search bar on sm+ viewports */}
-        <div
-          className={`hidden sm:flex h-8 items-center gap-1 px-2 rounded-lg border transition-colors ${
-            searchOpen
-              ? 'bg-white dark:bg-slate-900 border-teal-500/60 ring-1 ring-teal-500/30'
-              : 'bg-slate-200/70 dark:bg-slate-800/80 border-[var(--ide-border-subtle)] hover:border-teal-500/40'
-          }`}
-          title={
-            isMs
-              ? 'Cari merentasi semua fail dalam projek (Ctrl+Shift+F)'
-              : 'Search across all files in project (Ctrl+Shift+F)'
-          }
-        >
-          <Search className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-          <input
-            ref={desktopInputRef}
-            type="text"
-            value={searchQuery}
-            onFocus={() => setSearchOpen(true)}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setSearchOpen(true);
-            }}
-            onKeyDown={handleSearchKeyDown}
-            placeholder={isMs ? 'Cari dalam projek...' : 'Find in project...'}
-            aria-label={isMs ? 'Cari dalam projek' : 'Find in project'}
-            className="w-32 md:w-44 lg:w-52 bg-transparent text-xs font-mono-code text-slate-900 dark:text-slate-100 placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none select-text"
-          />
+          <Search className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden xl:inline">
+            {isMs ? 'Cari' : 'Find'}
+          </span>
           {trimmedQuery && (
-            <span className="text-[10px] font-mono-code font-semibold px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-600 dark:text-teal-300 shrink-0">
+            <span className="text-[10px] font-mono-code font-bold px-1.5 py-0.2 rounded bg-teal-600 text-white shrink-0">
               {searchResults.totalMatches}
             </span>
           )}
-          <button
-            type="button"
-            onClick={() => setCaseSensitive((v) => !v)}
-            title={isMs ? 'Peka huruf besar/kecil' : 'Match case'}
-            className={`h-5 px-1 rounded text-[10px] font-mono-code font-bold cursor-pointer shrink-0 ${
-              caseSensitive
-                ? 'bg-teal-600 text-white'
-                : 'text-slate-500 dark:text-slate-400 hover:bg-slate-300/60 dark:hover:bg-slate-700/60'
-            }`}
-          >
-            Aa
-          </button>
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery('');
-                desktopInputRef.current?.focus();
-              }}
-              title={isMs ? 'Kosongkan carian' : 'Clear search'}
-              className="h-5 w-5 rounded flex items-center justify-center text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer shrink-0"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          )}
-        </div>
+        </button>
 
         {/* Search Results Dropdown */}
         {searchOpen && (
           <div className="absolute right-0 top-full mt-1.5 w-[min(92vw,29rem)] rounded-xl bg-white dark:bg-slate-900 border border-[var(--ide-border-subtle)] shadow-2xl overflow-hidden z-50">
-            {/* Mobile-only embedded search bar inside popover */}
-            <div className="sm:hidden p-2 border-b border-[var(--ide-border-subtle)] flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950/60">
+            {/* Search input inside popover (all viewports) */}
+            <div className="p-2 border-b border-[var(--ide-border-subtle)] flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950/60">
               <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               <input
-                ref={mobileInputRef}
+                ref={searchInputRef}
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={handleSearchKeyDown}
-                placeholder={isMs ? 'Cari dalam projek...' : 'Find in project...'}
+                placeholder={isMs ? 'Cari dalam semua fail projek...' : 'Search across all project files...'}
                 aria-label={isMs ? 'Cari dalam projek' : 'Find in project'}
                 className="flex-1 min-w-0 bg-transparent text-xs font-mono-code text-slate-900 dark:text-slate-100 placeholder:text-slate-500 focus:outline-none select-text"
               />
               <button
                 type="button"
                 onClick={() => setCaseSensitive((v) => !v)}
+                title={isMs ? 'Peka huruf besar/kecil' : 'Match case'}
                 className={`h-6 px-1.5 rounded text-[10px] font-mono-code font-bold cursor-pointer ${
                   caseSensitive
                     ? 'bg-teal-600 text-white'
@@ -725,8 +678,9 @@ export const IdeTopBar: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setSearchQuery('');
-                    mobileInputRef.current?.focus();
+                    searchInputRef.current?.focus();
                   }}
+                  title={isMs ? 'Kosongkan carian' : 'Clear search'}
                   className="h-6 w-6 rounded flex items-center justify-center text-slate-500 cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -838,10 +792,10 @@ export const IdeTopBar: React.FC = () => {
           }`}
         >
           <BarChart3 className="w-3.5 h-3.5 text-teal-500 shrink-0" />
-          <span className="hidden md:inline">
+          <span className="hidden lg:inline">
             {isMs ? 'Ringkasan' : 'Overview'}
           </span>
-          <span className="hidden xl:inline text-[10px] px-1.5 py-0.5 rounded bg-slate-300/60 dark:bg-slate-700/70 text-slate-600 dark:text-slate-300">
+          <span className="hidden 2xl:inline text-[10px] px-1.5 py-0.5 rounded bg-slate-300/60 dark:bg-slate-700/70 text-slate-600 dark:text-slate-300">
             {projectOverview.totalLines}L · {projectOverview.componentCount}P ·{' '}
             {projectOverview.flashPct}%
           </span>

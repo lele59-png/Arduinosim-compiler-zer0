@@ -417,7 +417,17 @@ export const CodeEditorPane: React.FC = () => {
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--syntax-editor-bg)] overflow-hidden">
       {/* File Tabs + Undo/Redo/Find */}
       <div className="shrink-0 flex items-center gap-1 px-2 py-1 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
-        <div className="flex-1 flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <div
+          onWheel={(e) => {
+            const el = e.currentTarget;
+            if (el.scrollWidth <= el.clientWidth + 2) return;
+            const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+            if (delta !== 0) {
+              el.scrollLeft += delta;
+            }
+          }}
+          className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar"
+        >
           {state.files.map((tab, idx) => {
             const selected = idx === state.activeFileIndex;
             return (
@@ -462,7 +472,7 @@ export const CodeEditorPane: React.FC = () => {
           onClick={handleUndo}
           disabled={undoStackRef.current.length === 0}
           title={t.undo}
-          className="h-7 w-7 rounded-md flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 cursor-pointer"
+          className="h-7 w-7 rounded-md flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
         >
           <Undo2 className="w-3.5 h-3.5" />
         </button>
@@ -472,7 +482,7 @@ export const CodeEditorPane: React.FC = () => {
           onClick={handleRedo}
           disabled={redoStackRef.current.length === 0}
           title={t.redo}
-          className="h-7 w-7 rounded-md flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 cursor-pointer"
+          className="h-7 w-7 rounded-md flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
         >
           <Redo2 className="w-3.5 h-3.5" />
         </button>
@@ -553,7 +563,7 @@ export const CodeEditorPane: React.FC = () => {
             });
           }}
           title={`${t.findReplace} (Ctrl+F / Ctrl+H)`}
-          className={`h-7 w-7 rounded-md flex items-center justify-center cursor-pointer ${
+          className={`h-7 w-7 rounded-md flex items-center justify-center shrink-0 cursor-pointer ${
             showFindBar
               ? 'bg-teal-500/15 text-teal-500'
               : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'

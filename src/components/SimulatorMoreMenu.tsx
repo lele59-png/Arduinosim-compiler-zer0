@@ -1,12 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Camera,
   Check,
   CopyPlus,
   Download,
   Folder,
+  GraduationCap,
   Home,
+  Keyboard,
+  LayoutGrid,
   MoreVertical,
+  Puzzle,
+  Settings,
   Smartphone,
   StickyNote,
   Tag,
@@ -30,6 +36,10 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({ buttonClas
     duplicateSimulator,
     deleteSimulator,
     openMainMenuSection,
+    returnToMainWorkspace,
+    setActiveModal,
+    setShowTeaching,
+    setShowKeyboardShortcuts,
     setBreadboardColor,
     toggleComponentLabels,
     clearNotes,
@@ -219,6 +229,84 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({ buttonClas
               </span>
             </button>
           )}
+
+          <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
+
+          <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            {isMs ? 'Alat & Pengurus IDE' : 'IDE Tools & Managers'}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              returnToMainWorkspace();
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer font-medium"
+          >
+            <LayoutGrid className="w-4 h-4 shrink-0 text-teal-500" />
+            <span>{isMs ? 'Paparan Utama (Kod + Simulator)' : 'Main Split View'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setActiveModal('LIBRARIES');
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer font-medium"
+          >
+            <BookOpen className="w-4 h-4 shrink-0 text-sky-500" />
+            <span>{isMs ? 'Pengurus Library' : 'Libraries'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setActiveModal('PLUGINS');
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer font-medium"
+          >
+            <Puzzle className="w-4 h-4 shrink-0 text-violet-500" />
+            <span>{isMs ? 'Pengurus Plugin' : 'Plugins'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setShowTeaching(true);
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer font-medium"
+          >
+            <GraduationCap className="w-4 h-4 shrink-0 text-emerald-500" />
+            <span>{isMs ? 'Panduan & Pinout' : 'Teaching & Pinout'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setShowKeyboardShortcuts(true);
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer font-medium"
+          >
+            <Keyboard className="w-4 h-4 shrink-0 text-amber-500" />
+            <span>{isMs ? 'Pintasan Papan Kekunci' : 'Keyboard Shortcuts'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setActiveModal('SETTINGS');
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer font-medium"
+          >
+            <Settings className="w-4 h-4 shrink-0 text-slate-400" />
+            <span>{isMs ? 'Tetapan IDE' : 'Settings'}</span>
+          </button>
 
           <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
 
