@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Cable,
   Check,
@@ -31,6 +32,8 @@ export const HardwareUploadDialog: React.FC = () => {
     setShowHardwareUpload,
     selectBoard,
     scanUsbPorts,
+    refreshHardwareDiagnostics,
+    installMissingCore,
     selectUsbPort,
     refreshUsbDevices,
     setBridgeUrl,
@@ -211,7 +214,9 @@ export const HardwareUploadDialog: React.FC = () => {
                 <button
                   type="button"
                   disabled={hw.isBusy}
-                  onClick={() => void scanUsbPorts(true)}
+                  onClick={() => {
+                    void scanUsbPorts(true).then(() => refreshHardwareDiagnostics());
+                  }}
                   className="h-7 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-sky-500 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3 text-sky-500" />
@@ -230,6 +235,27 @@ export const HardwareUploadDialog: React.FC = () => {
                 )}
               </div>
             </div>
+
+            {hw.missingDriverHints.length > 0 && (
+              <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 text-[11px] space-y-1">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>
+                    {isMs
+                      ? 'Peranti USB ESP32/UART dikesan tanpa pemacu (driver) COM!'
+                      : 'ESP32/USB UART chip detected without an installed COM driver!'}
+                  </span>
+                </div>
+                <div className="font-mono-code text-[10.5px] opacity-90">
+                  {hw.missingDriverHints.join(' · ')}
+                </div>
+                <p className="opacity-90">
+                  {isMs
+                    ? 'Sila pasang pemacu Silicon Labs CP210x (CP2102/CP2104) atau WCH CH340/CH9102 pada Windows supaya port COM muncul secara automatik.'
+                    : 'Install the Silicon Labs CP210x or WCH CH340/CH9102 Windows driver so its COM port appears automatically.'}
+                </p>
+              </div>
+            )}
 
             {hw.usbDevices.length > 0 ? (
               <div className="space-y-1.5 max-h-36 overflow-y-auto">
@@ -292,7 +318,11 @@ export const HardwareUploadDialog: React.FC = () => {
                     : t.usbNotSupported}
                 </div>
                 <p className="text-[11px] text-slate-500">
-                  {isMs
+                  {isEsp
+                    ? isMs
+                      ? 'Untuk ESP32/ESP8266: pastikan guna kabel USB DATA (bukan kabel cas sahaja) dan pemacu CP210x / CH9102 / CH340 dipasang di Windows, kemudian tekan "Imbas".'
+                      : 'For ESP32/ESP8266: use a USB DATA cable (not charge-only) and ensure CP210x / CH9102 / CH340 driver is installed, then click "Scan".'
+                    : isMs
                     ? 'Jika menggunakan pelayar Chrome/Edge dan port baharu tidak muncul secara automatik, tekan "+ Sambung Port USB" sekali untuk memberi kebenaran USB.'
                     : 'In Chrome/Edge, if a newly plugged board needs browser permission, click "+ Grant USB Port" once.'}
                 </p>
@@ -365,6 +395,58 @@ export const HardwareUploadDialog: React.FC = () => {
                 <Play className="w-4 h-4 fill-current shrink-0" />
                 <span>{isMs ? 'Semak + Compile + Upload' : 'Verify + Compile + Upload'}</span>
               </button>
+            </div>
+
+            {/* Compiler Engine & Missing Core Status */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-[11px]">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    hw.cliAvailable || hw.bridgeOnline
+                      ? 'bg-emerald-500'
+                      : hw.cliAvailable === false && hw.bridgeOnline === false
+                      ? 'bg-amber-500'
+                      : 'bg-slate-400'
+                  }`}
+                />
+                <span className="truncate">
+                  {hw.cliAvailable
+                    ? isMs
+                      ? `Enjin Compile: arduino-cli aktif${hw.cliPath ? ` (${hw.cliPath})` : ''}`
+                      : `Compile Engine: arduino-cli ready${hw.cliPath ? ` (${hw.cliPath})` : ''}`
+                    : hw.bridgeOnline
+                    ? isMs
+                      ? `Enjin Compile: Bridge aktif (${hw.bridgeUrl})`
+                      : `Compile Engine: Bridge online (${hw.bridgeUrl})`
+                    : isMs
+                    ? 'arduino-cli / Bridge belum ditemui — Semak Kod (1) sedia digunakan, atau pasang arduino-cli / Arduino IDE 2.x / jalankan arduino_bridge.py untuk Compile (.hex/.bin).'
+                    : 'arduino-cli / Bridge not found — Verify Code (1) works offline; install arduino-cli / Arduino IDE 2.x or run arduino_bridge.py to compile .hex/.bin.'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {hw.missingCore && hw.cliAvailable && (
+                  <button
+                    type="button"
+                    disabled={hw.isBusy}
+                    onClick={() => void installMissingCore(hw.missingCore!)}
+                    className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10.5px] cursor-pointer"
+                  >
+                    {isMs ? `Pasang Core ${hw.missingCore}` : `Install Core ${hw.missingCore}`}
+                  </button>
+                )}
+                {!hw.cliAvailable && !hw.bridgeOnline && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAdvanced(true);
+                      setShowGuide(true);
+                    }}
+                    className="px-2 py-1 rounded-md border border-[var(--ide-border-subtle)] hover:border-teal-500 font-semibold text-[10.5px] cursor-pointer"
+                  >
+                    {isMs ? 'Buka Panduan CLI' : 'Open CLI Guide'}
+                  </button>
+                )}
+              </div>
             </div>
 
             {hw.progress && (

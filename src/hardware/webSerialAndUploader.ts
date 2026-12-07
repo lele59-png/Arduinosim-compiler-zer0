@@ -24,6 +24,7 @@ export interface RemoteCompileResponse {
   binBase64?: string | null;
   binOffset?: number | null;
   fileName?: string | null;
+  missingCore?: string | null;
   stdout?: string | null;
   stderr?: string | null;
   flashBytes?: number | null;
@@ -38,18 +39,29 @@ export interface WebSerialPortLike {
   writable: WritableStream<Uint8Array> | null;
 }
 
+export interface ElectronSerialDiagnostics {
+  cliAvailable: boolean;
+  cliPath?: string | null;
+  portCount: number;
+  missingDriverDevices?: string[];
+}
+
 export interface ElectronSerialBridge {
   isElectron?: boolean;
   listPorts?: () => Promise<
     Array<{
-      path: string;
-      label: string;
+      id?: string;
+      path?: string;
+      portPath?: string;
+      label?: string;
       vendorId?: number;
       productId?: number;
       manufacturer?: string;
     }>
   >;
-  hasArduinoCli?: () => Promise<{ available: boolean; path?: string | null }>;
+  hasArduinoCli?: () => Promise<boolean | { available: boolean; path?: string | null }>;
+  getDiagnostics?: () => Promise<ElectronSerialDiagnostics>;
+  installCore?: (coreId: string) => Promise<{ success: boolean; stdout?: string; stderr?: string }>;
   compileSketch?: (payload: {
     fqbn: string;
     files: Array<{ name: string; content: string }>;
@@ -59,7 +71,7 @@ export interface ElectronSerialBridge {
     port: string;
     files: Array<{ name: string; content: string }>;
   }) => Promise<RemoteCompileResponse>;
-  selectPortPreference?: (portIdOrLabel: string) => Promise<boolean>;
+  selectPortPreference?: (portIdOrLabel: string) => Promise<boolean | { ok: boolean }>;
 }
 
 interface NavigatorWithSerial extends Navigator {
@@ -135,21 +147,39 @@ export async function listGrantedUsbPorts(): Promise<{
 
 export async function listAllDetectedUsbPorts(): Promise<UsbDeviceBrief[]> {
   const results: UsbDeviceBrief[] = [];
+  const osVidPids = new Set<string>();
   const es = getElectronSerial();
   if (es?.listPorts) {
     try {
       const osPorts = await es.listPorts();
       for (const p of osPorts) {
+        const portPath = String(p.path || p.portPath || '').trim();
+        if (!portPath || portPath.toLowerCase() === 'undefined') continue;
+
         const hwDesc = describeUsbHardware(p.vendorId, p.productId);
-        const label = p.label && p.label !== p.path
-          ? `${p.path} · ${p.label}`
-          : p.vendorId
-          ? `${p.path} · ${hwDesc}`
-          : `${p.path}${p.manufacturer ? ` · ${p.manufacturer}` : ''}`;
+        const escaped = portPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const cleanedLabel = String(p.label || '')
+          .replace(new RegExp(`^${escaped}\\s*[—·:-]\\s*`, 'i'), '')
+          .replace(/^undefined\s*[—·:-]\s*/i, '')
+          .trim();
+
+        const detail =
+          cleanedLabel && cleanedLabel.toLowerCase() !== portPath.toLowerCase()
+            ? p.vendorId && !cleanedLabel.includes('0x')
+              ? `${cleanedLabel} (${hwDesc.match(/0x[0-9A-F:]+/i)?.[0] || ''})`.replace(/\(\)/, '').trim()
+              : cleanedLabel
+            : p.vendorId
+            ? hwDesc
+            : p.manufacturer || 'USB Serial';
+
+        if (p.vendorId) {
+          osVidPids.add(`${p.vendorId}:${p.productId ?? ''}`);
+        }
+
         results.push({
-          id: `os:${p.path}`,
-          label,
-          portPath: p.path,
+          id: p.id || `os:${portPath}`,
+          label: `${portPath} — ${detail}`,
+          portPath,
           vendorId: p.vendorId,
           productId: p.productId,
           manufacturer: p.manufacturer,
@@ -163,6 +193,9 @@ export async function listAllDetectedUsbPorts(): Promise<UsbDeviceBrief[]> {
 
   const web = await listGrantedUsbPorts();
   for (const wb of web.briefs) {
+    if (results.length > 0 && wb.vendorId && osVidPids.has(`${wb.vendorId}:${wb.productId ?? ''}`)) {
+      continue;
+    }
     results.push(wb);
   }
   return results;
@@ -849,9 +882,60 @@ export async function hasNativeElectronCli(): Promise<boolean> {
   if (!es?.hasArduinoCli) return false;
   try {
     const res = await es.hasArduinoCli();
+    if (typeof res === 'boolean') return res;
     return Boolean(res?.available);
   } catch {
     return false;
+  }
+}
+
+export async function getNativeElectronDiagnostics(): Promise<ElectronSerialDiagnostics | null> {
+  const es = getElectronSerial();
+  if (!es) return null;
+  if (es.getDiagnostics) {
+    try {
+      return await es.getDiagnostics();
+    } catch {
+      // fallback below
+    }
+  }
+  if (es.hasArduinoCli) {
+    try {
+      const res = await es.hasArduinoCli();
+      const avail = typeof res === 'boolean' ? res : Boolean(res?.available);
+      const cliPath = typeof res === 'object' && res ? res.path || null : null;
+      return { cliAvailable: avail, cliPath, portCount: 0, missingDriverDevices: [] };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function installBoardCoreViaElectron(
+  coreId: string
+): Promise<{ success: boolean; stdout?: string; stderr?: string }> {
+  const es = getElectronSerial();
+  if (!es?.installCore) {
+    return {
+      success: false,
+      stderr: 'Pemasangan core automatik hanya disokong dalam aplikasi desktop (.exe).',
+    };
+  }
+  return es.installCore(coreId);
+}
+
+export async function pingArduinoBridge(bridgeUrl: string): Promise<boolean> {
+  const endpoint = `${bridgeUrl.replace(/\/+$/, '')}/compile`;
+  const ctrl = new AbortController();
+  const timer = globalThis.setTimeout(() => ctrl.abort(), 1100);
+  try {
+    const resp = await fetch(endpoint, { method: 'OPTIONS', signal: ctrl.signal });
+    return resp.ok || resp.status === 204 || resp.status === 405;
+  } catch {
+    return false;
+  } finally {
+    globalThis.clearTimeout(timer);
   }
 }
 
@@ -891,25 +975,50 @@ export async function uploadViaNativeOrBridge(
   return { resp, via: 'HTTP_BRIDGE' };
 }
 
+function formatBridgeConnectionError(bridgeUrl: string, err: unknown): Error {
+  const es = getElectronSerial();
+  const baseMsg = err instanceof Error ? err.message : String(err);
+  if (/failed to fetch|networkerror|load failed|aborted|fetch/i.test(baseMsg)) {
+    if (es) {
+      return new Error(
+        `arduino-cli tempatan tidak ditemui dan pelayan Bridge (${bridgeUrl}) tidak aktif. Sila pasang arduino-cli atau Arduino IDE 2.x di PC anda, atau jalankan arduino_bridge.py.`
+      );
+    }
+    return new Error(
+      `Pelayan Bridge (${bridgeUrl}) tidak dapat dihubungi. Untuk hasilkan firmware .hex/.bin daripada pelayar web, jalankan python3 arduino_bridge.py di PC/Termux atau muatkan fail .hex/.bin sedia ada.`
+    );
+  }
+  return err instanceof Error ? err : new Error(baseMsg);
+}
+
 export async function compileViaArduinoCliBridge(
   bridgeUrl: string,
   board: BoardDefinition,
   files: SketchFileTab[]
 ): Promise<RemoteCompileResponse> {
   const endpoint = `${bridgeUrl.replace(/\/+$/, '')}/compile`;
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      fqbn: board.fqbn,
-      boardId: board.id,
-      files: files.map((f) => ({ name: f.name, content: f.content })),
-    }),
-  });
-  if (!resp.ok) {
-    throw new Error(`Pelayan arduino-cli memulangkan ralat HTTP ${resp.status}`);
+  const ctrl = new AbortController();
+  const timer = globalThis.setTimeout(() => ctrl.abort(), 90000);
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        fqbn: board.fqbn,
+        boardId: board.id,
+        files: files.map((f) => ({ name: f.name, content: f.content })),
+      }),
+    });
+    if (!resp.ok) {
+      throw new Error(`Pelayan arduino-cli memulangkan ralat HTTP ${resp.status}`);
+    }
+    return (await resp.json()) as RemoteCompileResponse;
+  } catch (err) {
+    throw formatBridgeConnectionError(bridgeUrl, err);
+  } finally {
+    globalThis.clearTimeout(timer);
   }
-  return (await resp.json()) as RemoteCompileResponse;
 }
 
 export async function uploadViaArduinoCliBridge(
@@ -919,20 +1028,29 @@ export async function uploadViaArduinoCliBridge(
   portPath: string
 ): Promise<RemoteCompileResponse> {
   const endpoint = `${bridgeUrl.replace(/\/+$/, '')}/upload`;
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      fqbn: board.fqbn,
-      boardId: board.id,
-      files: files.map((f) => ({ name: f.name, content: f.content })),
-      port: portPath,
-    }),
-  });
-  if (!resp.ok) {
-    throw new Error(`Pelayan arduino-cli upload memulangkan ralat HTTP ${resp.status}`);
+  const ctrl = new AbortController();
+  const timer = globalThis.setTimeout(() => ctrl.abort(), 120000);
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        fqbn: board.fqbn,
+        boardId: board.id,
+        files: files.map((f) => ({ name: f.name, content: f.content })),
+        port: portPath,
+      }),
+    });
+    if (!resp.ok) {
+      throw new Error(`Pelayan arduino-cli upload memulangkan ralat HTTP ${resp.status}`);
+    }
+    return (await resp.json()) as RemoteCompileResponse;
+  } catch (err) {
+    throw formatBridgeConnectionError(bridgeUrl, err);
+  } finally {
+    globalThis.clearTimeout(timer);
   }
-  return (await resp.json()) as RemoteCompileResponse;
 }
 
 export const TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT = `#!/usr/bin/env python3

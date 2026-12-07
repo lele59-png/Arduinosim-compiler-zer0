@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('electronSerial', {
   isElectron: true,
   listPorts: () => ipcRenderer.invoke('serial:list-ports'),
   hasArduinoCli: () => ipcRenderer.invoke('serial:has-arduino-cli'),
+  getDiagnostics: () => ipcRenderer.invoke('serial:get-diagnostics'),
+  installCore: (coreId) => ipcRenderer.invoke('serial:install-core', coreId),
   compileSketch: (payload) => ipcRenderer.invoke('serial:compile-sketch', payload),
   uploadSketch: (payload) => ipcRenderer.invoke('serial:upload-sketch', payload),
   selectPortPreference: (portId) => ipcRenderer.invoke('serial:select-port-preference', portId),

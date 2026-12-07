@@ -50,11 +50,14 @@ import {
   flashEspSlipWebSerial,
   getDiagnosticBlinkHex,
   getElectronSerial,
+  getNativeElectronDiagnostics,
   getWebSerialPortById,
   hasNativeElectronCli,
+  installBoardCoreViaElectron,
   isWebSerialSupported,
   listAllDetectedUsbPorts,
   parseIntelHex,
+  pingArduinoBridge,
   readBoardMemoryWebSerial,
   requestAndRegisterUsbSerialPort,
   requestUsbSerialPort,
@@ -650,6 +653,8 @@ export interface IdeContextValue {
   importInoFromGithub: (repo: string, branch: string, filePath: string) => Promise<boolean>;
 
   scanUsbPorts: (autoSelectNew?: boolean) => Promise<UsbDeviceBrief[]>;
+  refreshHardwareDiagnostics: () => Promise<void>;
+  installMissingCore: (coreId: string) => Promise<void>;
   selectUsbPort: (portId: string) => void;
   refreshUsbDevices: () => Promise<void>;
   setBridgeUrl: (url: string) => void;
@@ -800,6 +805,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       usbSupported: isWebSerialSupported() || Boolean(getElectronSerial()),
       usbDevices: [],
       memoryReport: null,
+      cliAvailable: null,
+      cliPath: null,
+      bridgeOnline: null,
+      missingDriverHints: [],
+      missingCore: null,
     },
 
     activeScreen: 'MAIN_MENU',
@@ -1695,24 +1705,42 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return detected;
   }, []);
 
-  // Auto-detect USB ports while Hardware Upload dialog is open
+  const refreshHardwareDiagnostics = useCallback(async () => {
+    const bridgeUrl = stateRef.current.hardware.bridgeUrl;
+    const [diag, bridgeOk] = await Promise.all([
+      getNativeElectronDiagnostics(),
+      pingArduinoBridge(bridgeUrl),
+    ]);
+    setState((s) => ({
+      ...s,
+      hardware: {
+        ...s.hardware,
+        cliAvailable: diag ? diag.cliAvailable : false,
+        cliPath: diag?.cliPath ?? null,
+        bridgeOnline: bridgeOk,
+        missingDriverHints: diag?.missingDriverDevices ?? [],
+      },
+    }));
+  }, []);
+
+  // Auto-detect USB ports & check CLI/Bridge readiness while Hardware Upload dialog is open
   useEffect(() => {
     if (!state.showHardwareUpload) return;
-    void scanUsbPorts(true);
+    void scanUsbPorts(true).then(() => refreshHardwareDiagnostics());
     const unsub = subscribeUsbHotplug(() => {
-      void scanUsbPorts(true);
+      void scanUsbPorts(true).then(() => refreshHardwareDiagnostics());
     });
     const hasNativePorts = Boolean(getElectronSerial()?.listPorts);
     const pollId = hasNativePorts
       ? window.setInterval(() => {
           void scanUsbPorts(true);
-        }, 1800)
+        }, 2000)
       : null;
     return () => {
       unsub();
       if (pollId !== null) window.clearInterval(pollId);
     };
-  }, [state.showHardwareUpload, scanUsbPorts]);
+  }, [state.showHardwareUpload, scanUsbPorts, refreshHardwareDiagnostics]);
 
   // Actions object
   const value = useMemo<IdeContextValue>(
@@ -1780,15 +1808,39 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
       selectBoard: (boardId) =>
         setState((s) => {
+          const nextBoard = s.boards.find((b) => b.id === boardId) ?? s.boards[0];
           const recommendedBaud = boardId === 'nano' ? 57600 : 115200;
           const keepCustomBaud = s.hardware.uploadBaud !== 57600 && s.hardware.uploadBaud !== 115200;
+          const nextOffset =
+            boardId === 'esp8266'
+              ? 0x0
+              : nextBoard.family === 'esp32'
+              ? 0x10000
+              : s.hardware.espFlashOffset;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            nextBoard,
+            s.components,
+            s.definitions,
+            s.wires,
+            s.pinStates
+          );
+          const preserveFileFirmware = s.hardware.firmwareSource === 'FILE';
           return {
             ...s,
             selectedBoardId: boardId,
+            components: updatedComps,
+            netlist: nl,
             hasUnsaved: true,
             hardware: {
               ...s.hardware,
               uploadBaud: keepCustomBaud ? s.hardware.uploadBaud : recommendedBaud,
+              espFlashOffset: nextOffset,
+              compiledHex: preserveFileFirmware ? s.hardware.compiledHex : null,
+              compiledBin: preserveFileFirmware ? s.hardware.compiledBin : null,
+              customFileName: preserveFileFirmware ? s.hardware.customFileName : null,
+              verifySnapshot: '',
+              missingCore: null,
+              progress: null,
             },
           };
         }),
@@ -1825,7 +1877,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       updateFileCode: (index, content) =>
         setState((s) => {
           const next = s.files.map((f, i) => (i === index ? { ...f, content } : f));
-          return { ...s, files: next, hasUnsaved: true };
+          const preserveFileFirmware = s.hardware.firmwareSource === 'FILE';
+          return {
+            ...s,
+            files: next,
+            hasUnsaved: true,
+            hardware: {
+              ...s.hardware,
+              compiledHex: preserveFileFirmware ? s.hardware.compiledHex : null,
+              compiledBin: preserveFileFirmware ? s.hardware.compiledBin : null,
+              customFileName: preserveFileFirmware ? s.hardware.customFileName : null,
+              verifySnapshot: '',
+            },
+          };
         }),
       jumpToCodeLine: (line) =>
         setState((s) => ({
@@ -2642,7 +2706,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
         try {
-          const port = await requestUsbSerialPort();
+          const port = await requestUsbSerialPort(
+            stateRef.current.hardware.bridgePort || stateRef.current.hardware.connectedPortLabel || undefined
+          );
           await port.open({ baudRate: stateRef.current.baudRate });
           monitorPortRef.current = port;
           activeUsbPortRef.current = port;
@@ -3657,6 +3723,53 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
 
       scanUsbPorts,
+      refreshHardwareDiagnostics,
+      installMissingCore: async (coreId: string) => {
+        setState((s) => ({
+          ...s,
+          hardware: {
+            ...s.hardware,
+            isBusy: true,
+            progress: {
+              phase: 'SYNC',
+              pct: 25,
+              message: `Memasang core ${coreId} melalui arduino-cli (mungkin mengambil masa 1-3 minit)...`,
+            },
+            logs: [...s.hardware.logs, `Memasang board core ${coreId}...`],
+          },
+        }));
+        try {
+          const res = await installBoardCoreViaElectron(coreId);
+          if (!res.success) {
+            throw new Error(res.stderr || `Gagal memasang core ${coreId}.`);
+          }
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              missingCore: null,
+              progress: {
+                phase: 'DONE',
+                pct: 100,
+                message: `Core ${coreId} siap dipasang! Tekan Compile sekarang.`,
+              },
+              logs: [...s.hardware.logs, res.stdout || `Core ${coreId} berjaya dipasang.`],
+            },
+          }));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              progress: { phase: 'ERROR', pct: 0, message: msg },
+              logs: [...s.hardware.logs, `ERR Core: ${msg}`],
+            },
+          }));
+        }
+      },
       selectUsbPort: (portId: string) => {
         const cur = stateRef.current;
         const match = cur.hardware.usbDevices.find((d) => d.id === portId);
@@ -3809,24 +3922,51 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       },
       runHardwareCompileOnly: async () => {
+        const verifyRes = verifyCode();
+        if (!verifyRes.success) {
+          const errMsg = verifyRes.errors[0]?.message ?? 'Terdapat ralat sintaks dalam kod.';
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              verifySnapshot: `${verifyRes.errors.length} error(s)`,
+              progress: { phase: 'ERROR', pct: 0, message: `Semak kod gagal: ${errMsg}` },
+              logs: [...s.hardware.logs, `ERR Semak: ${errMsg}`],
+            },
+          }));
+          return;
+        }
+
         setState((s) => ({
           ...s,
           hardware: {
             ...s.hardware,
             isBusy: true,
+            missingCore: null,
+            verifySnapshot: `OK (${verifyRes.flashBytes} B)`,
             progress: { phase: 'CONNECTING', pct: 25, message: `Mengompil untuk ${selectedBoard.name} (${selectedBoard.fqbn})...` },
           },
         }));
         try {
           const cur = stateRef.current;
           const { resp, via } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
-          if (!resp.success) throw new Error(resp.stderr || 'Kompilasi gagal.');
+          if (!resp.success) {
+            if (resp.missingCore) {
+              setState((s) => ({
+                ...s,
+                hardware: { ...s.hardware, missingCore: resp.missingCore ?? null },
+              }));
+            }
+            throw new Error(resp.stderr || 'Kompilasi gagal.');
+          }
           const bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
           setState((s) => ({
             ...s,
             hardware: {
               ...s.hardware,
               isBusy: false,
+              missingCore: null,
               compiledHex: resp.hex ?? null,
               compiledBin: bin,
               espFlashOffset: resp.binOffset ?? s.hardware.espFlashOffset,
@@ -3857,7 +3997,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
       runHardwareUpload: async (mode) => {
         const cur = stateRef.current;
-        setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: true } }));
+        setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: true, missingCore: null } }));
         try {
           const selectedBrief = cur.hardware.usbDevices.find((d) => d.id === cur.hardware.selectedUsbPortId);
 
@@ -3907,7 +4047,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               cur.files,
               targetPortPath
             );
-            if (!resp.success) throw new Error(resp.stderr || 'Muat naik gagal.');
+            if (!resp.success) {
+              if (resp.missingCore) {
+                setState((s) => ({
+                  ...s,
+                  hardware: { ...s.hardware, missingCore: resp.missingCore ?? null },
+                }));
+              }
+              throw new Error(resp.stderr || 'Muat naik gagal.');
+            }
             setState((s) => ({
               ...s,
               hardware: {
@@ -3926,7 +4074,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           if (cur.hardware.firmwareSource === 'BRIDGE' && !hex && !bin) {
             const { resp } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
-            if (!resp.success) throw new Error(resp.stderr || 'Kompilasi gagal.');
+            if (!resp.success) {
+              if (resp.missingCore) {
+                setState((s) => ({
+                  ...s,
+                  hardware: { ...s.hardware, missingCore: resp.missingCore ?? null },
+                }));
+              }
+              throw new Error(resp.stderr || 'Kompilasi gagal.');
+            }
             hex = resp.hex ?? null;
             bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
             offset = resp.binOffset ?? offset;
@@ -3973,6 +4129,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           hardware: {
             ...s.hardware,
             isBusy: true,
+            missingCore: null,
             progress: { phase: 'SYNC', pct: 10, message: `1/3 Menyemak kod untuk ${selectedBoard.name}...` },
             logs: [...s.hardware.logs, `[1/3 Semak] Memulakan semakan kod (${selectedBoard.name})...`],
           },
@@ -4017,7 +4174,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               cur.files,
               targetPortPath
             );
-            if (!resp.success) throw new Error(resp.stderr || 'Compile/Upload arduino-cli gagal.');
+            if (!resp.success) {
+              if (resp.missingCore) {
+                setState((s) => ({
+                  ...s,
+                  hardware: { ...s.hardware, missingCore: resp.missingCore ?? null },
+                }));
+              }
+              throw new Error(resp.stderr || 'Compile/Upload arduino-cli gagal.');
+            }
             setState((s) => ({
               ...s,
               hardware: {
@@ -4036,7 +4201,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           if (!hex && !bin) {
             const { resp, via } = await compileViaNativeOrBridge(cur.hardware.bridgeUrl, selectedBoard, cur.files);
-            if (!resp.success) throw new Error(resp.stderr || 'Kompilasi gagal.');
+            if (!resp.success) {
+              if (resp.missingCore) {
+                setState((s) => ({
+                  ...s,
+                  hardware: { ...s.hardware, missingCore: resp.missingCore ?? null },
+                }));
+              }
+              throw new Error(resp.stderr || 'Kompilasi gagal.');
+            }
             hex = resp.hex ?? null;
             bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
             offset = resp.binOffset ?? offset;
@@ -4150,6 +4323,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       persistCurrentSketch,
       applyPendingAction,
       scanUsbPorts,
+      refreshHardwareDiagnostics,
       showToast,
       appendSerialLine,
       handleWirelessEvent,

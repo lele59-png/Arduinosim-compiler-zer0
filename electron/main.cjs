@@ -30,73 +30,194 @@ function runExecFile(file, args, opts = {}) {
   });
 }
 
-async function listNativeSerialPorts() {
-  const ports = [];
-  if (process.platform === 'win32') {
-    const psScript = [
-      '$ErrorActionPreference="SilentlyContinue"',
-      '$items = Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match "\\(COM\\d+\\)" } | Select-Object Name, Manufacturer, PNPDeviceID',
-      'if ($items) { $items | ConvertTo-Json -Compress }',
-    ].join('; ');
-    const res = await runExecFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 6000 });
-    if (res.ok && res.stdout.trim()) {
-      try {
-        const parsed = JSON.parse(res.stdout.trim());
-        const arr = Array.isArray(parsed) ? parsed : [parsed];
-        for (const item of arr) {
-          const name = String(item.Name || '');
-          const m = name.match(/\((COM\d+)\)/i);
-          if (!m) continue;
-          const portPath = m[1].toUpperCase();
-          const pnp = String(item.PNPDeviceID || '');
-          const vidMatch = pnp.match(/VID_([0-9A-Fa-f]{4})/i);
-          const pidMatch = pnp.match(/PID_([0-9A-Fa-f]{4})/i);
-          ports.push({
+const ADDITIONAL_BOARD_URLS = [
+  'https://espressif.github.io/arduino-esp32/package_esp32_index.json',
+  'https://arduino.esp8266.com/stable/package_esp8266com_index.json',
+  'https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json',
+].join(',');
+
+let activeSerialScanPromise = null;
+let cachedMissingDrivers = [];
+
+function normalizeDeviceLabel(rawName, portPath) {
+  const escaped = portPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return String(rawName || '')
+    .replace(new RegExp(`\\s*\\(${escaped}\\)\\s*$`, 'i'), '')
+    .replace(/\s*\(COM\d+\)\s*/gi, ' ')
+    .replace(new RegExp(`^${escaped}\\s*[—:-]\\s*`, 'i'), '')
+    .trim();
+}
+
+async function scanWindowsPortsUncached() {
+  const byPort = new Map();
+
+  // 1) Always read live kernel COM ports from registry (~20-40ms) so ESP32/CP210x/CH9102/CH340 never get missed
+  const regRes = await runExec('reg query HKLM\\HARDWARE\\DEVICEMAP\\SERIALCOMM', { timeout: 3500 });
+  if (regRes.stdout) {
+    const lines = regRes.stdout.split(/\r?\n/);
+    for (const ln of lines) {
+      const m = ln.match(/REG_SZ\s+(COM\d+)\b/i) || ln.match(/\b(COM\d+)\b/i);
+      if (m) {
+        const portPath = m[1].toUpperCase();
+        if (!byPort.has(portPath)) {
+          const hint = ln.toLowerCase().includes('silabser')
+            ? 'Silicon Labs CP210x USB-UART'
+            : ln.toLowerCase().includes('vcp') || ln.toLowerCase().includes('ch34')
+            ? 'USB-SERIAL CH340 / CH9102'
+            : ln.toLowerCase().includes('usbser')
+            ? 'USB Serial (CDC / Native USB)'
+            : ln.toLowerCase().includes('bthmodem')
+            ? 'Bluetooth Serial Port'
+            : 'USB Serial Device';
+          byPort.set(portPath, {
             id: `os:${portPath}`,
+            path: portPath,
             portPath,
-            label: `${portPath} — ${name.replace(/\s*\(COM\d+\)\s*$/i, '').trim() || 'USB Serial'}`,
-            manufacturer: item.Manufacturer ? String(item.Manufacturer) : undefined,
-            vendorId: vidMatch ? parseInt(vidMatch[1], 16) : undefined,
-            productId: pidMatch ? parseInt(pidMatch[1], 16) : undefined,
+            label: hint,
+            source: 'ELECTRON_OS',
+          });
+        }
+      }
+    }
+  }
+
+  // 2) Enrich with targeted PnP + Win32_SerialPort query (much faster than scanning all PnP entities)
+  const psScript = [
+    '$ErrorActionPreference="SilentlyContinue"',
+    '$pnp = Get-CimInstance Win32_PnPEntity -Filter "ClassGuid=\'{4d36e978-e325-11ce-bfc1-08002be10318}\' OR PNPDeviceID LIKE \'USB\\\\VID_%\' OR PNPDeviceID LIKE \'FTDIBUS\\\\VID_%\'" | Select-Object Name, Manufacturer, PNPDeviceID, ConfigManagerErrorCode',
+    '$ser = Get-CimInstance Win32_SerialPort | Select-Object DeviceID, Name, Description, PNPDeviceID',
+    '@{ pnp = @($pnp); ser = @($ser) } | ConvertTo-Json -Compress -Depth 3',
+  ].join('; ');
+  const psRes = await runExecFile(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', psScript],
+    { timeout: 6500 }
+  );
+
+  const missingDrivers = [];
+  if (psRes.stdout && psRes.stdout.trim()) {
+    try {
+      const parsed = JSON.parse(psRes.stdout.trim());
+      const pnpList = Array.isArray(parsed?.pnp) ? parsed.pnp : parsed?.pnp ? [parsed.pnp] : [];
+      const serList = Array.isArray(parsed?.ser) ? parsed.ser : parsed?.ser ? [parsed.ser] : [];
+
+      for (const s of serList) {
+        const devId = String(s?.DeviceID || '').toUpperCase();
+        if (!/^COM\d+$/.test(devId)) continue;
+        const pnpId = String(s?.PNPDeviceID || '');
+        const vidMatch = pnpId.match(/VID_([0-9A-Fa-f]{4})/i);
+        const pidMatch = pnpId.match(/PID_([0-9A-Fa-f]{4})/i);
+        const existing = byPort.get(devId);
+        const cleanName = normalizeDeviceLabel(s?.Description || s?.Name || '', devId);
+        byPort.set(devId, {
+          id: `os:${devId}`,
+          path: devId,
+          portPath: devId,
+          label: cleanName || existing?.label || 'USB Serial',
+          manufacturer: existing?.manufacturer,
+          vendorId: vidMatch ? parseInt(vidMatch[1], 16) : existing?.vendorId,
+          productId: pidMatch ? parseInt(pidMatch[1], 16) : existing?.productId,
+          source: 'ELECTRON_OS',
+        });
+      }
+
+      for (const item of pnpList) {
+        const name = String(item?.Name || '');
+        const pnp = String(item?.PNPDeviceID || '');
+        const vidMatch = pnp.match(/VID_([0-9A-Fa-f]{4})/i);
+        const pidMatch = pnp.match(/PID_([0-9A-Fa-f]{4})/i);
+        const vendorId = vidMatch ? parseInt(vidMatch[1], 16) : undefined;
+        const productId = pidMatch ? parseInt(pidMatch[1], 16) : undefined;
+        const errCode = Number(item?.ConfigManagerErrorCode ?? 0);
+
+        const comMatch = name.match(/\((COM\d+)\)/i);
+        if (comMatch) {
+          const portPath = comMatch[1].toUpperCase();
+          const existing = byPort.get(portPath);
+          const cleanName = normalizeDeviceLabel(name, portPath);
+          byPort.set(portPath, {
+            id: `os:${portPath}`,
+            path: portPath,
+            portPath,
+            label: cleanName || existing?.label || 'USB Serial',
+            manufacturer: item?.Manufacturer ? String(item.Manufacturer) : existing?.manufacturer,
+            vendorId: vendorId ?? existing?.vendorId,
+            productId: productId ?? existing?.productId,
+            source: 'ELECTRON_OS',
+          });
+        } else if (
+          errCode !== 0 &&
+          (vendorId === 0x10c4 ||
+            vendorId === 0x1a86 ||
+            vendorId === 0x303a ||
+            vendorId === 0x0403 ||
+            /cp210|ch34|ch910|uart|usb.?serial|esp32|jtag/i.test(name))
+        ) {
+          missingDrivers.push(
+            `${name || 'USB Serial Bridge'} (${vidMatch ? `VID_${vidMatch[1].toUpperCase()}` : 'USB'} · Driver Code ${errCode})`
+          );
+        }
+      }
+    } catch {
+      // keep registry-discovered ports
+    }
+  }
+
+  cachedMissingDrivers = Array.from(new Set(missingDrivers));
+
+  const USB_BOARD_VIDS = new Set([0x10c4, 0x1a86, 0x303a, 0x2341, 0x2a03, 0x0403, 0x2e8a]);
+  const list = Array.from(byPort.values());
+  list.sort((a, b) => {
+    const aUsb = a.vendorId && USB_BOARD_VIDS.has(a.vendorId) ? 0 : 1;
+    const bUsb = b.vendorId && USB_BOARD_VIDS.has(b.vendorId) ? 0 : 1;
+    if (aUsb !== bUsb) return aUsb - bUsb;
+    const aBt = /bluetooth/i.test(a.label || '') ? 1 : 0;
+    const bBt = /bluetooth/i.test(b.label || '') ? 1 : 0;
+    if (aBt !== bBt) return aBt - bBt;
+    const aNum = parseInt(String(a.portPath || '').replace(/\D+/g, ''), 10) || 999;
+    const bNum = parseInt(String(b.portPath || '').replace(/\D+/g, ''), 10) || 999;
+    return aNum - bNum;
+  });
+  return list;
+}
+
+async function listNativeSerialPorts() {
+  if (activeSerialScanPromise) return activeSerialScanPromise;
+  activeSerialScanPromise = (async () => {
+    const ports = [];
+    if (process.platform === 'win32') {
+      return scanWindowsPortsUncached();
+    }
+
+    if (process.platform === 'darwin') {
+      try {
+        const devs = fs.readdirSync('/dev').filter((d) => /^cu\.(usb|wchusb|SLAB|usbmodem|usbserial)/i.test(d));
+        for (const d of devs) {
+          const full = `/dev/${d}`;
+          ports.push({
+            id: `os:${full}`,
+            path: full,
+            portPath: full,
+            label: d,
             source: 'ELECTRON_OS',
           });
         }
       } catch {
-        // fallback below
+        // ignore
       }
+      return ports;
     }
-    if (ports.length === 0) {
-      const regRes = await runExec('reg query HKLM\\HARDWARE\\DEVICEMAP\\SERIALCOMM', { timeout: 4000 });
-      if (regRes.stdout) {
-        const lines = regRes.stdout.split(/\r?\n/);
-        for (const ln of lines) {
-          const m = ln.match(/\b(COM\d+)\b/i);
-          if (m) {
-            const portPath = m[1].toUpperCase();
-            if (!ports.some((p) => p.portPath === portPath)) {
-              ports.push({
-                id: `os:${portPath}`,
-                portPath,
-                label: `${portPath} — Serial Port`,
-                source: 'ELECTRON_OS',
-              });
-            }
-          }
-        }
-      }
-    }
-    return ports;
-  }
 
-  if (process.platform === 'darwin') {
+    // Linux
     try {
-      const devs = fs.readdirSync('/dev').filter((d) => /^cu\.(usb|wchusb|SLAB)/i.test(d));
+      const devs = fs.readdirSync('/dev').filter((d) => /^(ttyUSB|ttyACM|rfcomm)\d+$/i.test(d));
       for (const d of devs) {
         const full = `/dev/${d}`;
         ports.push({
           id: `os:${full}`,
+          path: full,
           portPath: full,
-          label: `${full} — USB Serial`,
+          label: `USB Serial (${d})`,
           source: 'ELECTRON_OS',
         });
       }
@@ -104,41 +225,78 @@ async function listNativeSerialPorts() {
       // ignore
     }
     return ports;
-  }
-
-  // Linux
-  try {
-    const devs = fs.readdirSync('/dev').filter((d) => /^(ttyUSB|ttyACM|rfcomm)\d+$/i.test(d));
-    for (const d of devs) {
-      const full = `/dev/${d}`;
-      ports.push({
-        id: `os:${full}`,
-        portPath: full,
-        label: `${full} — USB Serial`,
-        source: 'ELECTRON_OS',
-      });
-    }
-  } catch {
-    // ignore
-  }
-  return ports;
+  })().finally(() => {
+    activeSerialScanPromise = null;
+  });
+  return activeSerialScanPromise;
 }
 
 async function resolveArduinoCliBinary() {
+  const bundledBin = path.join(
+    process.resourcesPath || '',
+    'bin',
+    process.platform === 'win32' ? 'arduino-cli.exe' : 'arduino-cli'
+  );
   const candidates =
     process.platform === 'win32'
       ? [
+          bundledBin,
+          'C:\\arduino-cli\\arduino-cli.exe',
+          path.join(process.env.LOCALAPPDATA || '', 'Programs', 'arduino-cli', 'arduino-cli.exe'),
+          path.join(os.homedir(), 'arduino-cli', 'arduino-cli.exe'),
+          path.join(os.homedir(), 'scoop', 'shims', 'arduino-cli.exe'),
+          path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Links', 'arduino-cli.exe'),
+          'C:\\ProgramData\\chocolatey\\bin\\arduino-cli.exe',
+          'C:\\Program Files\\Arduino CLI\\arduino-cli.exe',
+          path.join(
+            process.env.LOCALAPPDATA || '',
+            'Programs',
+            'Arduino IDE',
+            'resources',
+            'app',
+            'lib',
+            'backend',
+            'resources',
+            'arduino-cli.exe'
+          ),
+          'C:\\Program Files\\Arduino IDE\\resources\\app\\lib\\backend\\resources\\arduino-cli.exe',
           'arduino-cli.exe',
           'arduino-cli',
-          path.join(process.env.LOCALAPPDATA || '', 'Programs', 'arduino-cli', 'arduino-cli.exe'),
-          'C:\\Program Files\\Arduino CLI\\arduino-cli.exe',
         ]
-      : ['arduino-cli', '/usr/local/bin/arduino-cli', path.join(os.homedir(), 'bin', 'arduino-cli')];
+      : [
+          bundledBin,
+          'arduino-cli',
+          '/usr/local/bin/arduino-cli',
+          '/opt/homebrew/bin/arduino-cli',
+          path.join(os.homedir(), 'bin', 'arduino-cli'),
+          path.join(os.homedir(), '.local', 'bin', 'arduino-cli'),
+        ];
 
   for (const bin of candidates) {
     if (!bin) continue;
+    if ((bin.includes(path.sep) || bin.includes('/')) && !fs.existsSync(bin)) {
+      continue;
+    }
     const res = await runExecFile(bin, ['version'], { timeout: 3000 });
     if (res.ok) return bin;
+  }
+
+  if (process.platform === 'win32') {
+    const whereRes = await runExec('where arduino-cli', { timeout: 2500 });
+    if (whereRes.ok && whereRes.stdout.trim()) {
+      const first = whereRes.stdout.trim().split(/\r?\n/)[0].trim();
+      if (first && fs.existsSync(first)) return first;
+    }
+  }
+  return null;
+}
+
+function extractMissingCoreFromStderr(stderr, fqbn) {
+  const m = String(stderr || '').match(/Platform\s+['"]([^'"]+)['"]\s+not found/i);
+  if (m) return m[1];
+  const parts = String(fqbn || '').split(':');
+  if (parts.length >= 2 && /not found|core install/i.test(String(stderr || ''))) {
+    return `${parts[0]}:${parts[1]}`;
   }
   return null;
 }
@@ -149,7 +307,8 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload }) {
     return {
       available: false,
       success: false,
-      stderr: 'arduino-cli tidak ditemui pada sistem.',
+      stderr:
+        'arduino-cli tidak ditemui pada PC ini. Sila pasang arduino-cli atau Arduino IDE 2.x (mengandungi arduino-cli terbina dalam).',
     };
   }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'arduinosim-'));
@@ -195,6 +354,8 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload }) {
       }
     }
 
+    const missingCore = proc.ok ? null : extractMissingCoreFromStderr(proc.stderr, fqbn);
+
     return {
       available: true,
       success: proc.ok,
@@ -202,6 +363,7 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload }) {
       binBase64,
       binOffset,
       fileName,
+      missingCore,
       stdout: proc.stdout,
       stderr: proc.stderr,
     };
@@ -257,16 +419,28 @@ function createWindow() {
       callback('');
       return;
     }
-    const hint = preferredSerialPortHint.toLowerCase();
-    const matched = hint
+    const rawHint = String(preferredSerialPortHint || '').trim();
+    const hint = rawHint.toLowerCase() === 'undefined' ? '' : rawHint.toLowerCase();
+    const comMatch = hint.match(/\b(com\d+)\b/i);
+    const comHint = comMatch ? comMatch[1].toLowerCase() : hint;
+    const matched = comHint
       ? portList.find(
           (p) =>
-            String(p.portName || '').toLowerCase() === hint ||
-            String(p.displayName || '').toLowerCase().includes(hint) ||
-            String(p.portId || '').toLowerCase() === hint
+            String(p.portName || '').toLowerCase() === comHint ||
+            String(p.displayName || '').toLowerCase().includes(comHint) ||
+            String(p.portId || '').toLowerCase() === comHint
         )
       : null;
-    callback((matched || portList[0]).portId);
+    if (matched) {
+      callback(matched.portId);
+      return;
+    }
+    const USB_VIDS = new Set(['10c4', '1a86', '303a', '2341', '2a03', '0403', '2e8a']);
+    const usbPreferred = portList.find((p) => {
+      const vidHex = p.vendorId ? Number(p.vendorId).toString(16).toLowerCase() : '';
+      return USB_VIDS.has(vidHex);
+    });
+    callback((usbPreferred || portList[0]).portId);
   });
 
   // Prevent accidental window navigation when dropping project files onto the IDE
@@ -378,13 +552,56 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('serial:select-port-preference', async (_ev, portHint) => {
-    preferredSerialPortHint = String(portHint || '');
+    const clean = String(portHint || '').trim();
+    preferredSerialPortHint = clean.toLowerCase() === 'undefined' ? '' : clean;
     return { ok: true };
   });
 
   ipcMain.handle('serial:has-arduino-cli', async () => {
     const bin = await resolveArduinoCliBinary();
-    return Boolean(bin);
+    return { available: Boolean(bin), path: bin || null };
+  });
+
+  ipcMain.handle('serial:get-diagnostics', async () => {
+    const [bin, ports] = await Promise.all([resolveArduinoCliBinary(), listNativeSerialPorts()]);
+    return {
+      cliAvailable: Boolean(bin),
+      cliPath: bin || null,
+      portCount: ports.length,
+      missingDriverDevices: cachedMissingDrivers,
+    };
+  });
+
+  ipcMain.handle('serial:install-core', async (_ev, coreId) => {
+    const bin = await resolveArduinoCliBinary();
+    if (!bin) {
+      return {
+        success: false,
+        stdout: '',
+        stderr: 'arduino-cli tidak ditemui pada PC ini.',
+      };
+    }
+    const cleanCore = String(coreId || '').trim();
+    if (!/^[a-z0-9_.-]+:[a-z0-9_.-]+$/i.test(cleanCore)) {
+      return {
+        success: false,
+        stdout: '',
+        stderr: `ID core tidak sah: ${cleanCore}`,
+      };
+    }
+    await runExecFile(bin, ['core', 'update-index', '--additional-urls', ADDITIONAL_BOARD_URLS], {
+      timeout: 120000,
+    });
+    const res = await runExecFile(
+      bin,
+      ['core', 'install', cleanCore, '--additional-urls', ADDITIONAL_BOARD_URLS],
+      { timeout: 300000 }
+    );
+    return {
+      success: res.ok,
+      stdout: res.stdout,
+      stderr: res.stderr,
+    };
   });
 
   ipcMain.handle('serial:compile-sketch', async (_ev, payload) => {

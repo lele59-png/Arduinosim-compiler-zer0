@@ -609,6 +609,11 @@ export interface HardwareUploadUiState {
   usbSupported: boolean;
   usbDevices: UsbDeviceBrief[];
   memoryReport: BoardMemoryReport | null;
+  cliAvailable: boolean | null;
+  cliPath: string | null;
+  bridgeOnline: boolean | null;
+  missingDriverHints: string[];
+  missingCore: string | null;
 }
 
 export function defaultRuntimeState(params?: ComponentParams): ComponentRuntimeState {
