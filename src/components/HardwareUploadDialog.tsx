@@ -527,11 +527,16 @@ export const HardwareUploadDialog: React.FC = () => {
                     >
                       {isRequiredCoreInstalled
                         ? isMs
-                          ? `Core ${requiredCore}: Sedia`
-                          : `Core ${requiredCore}: Ready`
+                          ? `Core ${requiredCore}: Terpasang`
+                          : `Core ${requiredCore}: Installed`
                         : isMs
                         ? `Core ${requiredCore}: Belum dipasang`
                         : `Core ${requiredCore}: Not installed`}
+                    </span>
+                  )}
+                  {hw.cliAvailable && requiredCore !== 'esp32:esp32' && isEsp32CoreInstalled && (
+                    <span className="px-2 py-0.5 rounded font-mono-code text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                      {isMs ? 'Core esp32:esp32: Terpasang' : 'Core esp32:esp32: Installed'}
                     </span>
                   )}
                   {hw.cliAvailable && (!isRequiredCoreInstalled || hw.missingCore) && (

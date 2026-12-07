@@ -1100,6 +1100,20 @@ export const TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT = `#!/usr/bin/env python3
 # python3 arduino_bridge.py
 import http.server, json, os, subprocess, tempfile, base64
 
+ESP_URL = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+LIBS_DIR = os.path.expanduser("~/Documents/ArduinoSim Droid/libraries")
+
+def ensure_core(fqbn):
+    core = ":".join(fqbn.split(":")[:2]) if ":" in fqbn else ""
+    if not core:
+        return
+    chk = subprocess.run(["arduino-cli", "core", "list"], capture_output=True, text=True)
+    if core not in (chk.stdout or ""):
+        subprocess.run(["arduino-cli", "config", "init"], capture_output=True)
+        subprocess.run(["arduino-cli", "config", "add", "board_manager.additional_urls", ESP_URL], capture_output=True)
+        subprocess.run(["arduino-cli", "core", "update-index", "--additional-urls", ESP_URL], capture_output=True)
+        subprocess.run(["arduino-cli", "core", "install", core, "--additional-urls", ESP_URL], capture_output=True)
+
 class Handler(http.server.BaseHTTPRequestHandler):
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -1113,6 +1127,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         fqbn = body.get("fqbn", "arduino:avr:uno")
         port = body.get("port", "")
+        ensure_core(fqbn)
         with tempfile.TemporaryDirectory() as tmp:
             sk = os.path.join(tmp, "sketch")
             os.makedirs(sk, exist_ok=True)
@@ -1121,6 +1136,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with open(os.path.join(sk, name), "w") as out: out.write(f["content"])
             build_dir = os.path.join(tmp, "build")
             cmd = ["arduino-cli", "compile", "--fqbn", fqbn, "--output-dir", build_dir]
+            if os.path.isdir(LIBS_DIR):
+                cmd += ["--libraries", LIBS_DIR]
             if self.path == "/upload" and port:
                 cmd += ["--upload", "-p", port]
             cmd.append(sk)
@@ -1146,5 +1163,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "stderr": p.stderr
             }).encode())
 
+ensure_core("esp32:esp32")
 http.server.HTTPServer(("127.0.0.1", 8765), Handler).serve_forever()
 `;

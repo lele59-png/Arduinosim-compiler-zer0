@@ -142,6 +142,13 @@ const BASE_TYPES = new Set([
   'PubSubClient',
   'HTTPClient',
   'BluetoothSerial',
+  'BLEServer',
+  'BLEService',
+  'BLECharacteristic',
+  'BLEAdvertising',
+  'BLEBeacon',
+  'BLEAdvertisementData',
+  'BLE2902',
   'WebSocketsClient',
 ]);
 

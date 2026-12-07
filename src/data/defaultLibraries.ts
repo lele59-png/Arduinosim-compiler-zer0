@@ -232,7 +232,7 @@ export const DEFAULT_LIBRARIES: ArduinoLibrary[] = [
     version: '2.0.0',
     author: 'Espressif / Virtual Sim',
     category: 'Communication',
-    headers: ['BluetoothSerial.h', 'BLEDevice.h'],
+    headers: ['BluetoothSerial.h', 'BLEDevice.h', 'BLEUtils.h', 'BLEServer.h', 'BLEAdvertising.h', 'BLEBeacon.h'],
     simStatus: 'SIMULATED',
     descriptionMs: 'Simulasi Bluetooth Classic SPP & BLE GATT maya untuk penemuan peranti & paket.',
     descriptionEn: 'Virtual Bluetooth Classic SPP & BLE GATT device discovery and packet simulation.',

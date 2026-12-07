@@ -2044,6 +2044,7 @@ export class ArduinoVM {
         if (method === 'begin') {
           const ssid = this.asArduinoString(args[0]) || 'ArduinoSim-Lab';
           inst.meta.connected = true;
+          inst.meta.ssid = ssid;
           inst.meta.ip = '192.168.4.102';
           this.bridge.onWirelessEvent?.({
             wifiMode: 'STA',
@@ -2056,6 +2057,7 @@ export class ArduinoVM {
         }
         if (method === 'softAP') {
           const ssid = this.asArduinoString(args[0]) || 'ESP32-Sim-AP';
+          inst.meta.ssid = ssid;
           this.bridge.onWirelessEvent?.({
             wifiMode: 'AP',
             wifiSsid: ssid,
@@ -2067,6 +2069,8 @@ export class ArduinoVM {
         }
         if (method === 'status') return inst.meta.connected ? 3 : 0;
         if (method === 'localIP') return String(inst.meta.ip ?? '192.168.4.102');
+        if (method === 'SSID') return String(inst.meta.ssid ?? 'StudioSim_WiFi');
+        if (method === 'RSSI') return inst.meta.connected ? -46 : -100;
         return 0;
       }
       case 'PubSubClient': {
@@ -2145,15 +2149,104 @@ export class ArduinoVM {
       case 'BLEDeviceClass': {
         if (method === 'init') {
           const name = this.asArduinoString(args[0]) || 'ESP32_BLE_Sim';
+          inst.meta.name = name;
           this.bridge.onWirelessEvent?.({
             bleEnabled: true,
             bleDeviceName: name,
-            packet: { protocol: 'BLE', direction: 'SYS', topicOrPeer: name, payload: 'GATT Advertising started (Simulated)' },
+            packet: { protocol: 'BLE', direction: 'SYS', topicOrPeer: name, payload: 'BLE Stack Initialized (Simulated)' },
+          });
+          return 0;
+        }
+        if (method === 'getAdvertising') {
+          const adv = this.makeObj('BLEAdvertising', []);
+          adv.meta.name = inst.meta.name ?? 'ESP32_BLE_Sim';
+          return adv;
+        }
+        if (method === 'createServer') {
+          const srv = this.makeObj('BLEServer', []);
+          srv.meta.name = inst.meta.name ?? 'ESP32_BLE_Sim';
+          return srv;
+        }
+        if (method === 'startAdvertising') {
+          const name = String(inst.meta.name ?? 'ESP32_BLE_Sim');
+          this.bridge.onWirelessEvent?.({
+            bleEnabled: true,
+            bleDeviceName: name,
+            packet: { protocol: 'BLE', direction: 'TX', topicOrPeer: name, payload: 'BLE Beacon Advertising Started' },
           });
           return 0;
         }
         return 0;
       }
+      case 'BLEAdvertising': {
+        if (method === 'start') {
+          const name = String(inst.meta.name ?? 'ESP32_BLE_Sim');
+          const uuid = String(inst.meta.uuid ?? '');
+          this.bridge.onWirelessEvent?.({
+            bleEnabled: true,
+            bleDeviceName: name,
+            packet: {
+              protocol: 'BLE',
+              direction: 'TX',
+              topicOrPeer: name,
+              payload: uuid ? `Advertising Beacon UUID=${uuid}` : 'GATT Beacon Advertising Active',
+            },
+          });
+          return 0;
+        }
+        if (method === 'addServiceUUID') {
+          inst.meta.uuid = this.asArduinoString(args[0]);
+          return 0;
+        }
+        if (method === 'stop') {
+          this.bridge.onWirelessEvent?.({
+            bleEnabled: false,
+            packet: { protocol: 'BLE', direction: 'SYS', topicOrPeer: String(inst.meta.name ?? 'BLE'), payload: 'Advertising Stopped' },
+          });
+          return 0;
+        }
+        return 0;
+      }
+      case 'BLEServer': {
+        if (method === 'createService') {
+          const svc = this.makeObj('BLEService', []);
+          svc.meta.uuid = this.asArduinoString(args[0]);
+          return svc;
+        }
+        if (method === 'getAdvertising') {
+          const adv = this.makeObj('BLEAdvertising', []);
+          adv.meta.name = inst.meta.name ?? 'ESP32_BLE_Sim';
+          return adv;
+        }
+        return 0;
+      }
+      case 'BLEService': {
+        if (method === 'createCharacteristic') {
+          const ch = this.makeObj('BLECharacteristic', []);
+          ch.meta.uuid = this.asArduinoString(args[0]);
+          return ch;
+        }
+        return 0;
+      }
+      case 'BLECharacteristic': {
+        if (method === 'setValue' || method === 'notify') {
+          const val = method === 'setValue' ? this.asArduinoString(args[0]) : String(inst.meta.val ?? '');
+          if (method === 'setValue') inst.meta.val = val;
+          this.bridge.onWirelessEvent?.({
+            packet: {
+              protocol: 'BLE',
+              direction: 'TX',
+              topicOrPeer: String(inst.meta.uuid ?? 'GATT'),
+              payload: val || 'GATT Notify',
+            },
+          });
+          return 0;
+        }
+        return 0;
+      }
+      case 'BLEBeacon':
+      case 'BLEAdvertisementData':
+        return 0;
       default:
         return 0;
     }

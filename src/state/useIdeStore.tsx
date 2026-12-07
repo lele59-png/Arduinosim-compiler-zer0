@@ -1790,6 +1790,56 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   }, []);
 
+  const autoEnsuredEsp32Ref = useRef(false);
+  useEffect(() => {
+    if (!getElectronSerial()) return;
+    let cancelled = false;
+    void (async () => {
+      await scanUsbPorts(true);
+      const diag = await getNativeElectronDiagnostics();
+      if (cancelled) return;
+      const cores = diag?.installedCores ?? [];
+      setState((s) => ({
+        ...s,
+        hardware: {
+          ...s.hardware,
+          cliAvailable: diag ? diag.cliAvailable : false,
+          cliPath: diag?.cliPath ?? null,
+          missingDriverHints: diag?.missingDriverDevices ?? [],
+          installedCores: cores,
+        },
+      }));
+      if (diag?.cliAvailable && !cores.includes('esp32:esp32') && !autoEnsuredEsp32Ref.current) {
+        autoEnsuredEsp32Ref.current = true;
+        setState((s) => ({
+          ...s,
+          hardware: {
+            ...s.hardware,
+            logs: [...s.hardware.logs, 'Core esp32:esp32 belum ditemui — memasang sedia secara automatik...'],
+          },
+        }));
+        const res = await installBoardCoreViaElectron('esp32:esp32');
+        if (!cancelled && res.success) {
+          const updated =
+            res.installedCores && res.installedCores.length > 0
+              ? res.installedCores
+              : Array.from(new Set([...cores, 'esp32:esp32']));
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              installedCores: updated,
+              logs: [...s.hardware.logs, 'Core esp32:esp32 kini sedia dipasang di ArduinoSim Droid.'],
+            },
+          }));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [scanUsbPorts]);
+
   // Auto-detect USB ports, stream core installation progress & check CLI/Bridge readiness while dialog is open
   useEffect(() => {
     if (!state.showHardwareUpload) return;

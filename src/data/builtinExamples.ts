@@ -891,6 +891,128 @@ void loop() {
     },
   },
   {
+    id: 'esp32_wifi_connect',
+    titleMs: 'ESP32 Sambungan Wi-Fi STA + HTTP Ping',
+    titleEn: 'ESP32 Wi-Fi Connection + HTTP Ping',
+    descriptionMs: 'Menyambung ESP32 ke rangkaian Wi-Fi, menyalakan LED GPIO 2 apabila disambung dan menghantar HTTP GET.',
+    descriptionEn: 'Connects ESP32 to a Wi-Fi network, lights GPIO 2 status LED on WL_CONNECTED, and sends HTTP GET.',
+    boardId: 'esp32',
+    boardIds: ['esp32', 'esp32_wroom_32', 'esp32_wrover', 'esp32_s2', 'esp32_s3_devkit', 'esp32_c3_supermini', 'esp32_c6'],
+    family: 'esp32',
+    files: [
+      {
+        name: 'ESP32_WiFi_Connect.ino',
+        content: `// Contoh ESP32: Sambungan Wi-Fi Station & HTTP Check
+#include <WiFi.h>
+#include <HTTPClient.h>
+
+const char* WIFI_SSID = "StudioSim_WiFi";
+const char* WIFI_PASS = "12345678";
+const int STATUS_LED = 2;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(STATUS_LED, OUTPUT);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+  Serial.print("Menyambung ke ");
+  Serial.println(WIFI_SSID);
+  while (WiFi.status() != WL_CONNECTED) {
+    digitalWrite(STATUS_LED, HIGH);
+    delay(150);
+    digitalWrite(STATUS_LED, LOW);
+    delay(150);
+  }
+  digitalWrite(STATUS_LED, HIGH);
+  Serial.print("WiFi Disambung! IP: ");
+  Serial.println(WiFi.localIP());
+}
+
+void loop() {
+  if (WiFi.status() == WL_CONNECTED) {
+    HTTPClient http;
+    http.begin("http://api.arduinosim.local/ping");
+    int code = http.GET();
+    Serial.print("HTTP ");
+    Serial.print(code);
+    Serial.print(" | RSSI: ");
+    Serial.print(WiFi.RSSI());
+    Serial.println(" dBm");
+  }
+  delay(1000);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_wifi_led', defId: 'led_green', x: 462, y: 426, rotation: 0, params: { color: '#22c55e', forwardVoltage: 2.1 }, runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }) },
+      ],
+      wires: [
+        { id: 'wwc1', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wwc2', fromRef: 'board:2', toRef: 'bb:I_12', color: '#22c55e' },
+        { id: 'wwc3', fromRef: 'bb:I_13', toRef: 'bb:BN_13', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'esp32_ble_beacon',
+    titleMs: 'ESP32 Pemancar BLE Beacon (GATT)',
+    titleEn: 'ESP32 BLE Beacon Advertiser',
+    descriptionMs: 'Memulakan pengiklanan BLE Beacon dengan UUID perkhidmatan & mengkelipkan LED status Bluetooth.',
+    descriptionEn: 'Initializes BLE GATT Beacon advertising with a custom Service UUID and pulses the Bluetooth status LED.',
+    boardId: 'esp32',
+    boardIds: ['esp32', 'esp32_wroom_32', 'esp32_wrover', 'esp32_s3_devkit', 'esp32_c3_supermini', 'esp32_c6', 'esp32_h2'],
+    family: 'esp32',
+    files: [
+      {
+        name: 'ESP32_BLE_Beacon.ino',
+        content: `// Contoh ESP32: Pemancar BLE Beacon
+#include <BLEDevice.h>
+#include <BLEUtils.h>
+#include <BLEAdvertising.h>
+
+const int BLE_LED = 2;
+int beaconTick = 0;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(BLE_LED, OUTPUT);
+
+  BLEDevice::init("ESP32_Beacon_01");
+  BLEAdvertising* pAdvertising = BLEDevice::getAdvertising();
+  pAdvertising->addServiceUUID("4fafc201-1fb5-459e-8fcc-c5c9c331914b");
+  pAdvertising->setScanResponse(true);
+  pAdvertising->start();
+
+  Serial.println("BLE Beacon aktif sebagai ESP32_Beacon_01");
+}
+
+void loop() {
+  beaconTick++;
+  digitalWrite(BLE_LED, HIGH);
+  Serial.print("BLE Beacon Paket #");
+  Serial.println(beaconTick);
+  delay(250);
+  digitalWrite(BLE_LED, LOW);
+  delay(750);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_ble_led', defId: 'led_blue', x: 462, y: 426, rotation: 0, params: { color: '#3b82f6', forwardVoltage: 3.0 }, runtimeState: defaultRuntimeState({ color: '#3b82f6', forwardVoltage: 3.0 }) },
+      ],
+      wires: [
+        { id: 'wbcn1', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wbcn2', fromRef: 'board:2', toRef: 'bb:I_12', color: '#3b82f6' },
+        { id: 'wbcn3', fromRef: 'bb:I_13', toRef: 'bb:BN_13', color: '#1e293b' },
+      ],
+    },
+  },
+  {
     id: 'esp32_wifi_mqtt_sim',
     titleMs: 'ESP32 Virtual Wi-Fi AP/STA + MQTT + BLE IoT',
     titleEn: 'ESP32 Virtual Wi-Fi + MQTT + BLE IoT',

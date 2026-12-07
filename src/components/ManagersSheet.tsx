@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bluetooth,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   CopyPlus,
   Cpu,
@@ -11,6 +14,7 @@ import {
   Folder,
   FolderOpen,
   Pencil,
+  Play,
   Plus,
   Puzzle,
   RefreshCw,
@@ -20,6 +24,7 @@ import {
   Smartphone,
   Trash2,
   Upload,
+  Wifi,
   X,
 } from 'lucide-react';
 import {
@@ -120,12 +125,32 @@ export const ManagersSheet: React.FC = () => {
     setRepoInput(state.githubRepo);
   }, [state.githubRepo]);
 
+  const [showEsp32QuickExamples, setShowEsp32QuickExamples] = useState(true);
+
   const isMs = state.lang === 'ms';
 
   const detectedHeaders = useMemo(() => {
     const combined = state.files.map((f) => f.content).join('\n');
     return detectIncludesInCode(combined);
   }, [state.files]);
+
+  const esp32QuickExamples = useMemo(() => {
+    const priorityIds = [
+      'esp32_wifi_connect',
+      'esp32_ble_beacon',
+      'esp32_wifi_mqtt_sim',
+      'esp32_oled_dht11',
+      'esp32_devkit_pwm_blink',
+    ];
+    const byId = new Map(examples.map((ex) => [ex.id, ex]));
+    const ordered = priorityIds
+      .map((id) => byId.get(id))
+      .filter((ex): ex is (typeof examples)[number] => Boolean(ex));
+    const extras = examples.filter(
+      (ex) => ex.family === 'esp32' && !priorityIds.includes(ex.id)
+    );
+    return [...ordered, ...extras].slice(0, 6);
+  }, [examples]);
 
   if (!state.activeModal) return null;
 
@@ -522,6 +547,122 @@ export const ManagersSheet: React.FC = () => {
                     </span>
                   ))}
                 </div>
+              )}
+
+              {/* Pre-loaded Common ESP32 Quick-Start Sketches */}
+              {esp32QuickExamples.length > 0 && (
+                <section className="rounded-xl border border-sky-500/35 bg-sky-500/6 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowEsp32QuickExamples((v) => !v)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Cpu className="w-4 h-4 text-sky-500 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-bold text-xs sm:text-sm truncate">
+                          {isMs
+                            ? 'Contoh Pantas ESP32 (Wi-Fi, BLE Beacon & IoT)'
+                            : 'ESP32 Quick-Start Example Sketches'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 truncate">
+                          {isMs
+                            ? 'Pilih terus sketch pra-muat untuk library ESP32 (WiFi.h, BLEDevice.h, MQTT, OLED).'
+                            : 'Pre-loaded common ESP32 sketches ready for 1-click selection with required libraries.'}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="flex items-center gap-1.5 text-[11px] font-mono-code text-sky-600 dark:text-sky-400 shrink-0">
+                      <span>{esp32QuickExamples.length}</span>
+                      {showEsp32QuickExamples ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </span>
+                  </button>
+
+                  {showEsp32QuickExamples && (
+                    <div className="p-3 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {esp32QuickExamples.map((ex) => {
+                        const includes = detectIncludesInCode(
+                          ex.files.map((f) => f.content).join('\n')
+                        );
+                        const isBle =
+                          ex.id.includes('ble') ||
+                          includes.some((h) => /ble|bluetooth/i.test(h));
+                        const isWifi =
+                          ex.id.includes('wifi') ||
+                          includes.some((h) => /wifi|http|pubsub/i.test(h));
+                        const targetBoardId =
+                          selectedBoard.family === 'esp32' &&
+                          (ex.boardId === selectedBoard.id ||
+                            ex.boardIds.includes(selectedBoard.id))
+                            ? selectedBoard.id
+                            : ex.boardId;
+
+                        return (
+                          <div
+                            key={ex.id}
+                            className="p-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] flex flex-col justify-between gap-2"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center gap-1.5 font-bold text-xs min-w-0">
+                                  {isBle && !isWifi ? (
+                                    <Bluetooth className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                                  ) : isWifi ? (
+                                    <Wifi className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                                  ) : (
+                                    <Cpu className="w-3.5 h-3.5 text-teal-500 shrink-0" />
+                                  )}
+                                  <span className="truncate">
+                                    {isMs ? ex.titleMs : ex.titleEn}
+                                  </span>
+                                </div>
+                                <span className="text-[10px] font-mono-code text-slate-400 shrink-0">
+                                  {targetBoardId}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 line-clamp-2">
+                                {isMs ? ex.descriptionMs : ex.descriptionEn}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                              <div className="flex flex-wrap items-center gap-1 min-w-0">
+                                {includes.slice(0, 3).map((hdr) => (
+                                  <span
+                                    key={hdr}
+                                    className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800/80 text-[10px] font-mono-code text-slate-600 dark:text-slate-300"
+                                  >
+                                    {hdr}
+                                  </span>
+                                ))}
+                                {includes.length === 0 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800/80 text-[10px] font-mono-code text-slate-500">
+                                    esp32:esp32
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  requestLoadExample(ex, targetBoardId);
+                                  setActiveModal(null);
+                                }}
+                                className="px-2.5 py-1 rounded-md bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                              >
+                                <Play className="w-3 h-3 fill-current" />
+                                <span>{isMs ? 'Muat Sketch' : 'Load Sketch'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
               )}
 
               <div className="flex flex-wrap gap-1.5">

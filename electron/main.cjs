@@ -20,6 +20,53 @@ function getArduinoSimLibrariesDir() {
   return dir;
 }
 
+function getBundledArduinoDataDir() {
+  return path.join(process.resourcesPath || '', 'bin', 'arduino-data');
+}
+
+function getManagedArduinoDataDir() {
+  const base = process.env.LOCALAPPDATA || app.getPath('userData');
+  return path.join(base, 'ArduinoSimDroid', 'arduino-data');
+}
+
+function getManagedArduinoDownloadsDir() {
+  const base = process.env.LOCALAPPDATA || app.getPath('userData');
+  const dir = path.join(base, 'ArduinoSimDroid', 'arduino-downloads');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function getSystemArduino15Dir() {
+  if (process.platform === 'win32') {
+    return path.join(process.env.LOCALAPPDATA || '', 'Arduino15');
+  }
+  if (process.platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Arduino15');
+  }
+  return path.join(os.homedir(), '.arduino15');
+}
+
+function hasCoreInDataDir(dataDir, vendor, arch) {
+  if (!dataDir) return false;
+  try {
+    return fs.existsSync(path.join(dataDir, 'packages', vendor, 'hardware', arch));
+  } catch {
+    return false;
+  }
+}
+
+function isDirWritable(dirPath) {
+  if (!dirPath || !fs.existsSync(dirPath)) return false;
+  const probe = path.join(dirPath, `.write-probe-${process.pid}-${Date.now()}`);
+  try {
+    fs.writeFileSync(probe, 'ok', 'utf8');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function runExec(cmd, opts = {}) {
   return new Promise((resolve) => {
     exec(cmd, { timeout: 15000, maxBuffer: 4 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
@@ -92,24 +139,115 @@ function runSpawnStream(file, args, opts = {}, onLine) {
   });
 }
 
-async function listInstalledArduinoCores(bin) {
-  if (!bin) return [];
-  const res = await runExecFile(bin, ['core', 'list', '--format', 'json'], { timeout: 10000 });
-  if (!res.ok || !res.stdout) return [];
-  try {
-    const parsed = JSON.parse(res.stdout);
-    const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.platforms) ? parsed.platforms : [];
-    return arr.map((p) => String(p?.id || '')).filter(Boolean);
-  } catch {
-    return [];
-  }
-}
-
 const ADDITIONAL_BOARD_URLS = [
   'https://espressif.github.io/arduino-esp32/package_esp32_index.json',
   'https://arduino.esp8266.com/stable/package_esp8266com_index.json',
   'https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json',
 ].join(',');
+
+let activeSeedPromise = null;
+const SEED_MARKER_FILE = '.seeded-esp32-v1';
+
+async function syncBundledDataToManaged() {
+  if (activeSeedPromise) return activeSeedPromise;
+  activeSeedPromise = (async () => {
+    const bundled = getBundledArduinoDataDir();
+    const managed = getManagedArduinoDataDir();
+    if (!hasCoreInDataDir(bundled, 'esp32', 'esp32')) return false;
+    if (hasCoreInDataDir(managed, 'esp32', 'esp32') && fs.existsSync(path.join(managed, SEED_MARKER_FILE))) {
+      return true;
+    }
+    fs.mkdirSync(managed, { recursive: true });
+    if (process.platform === 'win32') {
+      await new Promise((resolve) => {
+        execFile(
+          'robocopy.exe',
+          [bundled, managed, '/E', '/MT:8', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
+          { timeout: 180000 },
+          () => resolve(true)
+        );
+      });
+    }
+    if (!hasCoreInDataDir(managed, 'esp32', 'esp32')) {
+      fs.cpSync(bundled, managed, { recursive: true, force: true });
+    }
+    if (hasCoreInDataDir(managed, 'esp32', 'esp32')) {
+      try {
+        fs.writeFileSync(path.join(managed, SEED_MARKER_FILE), 'ok', 'utf8');
+      } catch {
+        // ignore marker write failure
+      }
+      return true;
+    }
+    return false;
+  })().finally(() => {
+    activeSeedPromise = null;
+  });
+  return activeSeedPromise;
+}
+
+async function resolveArduinoCliDataDir({ requireWrite = false } = {}) {
+  const bundled = getBundledArduinoDataDir();
+  const managed = getManagedArduinoDataDir();
+  const systemDir = getSystemArduino15Dir();
+  const bundledHasEsp = hasCoreInDataDir(bundled, 'esp32', 'esp32');
+  const managedReady =
+    hasCoreInDataDir(managed, 'esp32', 'esp32') &&
+    (!bundledHasEsp || fs.existsSync(path.join(managed, SEED_MARKER_FILE)));
+
+  if (managedReady) {
+    return managed;
+  }
+  if (bundledHasEsp) {
+    if (requireWrite && !isDirWritable(bundled)) {
+      const ok = await syncBundledDataToManaged();
+      if (ok) return managed;
+    }
+    return bundled;
+  }
+  if (hasCoreInDataDir(systemDir, 'esp32', 'esp32')) {
+    return systemDir;
+  }
+  fs.mkdirSync(managed, { recursive: true });
+  return managed;
+}
+
+function buildArduinoCliEnv(dataDir) {
+  return {
+    ...process.env,
+    ARDUINO_DIRECTORIES_DATA: dataDir,
+    ARDUINO_DIRECTORIES_DOWNLOADS: getManagedArduinoDownloadsDir(),
+    ARDUINO_DIRECTORIES_USER: getArduinoSimStorageDir(),
+    ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: ADDITIONAL_BOARD_URLS,
+  };
+}
+
+async function listInstalledArduinoCores(bin) {
+  if (!bin) return [];
+  const dataDir = await resolveArduinoCliDataDir({ requireWrite: false });
+  const env = buildArduinoCliEnv(dataDir);
+  const res = await runExecFile(bin, ['core', 'list', '--format', 'json'], { timeout: 15000, env });
+  const detected = new Set();
+  if (res.ok && res.stdout) {
+    try {
+      const parsed = JSON.parse(res.stdout);
+      const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.platforms) ? parsed.platforms : [];
+      for (const p of arr) {
+        const id = String(p?.id || '').trim();
+        if (id) detected.add(id);
+      }
+    } catch {
+      // fall through to folder check
+    }
+  }
+  if (hasCoreInDataDir(dataDir, 'esp32', 'esp32')) {
+    detected.add('esp32:esp32');
+  }
+  if (hasCoreInDataDir(dataDir, 'arduino', 'avr')) {
+    detected.add('arduino:avr');
+  }
+  return Array.from(detected);
+}
 
 let activeSerialScanPromise = null;
 let cachedMissingDrivers = [];
@@ -414,7 +552,19 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload }) {
     }
     args.push(sketchDir);
 
-    const proc = await runExecFile(bin, args, { timeout: 120000 });
+    let dataDir = await resolveArduinoCliDataDir({ requireWrite: false });
+    let proc = await runExecFile(bin, args, { timeout: 300000, env: buildArduinoCliEnv(dataDir) });
+    if (
+      !proc.ok &&
+      dataDir === getBundledArduinoDataDir() &&
+      /access is denied|permission denied|read-only|inventory\.yaml/i.test(String(proc.stderr || ''))
+    ) {
+      const seeded = await syncBundledDataToManaged();
+      if (seeded) {
+        dataDir = getManagedArduinoDataDir();
+        proc = await runExecFile(bin, args, { timeout: 300000, env: buildArduinoCliEnv(dataDir) });
+      }
+    }
     let hex = null;
     let binBase64 = null;
     let binOffset = 0x10000;
@@ -795,18 +945,20 @@ function registerIpcHandlers() {
     };
 
     // Pastikan config arduino-cli mempunyai URL board ESP32/ESP8266/RP2040
-    await runExecFile(bin, ['config', 'init'], { timeout: 10000 });
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
+    const env = buildArduinoCliEnv(dataDir);
+    await runExecFile(bin, ['config', 'init'], { timeout: 10000, env });
     await runExecFile(
       bin,
       ['config', 'add', 'board_manager.additional_urls', ...ADDITIONAL_BOARD_URLS.split(',')],
-      { timeout: 10000 }
+      { timeout: 10000, env }
     );
 
     sendProgress(`Mengemas kini indeks board untuk ${cleanCore}...`);
     await runSpawnStream(
       bin,
       ['core', 'update-index', '--additional-urls', ADDITIONAL_BOARD_URLS],
-      { timeout: 240000 },
+      { timeout: 240000, env },
       sendProgress
     );
 
@@ -814,7 +966,7 @@ function registerIpcHandlers() {
     const res = await runSpawnStream(
       bin,
       ['core', 'install', cleanCore, '--additional-urls', ADDITIONAL_BOARD_URLS],
-      { timeout: 1200000 },
+      { timeout: 1200000, env },
       sendProgress
     );
     const installedCores = await listInstalledArduinoCores(bin);
@@ -1146,6 +1298,18 @@ function registerIpcHandlers() {
 app.whenReady().then(() => {
   registerIpcHandlers();
   createWindow();
+  // Seed bundled esp32:esp32 core into writable AppData in background if app is in read-only Program Files
+  setTimeout(() => {
+    const bundled = getBundledArduinoDataDir();
+    const managed = getManagedArduinoDataDir();
+    if (
+      hasCoreInDataDir(bundled, 'esp32', 'esp32') &&
+      !hasCoreInDataDir(managed, 'esp32', 'esp32') &&
+      !isDirWritable(bundled)
+    ) {
+      void syncBundledDataToManaged();
+    }
+  }, 3000);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
