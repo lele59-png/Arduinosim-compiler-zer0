@@ -269,7 +269,7 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --include=optional
 
       - name: Tetapkan versi & nama installer
         run: |
@@ -375,11 +375,12 @@ jobs:
       - name: Build Windows installer (.exe)
         run: npx electron-builder --win nsis --publish never
 
-      - name: Namakan semula installer
+      - name: Namakan semula installer & semak integriti
         run: |
           SRC=$(ls release/*.exe | head -1)
           cp "$SRC" "$EXE_NAME"
-          ls -l "$EXE_NAME"
+          ls -lh "$EXE_NAME"
+          sha256sum "$EXE_NAME" || certutil -hashfile "$EXE_NAME" SHA256
 
       - name: Upload artifact EXE
         uses: actions/upload-artifact@v4
