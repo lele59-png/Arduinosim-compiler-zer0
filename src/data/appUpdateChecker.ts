@@ -1,8 +1,8 @@
 import type { ReleaseUpdateInfo } from '../types/models';
 
 export const DEFAULT_GITHUB_REPO = 'lele59-png/Arduinosim-compiler-zer0';
-export const INSTALLED_VERSION_NAME = '1.0.21';
-export const INSTALLED_VERSION_CODE = 37;
+export const INSTALLED_VERSION_NAME = '1.0.22';
+export const INSTALLED_VERSION_CODE = 38;
 
 export interface VersionChangelogItem {
   version: string;
