@@ -151,7 +151,9 @@ async function scanWindowsPortsUncached() {
             vendorId === 0x1a86 ||
             vendorId === 0x303a ||
             vendorId === 0x0403 ||
-            /cp210|ch34|ch910|uart|usb.?serial|esp32|jtag/i.test(name))
+            /cp210|ch34|ch910|uart|usb.?serial|usb2\.0-serial|single\s*serial|esp32|jtag|silicon\s*labs|wch|espressif/i.test(
+              name
+            ))
         ) {
           missingDrivers.push(
             `${name || 'USB Serial Bridge'} (${vidMatch ? `VID_${vidMatch[1].toUpperCase()}` : 'USB'} · Driver Code ${errCode})`
@@ -619,6 +621,305 @@ function registerIpcHandlers() {
       port: payload?.port,
       doUpload: true,
     });
+  });
+
+  ipcMain.handle('serial:install-usb-driver', async (_ev, payload) => {
+    const mode = String(payload?.mode || 'auto');
+    const hint = String(payload?.hint || '');
+    const isCh340 = /1a86|ch34|ch91|wch/i.test(hint);
+    const isFtdi = /0403|ftdi/i.test(hint);
+    const driverName = isCh340 ? 'WCH CH340/CH9102' : isFtdi ? 'FTDI VCP' : 'Silicon Labs CP210x (CP2102/CP2104)';
+    const downloadPageUrl = isCh340
+      ? 'https://www.wch-ic.com/downloads/CH341SER_ZIP.html'
+      : isFtdi
+      ? 'https://ftdichip.com/drivers/vcp-drivers/'
+      : 'https://www.silabs.com/developers/usb-to-uart-bridge-vcp-drivers?tab=downloads';
+    const directZipUrl = isCh340
+      ? null
+      : isFtdi
+      ? null
+      : 'https://www.silabs.com/documents/public/software/CP210x_Universal_Windows_Driver.zip';
+
+    if (process.platform !== 'win32') {
+      return {
+        ok: false,
+        message: 'Pemasangan pemacu automatik hanya untuk Windows.',
+      };
+    }
+
+    if (mode === 'open_devmgmt') {
+      await runExec('start "" devmgmt.msc', { timeout: 5000 });
+      return {
+        ok: true,
+        message: 'Device Manager dibuka. Semak bahagian "Other devices" atau "Ports (COM & LPT)".',
+      };
+    }
+
+    if (mode === 'open_download') {
+      await shell.openExternal(downloadPageUrl);
+      return {
+        ok: true,
+        downloadUrl: downloadPageUrl,
+        message: `Halaman muat turun rasmi ${driverName} dibuka dalam pelayar. Selepas muat turun ZIP/EXE, klik "Pilih Fail .ZIP / .INF / .EXE".`,
+      };
+    }
+
+    const escapePsSingle = (val) => String(val).replace(/'/g, "''");
+
+    const installInfFileElevated = async (infPath) => {
+      const escaped = escapePsSingle(infPath);
+      const cmd = `Start-Process -FilePath 'pnputil.exe' -ArgumentList @('/add-driver', '${escaped}', '/install') -Verb RunAs -Wait`;
+      const res = await runExecFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], {
+        timeout: 120000,
+      });
+      await runExec('pnputil /scan-devices', { timeout: 15000 });
+      return res;
+    };
+
+    const installArchiveOrInstaller = async (filePath) => {
+      const lower = String(filePath).toLowerCase();
+      if (lower.endsWith('.inf')) {
+        const res = await installInfFileElevated(filePath);
+        const ports = await listNativeSerialPorts();
+        return {
+          ok: res.ok || ports.length > 0,
+          installed: res.ok || ports.length > 0,
+          portsFound: ports.length,
+          message:
+            ports.length > 0
+              ? `Pemacu dipasang! ${ports.length} port COM ditemui (${ports.map((p) => p.portPath).join(', ')}).`
+              : res.ok
+              ? 'Fail .inf dipasang. Sila cabut & cucuk semula kabel USB ESP32 jika port COM belum muncul.'
+              : `Pemasangan dibatalkan atau gagal: ${res.stderr || 'Sila benarkan dialog UAC Administrator.'}`,
+        };
+      }
+
+      if (lower.endsWith('.exe')) {
+        const escaped = escapePsSingle(filePath);
+        const cmd = `Start-Process -FilePath '${escaped}' -Verb RunAs -Wait`;
+        const res = await runExecFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], {
+          timeout: 180000,
+        });
+        await runExec('pnputil /scan-devices', { timeout: 15000 });
+        const ports = await listNativeSerialPorts();
+        return {
+          ok: res.ok || ports.length > 0,
+          installed: res.ok || ports.length > 0,
+          portsFound: ports.length,
+          message:
+            ports.length > 0
+              ? `Pemasang selesai! Port COM ditemui: ${ports.map((p) => p.portPath).join(', ')}.`
+              : 'Pemasang pemacu dijalankan. Jika port COM masih belum muncul, cabut & cucuk semula kabel USB ESP32.',
+        };
+      }
+
+      if (lower.endsWith('.zip')) {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'arduinosim-drv-'));
+        try {
+          const escZip = escapePsSingle(filePath);
+          const escTmp = escapePsSingle(tmpDir);
+          const exRes = await runExecFile(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              `Expand-Archive -LiteralPath '${escZip}' -DestinationPath '${escTmp}' -Force`,
+            ],
+            { timeout: 60000 }
+          );
+          if (!exRes.ok) {
+            return {
+              ok: false,
+              message: `Gagal mengekstrak ZIP: ${exRes.stderr || 'Fail ZIP rosak.'}`,
+            };
+          }
+
+          const findFiles = (dir, ext) => {
+            const found = [];
+            for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, ent.name);
+              if (ent.isDirectory()) found.push(...findFiles(full, ext));
+              else if (ent.name.toLowerCase().endsWith(ext)) found.push(full);
+            }
+            return found;
+          };
+
+          const infFiles = findFiles(tmpDir, '.inf');
+          const preferredInf =
+            infFiles.find((f) => /silabser|ch341ser|ftdiport/i.test(path.basename(f))) || infFiles[0];
+          if (preferredInf) {
+            const res = await installInfFileElevated(preferredInf);
+            const ports = await listNativeSerialPorts();
+            return {
+              ok: res.ok || ports.length > 0,
+              installed: res.ok || ports.length > 0,
+              portsFound: ports.length,
+              message:
+                ports.length > 0
+                  ? `Pemacu ${path.basename(preferredInf)} dipasang! Port dikesan: ${ports
+                      .map((p) => p.portPath)
+                      .join(', ')}.`
+                  : res.ok
+                  ? `Pemacu ${path.basename(preferredInf)} dipasang. Sila cabut & cucuk semula USB ESP32 jika perlu.`
+                  : `Gagal pasang ${path.basename(preferredInf)}: ${res.stderr || 'Pastikan kebenaran Administrator diberikan.'}`,
+            };
+          }
+
+          const exeFiles = findFiles(tmpDir, '.exe');
+          const preferredExe =
+            exeFiles.find((f) => /x64|setup|install|ch341/i.test(path.basename(f))) || exeFiles[0];
+          if (preferredExe) {
+            const escExe = escapePsSingle(preferredExe);
+            await runExecFile(
+              'powershell.exe',
+              ['-NoProfile', '-NonInteractive', '-Command', `Start-Process -FilePath '${escExe}' -Verb RunAs -Wait`],
+              { timeout: 180000 }
+            );
+            await runExec('pnputil /scan-devices', { timeout: 15000 });
+            const ports = await listNativeSerialPorts();
+            return {
+              ok: ports.length > 0,
+              installed: true,
+              portsFound: ports.length,
+              message:
+                ports.length > 0
+                  ? `Pemacu dipasang! Port dikesan: ${ports.map((p) => p.portPath).join(', ')}.`
+                  : 'Pemasang daripada ZIP selesai dijalankan. Sila klik Imbas atau cucuk semula USB ESP32.',
+            };
+          }
+
+          return {
+            ok: false,
+            message: 'Tiada fail .inf atau .exe ditemui di dalam arkib ZIP tersebut.',
+          };
+        } finally {
+          try {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          } catch {
+            // ignore cleanup
+          }
+        }
+      }
+
+      return { ok: false, message: 'Format fail tidak disokong. Pilih fail .zip, .inf, atau .exe.' };
+    };
+
+    if (mode === 'pick_file') {
+      const picked = await dialog.showOpenDialog({
+        title: `Pilih Fail Pemacu ${driverName} (.zip / .inf / .exe)`,
+        defaultPath: app.getPath('downloads'),
+        properties: ['openFile'],
+        filters: [
+          { name: 'Driver Package (.zip, .inf, .exe)', extensions: ['zip', 'inf', 'exe'] },
+          { name: 'All Files', extensions: ['*'] },
+        ],
+      });
+      if (picked.canceled || !picked.filePaths[0]) {
+        return { ok: false, message: 'Pemilihan fail pemacu dibatalkan.' };
+      }
+      return installArchiveOrInstaller(picked.filePaths[0]);
+    }
+
+    // mode === 'auto': 1) Cari fail sedia ada di Windows DriverStore / Arduino / Downloads
+    const targetInfRegex = isCh340
+      ? /ch341ser|ch34x|wch/i
+      : isFtdi
+      ? /ftdiport|ftdibus/i
+      : /silabser|cp210/i;
+
+    const searchDirs = [
+      app.getPath('downloads'),
+      path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Arduino IDE'),
+      'C:\\Program Files (x86)\\Arduino\\drivers',
+      'C:\\Program Files\\Arduino\\drivers',
+      path.join(process.env.WINDIR || 'C:\\Windows', 'INF'),
+    ];
+
+    for (const dir of searchDirs) {
+      if (!dir || !fs.existsSync(dir)) continue;
+      try {
+        const entries = fs.readdirSync(dir, { withFileTypes: true });
+        for (const ent of entries) {
+          const nm = ent.name.toLowerCase();
+          if (ent.isFile() && targetInfRegex.test(nm) && /\.(zip|inf|exe)$/.test(nm)) {
+            const res = await installArchiveOrInstaller(path.join(dir, ent.name));
+            if (res.installed) return res;
+          }
+        }
+      } catch {
+        // ignore unreadable dir
+      }
+    }
+
+    // Semak Windows DriverStore\FileRepository secara langsung
+    try {
+      const repoDir = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'DriverStore', 'FileRepository');
+      if (fs.existsSync(repoDir)) {
+        const folders = fs.readdirSync(repoDir).filter((f) => targetInfRegex.test(f));
+        for (const folder of folders) {
+          const fullFolder = path.join(repoDir, folder);
+          const infs = fs.readdirSync(fullFolder).filter((f) => f.toLowerCase().endsWith('.inf'));
+          if (infs[0]) {
+            const res = await installInfFileElevated(path.join(fullFolder, infs[0]));
+            const ports = await listNativeSerialPorts();
+            if (ports.length > 0 || res.ok) {
+              return {
+                ok: true,
+                installed: true,
+                portsFound: ports.length,
+                message:
+                  ports.length > 0
+                    ? `Pemacu ${driverName} ditemui dalam Windows DriverStore dan diaktifkan (${ports
+                        .map((p) => p.portPath)
+                        .join(', ')})!`
+                    : `Pemacu ${driverName} diaktifkan daripada Windows DriverStore. Sila cabut & cucuk semula USB jika perlu.`,
+              };
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    // 2) Cuba muat turun arkib rasmi terus melalui Electron Chromium net.fetch
+    if (directZipUrl && typeof require('electron').net?.fetch === 'function') {
+      const tmpZip = path.join(os.tmpdir(), `arduinosim-cp210x-${Date.now()}.zip`);
+      try {
+        const resp = await require('electron').net.fetch(directZipUrl, {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          },
+        });
+        if (resp.ok) {
+          const buf = Buffer.from(await resp.arrayBuffer());
+          if (buf.length > 20480 && buf[0] === 0x50 && buf[1] === 0x4b) {
+            fs.writeFileSync(tmpZip, buf);
+            const res = await installArchiveOrInstaller(tmpZip);
+            return res;
+          }
+        }
+      } catch {
+        // fallback to official download page
+      } finally {
+        try {
+          if (fs.existsSync(tmpZip)) fs.unlinkSync(tmpZip);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // 3) Buka halaman muat turun rasmi dalam pelayar pengguna untuk muat turun pantas + 1-klik pasang ZIP
+    await shell.openExternal(downloadPageUrl);
+    return {
+      ok: false,
+      needsManualDownload: true,
+      downloadUrl: downloadPageUrl,
+      message: `Pemacu ${driverName} tiada pada Windows PC ini lagi. Halaman muat turun rasmi telah dibuka — muat turun ZIP/EXE, kemudian klik "Pilih Fail .ZIP / .INF / .EXE" untuk memasangnya automatik.`,
+    };
   });
 }
 

@@ -61,6 +61,7 @@ import {
   readBoardMemoryWebSerial,
   requestAndRegisterUsbSerialPort,
   requestUsbSerialPort,
+  runUsbDriverActionViaElectron,
   subscribeUsbHotplug,
   uploadViaNativeOrBridge,
   type WebSerialPortLike,
@@ -655,6 +656,10 @@ export interface IdeContextValue {
   scanUsbPorts: (autoSelectNew?: boolean) => Promise<UsbDeviceBrief[]>;
   refreshHardwareDiagnostics: () => Promise<void>;
   installMissingCore: (coreId: string) => Promise<void>;
+  installUsbDriverAction: (
+    mode: 'auto' | 'pick_file' | 'open_devmgmt' | 'open_download',
+    hint?: string
+  ) => Promise<void>;
   selectUsbPort: (portId: string) => void;
   refreshUsbDevices: () => Promise<void>;
   setBridgeUrl: (url: string) => void;
@@ -1733,8 +1738,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const hasNativePorts = Boolean(getElectronSerial()?.listPorts);
     const pollId = hasNativePorts
       ? window.setInterval(() => {
-          void scanUsbPorts(true);
-        }, 2000)
+          void scanUsbPorts(true).then(() => refreshHardwareDiagnostics());
+        }, 2500)
       : null;
     return () => {
       unsub();
@@ -3766,6 +3771,57 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               isBusy: false,
               progress: { phase: 'ERROR', pct: 0, message: msg },
               logs: [...s.hardware.logs, `ERR Core: ${msg}`],
+            },
+          }));
+        }
+      },
+      installUsbDriverAction: async (mode, hint) => {
+        setState((s) => ({
+          ...s,
+          hardware: {
+            ...s.hardware,
+            isBusy: true,
+            progress: {
+              phase: 'SYNC',
+              pct: 40,
+              message:
+                mode === 'open_devmgmt'
+                  ? 'Membuka Windows Device Manager...'
+                  : mode === 'open_download'
+                  ? 'Membuka halaman muat turun pemacu rasmi...'
+                  : mode === 'pick_file'
+                  ? 'Memasang pemacu USB dari fail pilihan...'
+                  : 'Mencari & memasang pemacu USB UART (CP210x / CH340)...',
+            },
+          },
+        }));
+        try {
+          const res = await runUsbDriverActionViaElectron(mode, hint);
+          await scanUsbPorts(true);
+          await refreshHardwareDiagnostics();
+          const msg = res.message || (res.ok ? 'Tindakan pemacu selesai.' : 'Pemasangan pemacu belum lengkap.');
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              progress: {
+                phase: res.ok ? 'DONE' : 'ERROR',
+                pct: res.ok ? 100 : 0,
+                message: msg,
+              },
+              logs: [...s.hardware.logs, msg],
+            },
+          }));
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              progress: { phase: 'ERROR', pct: 0, message: msg },
+              logs: [...s.hardware.logs, `ERR Pemacu: ${msg}`],
             },
           }));
         }

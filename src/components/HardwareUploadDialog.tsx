@@ -21,7 +21,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT } from '../hardware/webSerialAndUploader';
+import { getElectronSerial, TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT } from '../hardware/webSerialAndUploader';
 import { useIde } from '../state/useIdeStore';
 
 export const HardwareUploadDialog: React.FC = () => {
@@ -34,6 +34,7 @@ export const HardwareUploadDialog: React.FC = () => {
     scanUsbPorts,
     refreshHardwareDiagnostics,
     installMissingCore,
+    installUsbDriverAction,
     selectUsbPort,
     refreshUsbDevices,
     setBridgeUrl,
@@ -236,26 +237,122 @@ export const HardwareUploadDialog: React.FC = () => {
               </div>
             </div>
 
-            {hw.missingDriverHints.length > 0 && (
-              <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 text-[11px] space-y-1">
-                <div className="flex items-center gap-1.5 font-bold">
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            {(() => {
+              const allDeviceText = [
+                ...hw.missingDriverHints,
+                ...hw.usbDevices.map((d) => `${d.label} ${d.vendorId ? d.vendorId.toString(16) : ''}`),
+              ].join(' ');
+              const looksLikeEspHardware =
+                /cp210|10c4|303a|esp32|ch910|ch340|1a86/i.test(allDeviceText);
+              const boardIsEsp = selectedBoard.family === 'esp32' || selectedBoard.id === 'esp8266';
+              if (!looksLikeEspHardware || boardIsEsp) return null;
+              return (
+                <div className="p-2.5 rounded-lg border border-sky-500/35 bg-sky-500/10 text-sky-900 dark:text-sky-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
                   <span>
                     {isMs
-                      ? 'Peranti USB ESP32/UART dikesan tanpa pemacu (driver) COM!'
-                      : 'ESP32/USB UART chip detected without an installed COM driver!'}
+                      ? `Cip USB UART (${/cp210|10c4/i.test(allDeviceText) ? 'CP210x' : 'ESP32/CH340'}) dikesan, tetapi board dipilih ialah ${selectedBoard.name}.`
+                      : `USB UART chip detected, while current selected board is ${selectedBoard.name}.`}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => selectBoard('esp32')}
+                    className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer shrink-0"
+                  >
+                    {isMs ? 'Tukar ke ESP32 DevKit' : 'Switch to ESP32 DevKit'}
+                  </button>
                 </div>
-                <div className="font-mono-code text-[10.5px] opacity-90">
-                  {hw.missingDriverHints.join(' · ')}
+              );
+            })()}
+
+            {hw.missingDriverHints.length > 0 && (() => {
+              const hintJoined = hw.missingDriverHints.join(' · ');
+              const isNativeExe = Boolean(getElectronSerial()?.installUsbDriver);
+              const isCh340Missing = /1a86|ch34|ch91|wch/i.test(hintJoined);
+              const driverDownloadUrl = isCh340Missing
+                ? 'https://www.wch-ic.com/downloads/CH341SER_ZIP.html'
+                : 'https://www.silabs.com/developers/usb-to-uart-bridge-vcp-drivers?tab=downloads';
+              return (
+                <div className="p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 text-[11px] space-y-2">
+                  <div className="flex items-center gap-1.5 font-bold">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>
+                      {isMs
+                        ? 'Peranti USB ESP32/UART dikesan tanpa pemacu (driver) COM Windows!'
+                        : 'ESP32/USB UART chip detected without an installed Windows COM driver!'}
+                    </span>
+                  </div>
+                  <div className="font-mono-code text-[10.5px] opacity-90">
+                    {hintJoined}
+                  </div>
+                  <p className="opacity-90">
+                    {isMs
+                      ? 'Windows sudah mengesan cip ESP32 ini secara fizikal, tetapi Code 28 bermaksud pemacu COM belum dipasang. Pasang pemacu di bawah supaya port COM muncul automatik:'
+                      : 'Windows physically sees this USB chip, but Driver Code 28 means no COM driver is installed yet. Install the driver below so a COM port appears automatically:'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {isNativeExe ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={hw.isBusy}
+                          onClick={() => void installUsbDriverAction('auto', hintJoined)}
+                          className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold cursor-pointer"
+                        >
+                          {isMs ? 'Pasang Pemacu (Auto)' : 'Auto-Install Driver'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={hw.isBusy}
+                          onClick={() => void installUsbDriverAction('pick_file', hintJoined)}
+                          className="px-2.5 py-1 rounded-md bg-[var(--ide-panel-surface)] border border-amber-500/40 hover:border-amber-400 font-semibold cursor-pointer"
+                        >
+                          {isMs ? 'Pilih Fail .ZIP / .INF / .EXE' : 'Install from .ZIP / .INF / .EXE'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={hw.isBusy}
+                          onClick={() => void installUsbDriverAction('open_download', hintJoined)}
+                          className="px-2.5 py-1 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] hover:border-sky-500 font-semibold cursor-pointer"
+                        >
+                          {isMs
+                            ? isCh340Missing
+                              ? 'Muat Turun CH340'
+                              : 'Muat Turun CP210x'
+                            : isCh340Missing
+                            ? 'Download CH340'
+                            : 'Download CP210x'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={hw.isBusy}
+                          onClick={() => void installUsbDriverAction('open_devmgmt', hintJoined)}
+                          className="px-2.5 py-1 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] hover:border-slate-400 font-medium cursor-pointer"
+                        >
+                          Device Manager
+                        </button>
+                      </>
+                    ) : (
+                      <a
+                        href={driverDownloadUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <span>
+                          {isMs
+                            ? isCh340Missing
+                              ? 'Muat Turun Pemacu CH340 Rasmi'
+                              : 'Muat Turun Pemacu CP210x Rasmi'
+                            : isCh340Missing
+                            ? 'Download Official CH340 Driver'
+                            : 'Download Official CP210x Driver'}
+                        </span>
+                      </a>
+                    )}
+                  </div>
                 </div>
-                <p className="opacity-90">
-                  {isMs
-                    ? 'Sila pasang pemacu Silicon Labs CP210x (CP2102/CP2104) atau WCH CH340/CH9102 pada Windows supaya port COM muncul secara automatik.'
-                    : 'Install the Silicon Labs CP210x or WCH CH340/CH9102 Windows driver so its COM port appears automatically.'}
-                </p>
-              </div>
-            )}
+              );
+            })()}
 
             {hw.usbDevices.length > 0 ? (
               <div className="space-y-1.5 max-h-36 overflow-y-auto">

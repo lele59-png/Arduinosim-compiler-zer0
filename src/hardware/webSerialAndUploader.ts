@@ -72,6 +72,17 @@ export interface ElectronSerialBridge {
     files: Array<{ name: string; content: string }>;
   }) => Promise<RemoteCompileResponse>;
   selectPortPreference?: (portIdOrLabel: string) => Promise<boolean | { ok: boolean }>;
+  installUsbDriver?: (payload: {
+    mode: 'auto' | 'pick_file' | 'open_devmgmt' | 'open_download';
+    hint?: string;
+  }) => Promise<{
+    ok: boolean;
+    installed?: boolean;
+    needsManualDownload?: boolean;
+    downloadUrl?: string;
+    portsFound?: number;
+    message?: string;
+  }>;
 }
 
 interface NavigatorWithSerial extends Navigator {
@@ -923,6 +934,27 @@ export async function installBoardCoreViaElectron(
     };
   }
   return es.installCore(coreId);
+}
+
+export async function runUsbDriverActionViaElectron(
+  mode: 'auto' | 'pick_file' | 'open_devmgmt' | 'open_download',
+  hint?: string
+): Promise<{
+  ok: boolean;
+  installed?: boolean;
+  needsManualDownload?: boolean;
+  downloadUrl?: string;
+  portsFound?: number;
+  message?: string;
+}> {
+  const es = getElectronSerial();
+  if (!es?.installUsbDriver) {
+    return {
+      ok: false,
+      message: 'Tindakan pemacu automatik hanya tersedia dalam aplikasi Windows (.exe).',
+    };
+  }
+  return es.installUsbDriver({ mode, hint });
 }
 
 export async function pingArduinoBridge(bridgeUrl: string): Promise<boolean> {
