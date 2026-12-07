@@ -718,7 +718,8 @@ function syncSketchFilesPreservingMtime(sketchDir, files) {
   fs.mkdirSync(sketchDir, { recursive: true });
   const wanted = new Map();
   (files || []).forEach((f, idx) => {
-    const safeName = idx === 0 ? 'sketch.ino' : path.basename(String(f.name || `tab_${idx}.h`));
+    // Arduino CLI mesti jumpa fail utama dengan nama sama seperti folder sketch (cth. esp32_esp32_esp32.ino)
+    const safeName = idx === 0 ? `${path.basename(sketchDir)}.ino` : path.basename(String(f.name || `tab_${idx}.h`));
     wanted.set(safeName, String(f.content || ''));
   });
   for (const existing of fs.readdirSync(sketchDir)) {
@@ -822,8 +823,6 @@ async function compileOrUploadWithArduinoCli({ fqbn, files, port, doUpload, onPr
       libsDir,
       '--build-path',
       buildDir,
-      '--build-cache-path',
-      coreCacheDir,
       '--output-dir',
       outDir,
       '--jobs',
