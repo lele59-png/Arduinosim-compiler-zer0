@@ -18,6 +18,17 @@ export interface ParsedHexFirmware {
   baseAddress: number;
 }
 
+export interface RemoteCompileCacheStats {
+  mode: 'FULL_HIT' | 'INCREMENTAL' | 'COLD';
+  hits: number;
+  misses: number;
+  hitRatePct: number;
+  durationMs: number;
+  changedFiles: number;
+  cachedFiles: number;
+  coreCached: boolean;
+}
+
 export interface RemoteCompileResponse {
   success: boolean;
   cliVersion?: string | null;
@@ -29,6 +40,7 @@ export interface RemoteCompileResponse {
   stdout?: string | null;
   stderr?: string | null;
   flashBytes?: number | null;
+  cacheStats?: RemoteCompileCacheStats | null;
 }
 
 export interface WebSerialPortLike {

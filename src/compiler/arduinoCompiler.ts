@@ -1789,6 +1789,18 @@ export function compileArduinoSketch(
 
 export type DiagnosticCategory = 'SYMBOL' | 'SYNTAX' | 'OTHER';
 
+export interface CodeAutoFix {
+  id: string;
+  title: string;
+  description: string;
+  targetLine: number;
+  replacementLine: string;
+  insertAtEnd?: boolean;
+  appendText?: string;
+  previewBefore: string;
+  previewAfter: string;
+}
+
 export interface UnifiedDiagnosticItem {
   id: string;
   category: DiagnosticCategory;
@@ -1799,6 +1811,274 @@ export interface UnifiedDiagnosticItem {
   title: string;
   message: string;
   exampleFix?: string;
+  autoFix?: CodeAutoFix;
+}
+
+export function applyCodeAutoFix(
+  content: string,
+  fix: CodeAutoFix
+): { nextCode: string; nextCursor: number } {
+  if (fix.insertAtEnd && fix.appendText !== undefined) {
+    const sep = content.length === 0 || content.endsWith('\n') ? '' : '\n';
+    const nextCode = `${content}${sep}${fix.appendText}`;
+    return { nextCode, nextCursor: nextCode.length };
+  }
+  const lines = content.split('\n');
+  const idx = Math.max(0, Math.min(lines.length - 1, fix.targetLine - 1));
+  lines[idx] = fix.replacementLine;
+  const nextCode = lines.join('\n');
+  const cursorOffset = lines.slice(0, idx + 1).join('\n').length;
+  return { nextCode, nextCursor: cursorOffset };
+}
+
+function splitLineCodeAndComment(rawLine: string, isPy = false): {
+  codePart: string;
+  commentPart: string;
+} {
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < rawLine.length; i++) {
+    const ch = rawLine[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (isPy && ch === '#') {
+      return { codePart: rawLine.slice(0, i), commentPart: rawLine.slice(i) };
+    }
+    if (!isPy && ch === '/' && (rawLine[i + 1] === '/' || rawLine[i + 1] === '*')) {
+      return { codePart: rawLine.slice(0, i), commentPart: rawLine.slice(i) };
+    }
+  }
+  return { codePart: rawLine, commentPart: '' };
+}
+
+function replaceOutsideStringsAndComments(
+  rawLine: string,
+  replacer: (codeSegment: string) => string
+): string {
+  const { codePart, commentPart } = splitLineCodeAndComment(rawLine, false);
+  let out = '';
+  let buf = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < codePart.length; i++) {
+    const ch = codePart[i];
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && i + 1 < codePart.length) {
+        out += codePart[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (buf) {
+        out += replacer(buf);
+        buf = '';
+      }
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    buf += ch;
+  }
+  if (buf) out += replacer(buf);
+  return `${out}${commentPart}`;
+}
+
+function appendBeforeComment(rawLine: string, suffixToAppend: string): string {
+  const { codePart, commentPart } = splitLineCodeAndComment(rawLine, false);
+  const trimmedCode = codePart.replace(/\s+$/, '');
+  const trailingWs = codePart.slice(trimmedCode.length);
+  if (commentPart) {
+    const pad = trailingWs || ' ';
+    return `${trimmedCode}${suffixToAppend}${pad}${commentPart}`;
+  }
+  return `${trimmedCode}${suffixToAppend}`;
+}
+
+function findMissingSemicolonLine(lines: string[], reportedLine: number): number | null {
+  const startIdx = Math.max(0, Math.min(lines.length - 1, reportedLine - 1));
+  for (let idx = startIdx; idx >= Math.max(0, startIdx - 4); idx--) {
+    const { codePart } = splitLineCodeAndComment(lines[idx], false);
+    const trimmed = codePart.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('#')) continue;
+    if (/[;{}:,\\]$/.test(trimmed)) continue;
+    if (/^(else|do)\b$/.test(trimmed)) continue;
+    // Do not blindly append ';' to an unclosed control-statement header like `if (x > 1)`
+    if (/^(if|for|while|switch|catch|void|int|float|double|bool|boolean|String|long|char|byte|class|struct)\b.*\)\s*$/.test(trimmed)) {
+      continue;
+    }
+    return idx + 1;
+  }
+  return null;
+}
+
+function buildAutoFixForCompileError(
+  err: CompileDiagnostic,
+  fileLines: string[],
+  isPy: boolean,
+  isMs: boolean
+): { resolvedLine: number; autoFix?: CodeAutoFix } {
+  const msg = err.message;
+  const low = msg.toLowerCase();
+  const safeLine = Math.max(1, Math.min(fileLines.length || 1, err.line));
+  const rawLine = fileLines[safeLine - 1] ?? '';
+
+  // 1. Missing ';'
+  if (!isPy && (msg.includes("';'") || low.includes('semicolon'))) {
+    const targetLine = findMissingSemicolonLine(fileLines, safeLine);
+    if (targetLine !== null) {
+      const targetRaw = fileLines[targetLine - 1] ?? '';
+      const fixed = appendBeforeComment(targetRaw, ';');
+      if (fixed !== targetRaw) {
+        return {
+          resolvedLine: targetLine,
+          autoFix: {
+            id: `fix_semi_${targetLine}`,
+            title: isMs ? "Tambah simbol ';'" : "Add missing ';'",
+            description: isMs
+              ? `Menambah koma bernoktah ';' pada penghujung baris ${targetLine}.`
+              : `Appends missing semicolon ';' at the end of line ${targetLine}.`,
+            targetLine,
+            replacementLine: fixed,
+            previewBefore: targetRaw.trim(),
+            previewAfter: fixed.trim(),
+          },
+        };
+      }
+    }
+  }
+
+  // 2. Missing ')'
+  if (!isPy && msg.includes("')'")) {
+    const candidateLine =
+      splitLineCodeAndComment(rawLine).codePart.trim() === '}' && safeLine > 1
+        ? safeLine - 1
+        : safeLine;
+    const targetRaw = fileLines[candidateLine - 1] ?? '';
+    const { codePart, commentPart } = splitLineCodeAndComment(targetRaw, false);
+    const trimmedCode = codePart.replace(/\s+$/, '');
+    let fixedCode = trimmedCode;
+    if (trimmedCode.endsWith(';')) {
+      fixedCode = `${trimmedCode.slice(0, -1).replace(/\s+$/, '')});`;
+    } else if (!trimmedCode.endsWith(')')) {
+      fixedCode = `${trimmedCode})`;
+    }
+    const fixed = commentPart ? `${fixedCode} ${commentPart}` : fixedCode;
+    if (fixed !== targetRaw) {
+      return {
+        resolvedLine: candidateLine,
+        autoFix: {
+          id: `fix_rparen_${candidateLine}`,
+          title: isMs ? "Tutup kurungan ')'" : "Add closing ')'",
+          description: isMs
+            ? `Menambah tanda kurungan penutup ')' pada baris ${candidateLine}.`
+            : `Adds missing closing ')' on line ${candidateLine}.`,
+          targetLine: candidateLine,
+          replacementLine: fixed,
+          previewBefore: targetRaw.trim(),
+          previewAfter: fixed.trim(),
+        },
+      };
+    }
+  }
+
+  // 3. Missing '}'
+  if (!isPy && msg.includes("'}'")) {
+    const lastNonEmpty = fileLines[fileLines.length - 1] ?? '';
+    return {
+      resolvedLine: safeLine,
+      autoFix: {
+        id: `fix_rbrace_eof`,
+        title: isMs ? "Tambah kurungan penutup '}'" : "Add closing '}'",
+        description: isMs
+          ? "Menambah '}' di penghujung fail untuk menutup blok kod."
+          : "Appends '}' at the end of the file to close the open block.",
+        targetLine: Math.max(1, fileLines.length),
+        replacementLine: lastNonEmpty,
+        insertAtEnd: true,
+        appendText: '}',
+        previewBefore: lastNonEmpty.trim() || '(EOF)',
+        previewAfter: '}',
+      },
+    };
+  }
+
+  // 4. Missing void setup()
+  if (low.includes('setup()')) {
+    const stub = 'void setup() {\n  Serial.begin(115200);\n}\n';
+    return {
+      resolvedLine: safeLine,
+      autoFix: {
+        id: 'fix_add_setup',
+        title: isMs ? 'Tambah fungsi void setup()' : 'Add void setup() function',
+        description: isMs
+          ? 'Menjana blok permulaan void setup() di penghujung sketch.'
+          : 'Appends a starter void setup() block at the end of the sketch.',
+        targetLine: Math.max(1, fileLines.length),
+        replacementLine: rawLine,
+        insertAtEnd: true,
+        appendText: stub,
+        previewBefore: isMs ? '(Tiada void setup)' : '(Missing void setup)',
+        previewAfter: 'void setup() { Serial.begin(115200); }',
+      },
+    };
+  }
+
+  // 5. Missing void loop()
+  if (low.includes('loop()')) {
+    const stub = 'void loop() {\n  delay(100);\n}\n';
+    return {
+      resolvedLine: safeLine,
+      autoFix: {
+        id: 'fix_add_loop',
+        title: isMs ? 'Tambah fungsi void loop()' : 'Add void loop() function',
+        description: isMs
+          ? 'Menjana blok gelung utama void loop() di penghujung sketch.'
+          : 'Appends a starter void loop() block at the end of the sketch.',
+        targetLine: Math.max(1, fileLines.length),
+        replacementLine: rawLine,
+        insertAtEnd: true,
+        appendText: stub,
+        previewBefore: isMs ? '(Tiada void loop)' : '(Missing void loop)',
+        previewAfter: 'void loop() { delay(100); }',
+      },
+    };
+  }
+
+  // 6. Python missing ':' on control/def lines
+  if (isPy && /^\s*(def|if|elif|else|for|while)\b/.test(rawLine) && !rawLine.trimEnd().endsWith(':')) {
+    const { codePart, commentPart } = splitLineCodeAndComment(rawLine, true);
+    const trimmed = codePart.replace(/\s+$/, '');
+    const fixed = commentPart ? `${trimmed}: ${commentPart}` : `${trimmed}:`;
+    return {
+      resolvedLine: safeLine,
+      autoFix: {
+        id: `fix_py_colon_${safeLine}`,
+        title: isMs ? "Tambah ':' pada penghujung baris" : "Append ':' to Python header",
+        description: isMs
+          ? "Menambah titik bertindih ':' yang diperlukan oleh sintaks Python."
+          : "Appends missing ':' required by Python syntax.",
+        targetLine: safeLine,
+        replacementLine: fixed,
+        previewBefore: rawLine.trim(),
+        previewAfter: fixed.trim(),
+      },
+    };
+  }
+
+  return { resolvedLine: safeLine };
 }
 
 function inferExampleFixForSyntaxMessage(message: string, isMs: boolean): {
@@ -1867,6 +2147,7 @@ export function analyzeSymbolAndSyntaxDiagnostics(
   const isMs = lang === 'ms';
   const items: UnifiedDiagnosticItem[] = [];
   const seenKeys = new Set<string>();
+  const fileLinesByName = new Map<string, string[]>();
 
   const pushUnique = (item: UnifiedDiagnosticItem) => {
     const key = `${item.file}:${item.line}:${item.title}:${item.message}`;
@@ -1878,6 +2159,7 @@ export function analyzeSymbolAndSyntaxDiagnostics(
   for (const file of files) {
     const isPy = file.name.toLowerCase().endsWith('.py');
     const lines = file.content.split(/\r?\n/);
+    fileLinesByName.set(file.name, lines);
 
     // Strip strings/comments per line cleanly for accurate symbol checks
     let inBlockComment = false;
@@ -1942,6 +2224,19 @@ export function analyzeSymbolAndSyntaxDiagnostics(
             i++;
           }
           if (!closed && !isPy) {
+            const trimmedRaw = raw.replace(/\s+$/, '');
+            let fixedQuoteLine = `${trimmedRaw}${q}`;
+            if (trimmedRaw.endsWith(');')) {
+              fixedQuoteLine = `${trimmedRaw.slice(0, -2)}${q});`;
+            } else if (trimmedRaw.endsWith(')')) {
+              fixedQuoteLine = `${trimmedRaw.slice(0, -1)}${q});`;
+            } else if (trimmedRaw.endsWith(';')) {
+              fixedQuoteLine = `${trimmedRaw.slice(0, -1)}${q};`;
+            } else if (!/^\s*#\s*include\b/.test(trimmedRaw) && /\(/.test(trimmedRaw)) {
+              fixedQuoteLine = `${trimmedRaw}${q});`;
+            } else if (!/^\s*#\s*include\b/.test(trimmedRaw)) {
+              fixedQuoteLine = `${trimmedRaw}${q};`;
+            }
             pushUnique({
               id: `sym_quote_${file.name}_${lineNum}`,
               category: 'SYMBOL',
@@ -1954,6 +2249,17 @@ export function analyzeSymbolAndSyntaxDiagnostics(
                 ? `Tanda petik (${q}) dibuka tetapi tidak ditutup pada baris ini.`
                 : `Quote (${q}) was opened but never closed on this line.`,
               exampleFix: q === '"' ? 'Serial.println("Teks anda");' : "char c = 'A';",
+              autoFix: {
+                id: `fix_quote_${file.name}_${lineNum}`,
+                title: isMs ? `Tutup tanda petik '${q}'` : `Close missing '${q}' quote`,
+                description: isMs
+                  ? `Menutup tanda petik ${q} secara automatik pada baris ${lineNum}.`
+                  : `Closes the unclosed ${q} quote on line ${lineNum}.`,
+                targetLine: lineNum,
+                replacementLine: fixedQuoteLine,
+                previewBefore: raw.trim(),
+                previewAfter: fixedQuoteLine.trim(),
+              },
             });
           }
           continue;
@@ -1968,6 +2274,15 @@ export function analyzeSymbolAndSyntaxDiagnostics(
       if (!isPy) {
         // Check malformed #include directive
         if (/^#\s*include\b/.test(rawTrimmed) && !/^#\s*include\s*(<[^>\n]+>|"[^"\n]+")/.test(rawTrimmed)) {
+          const indent = raw.match(/^\s*/)?.[0] ?? '';
+          const headerToken = rawTrimmed
+            .replace(/^#\s*include\s*/, '')
+            .replace(/^[<"]+|[>"]+$/g, '')
+            .trim();
+          const useQuotes = rawTrimmed.includes('"') || (!rawTrimmed.includes('<') && files.some((f) => f.name === headerToken));
+          const fixedInclude = headerToken
+            ? `${indent}#include ${useQuotes ? `"${headerToken}"` : `<${headerToken}>`}`
+            : `${indent}#include <Arduino.h>`;
           pushUnique({
             id: `sym_inc_${file.name}_${lineNum}`,
             category: 'SYMBOL',
@@ -1980,6 +2295,17 @@ export function analyzeSymbolAndSyntaxDiagnostics(
               ? 'Arahan #include mesti menggunakan kurungan sudut <...> atau tanda petik "...".'
               : '#include directive must wrap header names with <...> or "...".',
             exampleFix: '#include <WiFi.h>  // atau  #include "config.h"',
+            autoFix: {
+              id: `fix_inc_${file.name}_${lineNum}`,
+              title: isMs ? 'Betulkan format #include' : 'Fix #include wrapper',
+              description: isMs
+                ? 'Membungkus nama header dengan simbol <...> atau "...".'
+                : 'Wraps the header name with valid <...> or "..." symbols.',
+              targetLine: lineNum,
+              replacementLine: fixedInclude,
+              previewBefore: rawTrimmed,
+              previewAfter: fixedInclude.trim(),
+            },
           });
         }
 
@@ -1988,6 +2314,9 @@ export function analyzeSymbolAndSyntaxDiagnostics(
         if (badOpMatch) {
           const op = badOpMatch[1];
           const fixed = op === '===' ? '==' : op === '!==' || op === '<>' ? '!=' : '=';
+          const fixedLine = replaceOutsideStringsAndComments(raw, (seg) =>
+            seg.replace(/===/g, '==').replace(/!==|<>/g, '!=').replace(/:=/g, '=')
+          );
           pushUnique({
             id: `sym_badop_${file.name}_${lineNum}_${op}`,
             category: 'SYMBOL',
@@ -2000,12 +2329,29 @@ export function analyzeSymbolAndSyntaxDiagnostics(
               ? `Simbol '${op}' tidak disokong dalam C++ Arduino. Gunakan '${fixed}'.`
               : `Symbol '${op}' is invalid in Arduino C++. Use '${fixed}' instead.`,
             exampleFix: `if (nilai ${fixed} 1) { ... }`,
+            autoFix:
+              fixedLine !== raw
+                ? {
+                    id: `fix_badop_${file.name}_${lineNum}`,
+                    title: isMs ? `Tukar '${op}' kepada '${fixed}'` : `Replace '${op}' with '${fixed}'`,
+                    description: isMs
+                      ? `Menukar operator tidak sah '${op}' kepada operator C++ '${fixed}'.`
+                      : `Replaces invalid '${op}' operator with C++ '${fixed}'.`,
+                    targetLine: lineNum,
+                    replacementLine: fixedLine,
+                    previewBefore: raw.trim(),
+                    previewAfter: fixedLine.trim(),
+                  }
+                : undefined,
           });
         }
 
         // Check invalid stray characters outside strings/comments (` @ $)
         const strayMatch = codeOnly.match(/([`@$])/);
         if (strayMatch) {
+          const cleanedLine = replaceOutsideStringsAndComments(raw, (seg) =>
+            seg.replace(/[`@$]+/g, '')
+          );
           pushUnique({
             id: `sym_stray_${file.name}_${lineNum}`,
             category: 'SYMBOL',
@@ -2018,6 +2364,20 @@ export function analyzeSymbolAndSyntaxDiagnostics(
               ? `Aksara '${strayMatch[1]}' bukan simbol C++ yang sah di luar rentetan/komen.`
               : `Character '${strayMatch[1]}' is not valid C++ syntax outside strings/comments.`,
             exampleFix: isMs ? 'Buang simbol asing atau letakkan dalam "..."' : 'Remove character or wrap in "..."',
+            autoFix:
+              cleanedLine !== raw
+                ? {
+                    id: `fix_stray_${file.name}_${lineNum}`,
+                    title: isMs ? `Buang simbol asing '${strayMatch[1]}'` : `Remove stray '${strayMatch[1]}'`,
+                    description: isMs
+                      ? `Membuang aksara asing '${strayMatch[1]}' daripada kod pada baris ${lineNum}.`
+                      : `Removes stray character '${strayMatch[1]}' from line ${lineNum}.`,
+                    targetLine: lineNum,
+                    replacementLine: cleanedLine,
+                    previewBefore: raw.trim(),
+                    previewAfter: cleanedLine.trim(),
+                  }
+                : undefined,
           });
         }
 
@@ -2026,6 +2386,12 @@ export function analyzeSymbolAndSyntaxDiagnostics(
         if (assignCond) {
           const condBody = assignCond[2];
           if (/(^|[^=!<>])=([^=]|$)/.test(condBody)) {
+            const fixedCondLine = replaceOutsideStringsAndComments(raw, (seg) =>
+              seg.replace(/\b(if|while)\s*\(([^()]+)\)/g, (_, kw, inner) => {
+                const fixedInner = inner.replace(/(^|[^=!<>])=([^=]|$)/g, '$1==$2');
+                return `${kw} (${fixedInner})`;
+              })
+            );
             pushUnique({
               id: `sym_assign_cond_${file.name}_${lineNum}`,
               category: 'SYMBOL',
@@ -2038,6 +2404,20 @@ export function analyzeSymbolAndSyntaxDiagnostics(
                 ? `Anda menggunakan '=' (penetapan nilai) dalam '${assignCond[1]}(...)'. Jika ingin membandingkan nilai, gunakan '=='.`
                 : `Used '=' (assignment) inside '${assignCond[1]}(...)'. Use '==' to compare values.`,
               exampleFix: `${assignCond[1]} (digitalRead(2) == HIGH) { ... }`,
+              autoFix:
+                fixedCondLine !== raw
+                  ? {
+                      id: `fix_eq_${file.name}_${lineNum}`,
+                      title: isMs ? "Tukar '=' kepada '=='" : "Change '=' to '=='",
+                      description: isMs
+                        ? `Menukar penetapan '=' kepada perbandingan '==' dalam syarat ${assignCond[1]}(...).`
+                        : `Changes assignment '=' to equality comparison '==' inside ${assignCond[1]}(...).`,
+                      targetLine: lineNum,
+                      replacementLine: fixedCondLine,
+                      previewBefore: raw.trim(),
+                      previewAfter: fixedCondLine.trim(),
+                    }
+                  : undefined,
             });
           }
         }
@@ -2045,6 +2425,12 @@ export function analyzeSymbolAndSyntaxDiagnostics(
         // Check wrong member arrow '->' on standard value objects (Serial->, WiFi->, Wire->, etc.)
         const arrowObj = codeOnly.match(/\b(Serial|Serial1|Serial2|WiFi|Wire|SPI|EEPROM|ESP|lcd|tft|display|oled|servo)\s*->\s*([A-Za-z_]*)/);
         if (arrowObj) {
+          const fixedArrowLine = replaceOutsideStringsAndComments(raw, (seg) =>
+            seg.replace(
+              /\b(Serial|Serial1|Serial2|WiFi|Wire|SPI|EEPROM|ESP|lcd|tft|display|oled|servo)\s*->\s*/g,
+              '$1.'
+            )
+          );
           pushUnique({
             id: `sym_arrow_${file.name}_${lineNum}`,
             category: 'SYMBOL',
@@ -2057,12 +2443,39 @@ export function analyzeSymbolAndSyntaxDiagnostics(
               ? `Objek '${arrowObj[1]}' menggunakan simbol titik '.', bukan '->'.`
               : `Object '${arrowObj[1]}' requires dot '.', not '->'.`,
             exampleFix: `${arrowObj[1]}.${arrowObj[2] || 'begin(115200)'};`,
+            autoFix:
+              fixedArrowLine !== raw
+                ? {
+                    id: `fix_arrow_${file.name}_${lineNum}`,
+                    title: isMs ? `Tukar '->' kepada '.' pada ${arrowObj[1]}` : `Use '.' instead of '->'`,
+                    description: isMs
+                      ? `Menggantikan simbol '->' kepada titik '.' untuk objek ${arrowObj[1]}.`
+                      : `Replaces '->' with '.' member access on ${arrowObj[1]}.`,
+                    targetLine: lineNum,
+                    replacementLine: fixedArrowLine,
+                    previewBefore: raw.trim(),
+                    previewAfter: fixedArrowLine.trim(),
+                  }
+                : undefined,
           });
         }
 
         // Check dangling member access (e.g. `Serial.;` or `WiFi.` at end of line)
         const danglingMember = trimmedCode.match(/([A-Za-z_][A-Za-z0-9_]*)\s*(\.|->)\s*(;|$|\))/);
         if (danglingMember && !/[0-9]\.$/.test(trimmedCode)) {
+          const objName = danglingMember[1];
+          const defaultMember =
+            objName === 'Serial' || objName === 'Serial1' || objName === 'Serial2'
+              ? 'println()'
+              : objName === 'WiFi'
+              ? 'begin(ssid, password)'
+              : 'begin()';
+          const fixedDanglingLine = replaceOutsideStringsAndComments(raw, (seg) =>
+            seg.replace(
+              new RegExp(`\\b${objName}\\s*(?:\\.|->)\\s*(;|$)`),
+              (_, tail) => `${objName}.${defaultMember}${tail === ';' ? ';' : ';'}`
+            )
+          );
           pushUnique({
             id: `sym_dangling_${file.name}_${lineNum}`,
             category: 'SYMBOL',
@@ -2072,9 +2485,23 @@ export function analyzeSymbolAndSyntaxDiagnostics(
             column: 1,
             title: isMs ? `Simbol '${danglingMember[2]}' Tidak Lengkap` : `Incomplete '${danglingMember[2]}' Access`,
             message: isMs
-              ? `Simbol '${danglingMember[2]}' selepas '${danglingMember[1]}' tidak diikuti nama fungsi atau pemboleh ubah.`
-              : `Symbol '${danglingMember[2]}' after '${danglingMember[1]}' has no member name.`,
-            exampleFix: `${danglingMember[1]}.begin(115200);`,
+              ? `Simbol '${danglingMember[2]}' selepas '${objName}' tidak diikuti nama fungsi atau pemboleh ubah.`
+              : `Symbol '${danglingMember[2]}' after '${objName}' has no member name.`,
+            exampleFix: `${objName}.${defaultMember};`,
+            autoFix:
+              fixedDanglingLine !== raw
+                ? {
+                    id: `fix_dangling_${file.name}_${lineNum}`,
+                    title: isMs ? `Lengkapkan ${objName}.${defaultMember}` : `Complete ${objName}.${defaultMember}`,
+                    description: isMs
+                      ? `Melengkapkan capaian ahli '${objName}.${defaultMember};'.`
+                      : `Completes member access with '${objName}.${defaultMember};'.`,
+                    targetLine: lineNum,
+                    replacementLine: fixedDanglingLine,
+                    previewBefore: raw.trim(),
+                    previewAfter: fixedDanglingLine.trim(),
+                  }
+                : undefined,
           });
         }
 
@@ -2087,6 +2514,7 @@ export function analyzeSymbolAndSyntaxDiagnostics(
             } else if (ch === '}' || ch === ')' || ch === ']') {
               const top = bracketStack[bracketStack.length - 1];
               if (!top || top.ch !== matchingOpen[ch]) {
+                const removedLine = `${raw.slice(0, ci)}${raw.slice(ci + 1)}`;
                 pushUnique({
                   id: `sym_unmatched_${file.name}_${lineNum}_${ci}`,
                   category: 'SYMBOL',
@@ -2099,6 +2527,17 @@ export function analyzeSymbolAndSyntaxDiagnostics(
                     ? `Terdapat simbol penutup '${ch}' yang tiada pasangan pembuka '${matchingOpen[ch]}' atau tersalah susunan.`
                     : `Found closing '${ch}' without a matching opening '${matchingOpen[ch]}'.`,
                   exampleFix: isMs ? 'Pastikan setiap { }, ( ), [ ] berpasangan.' : 'Ensure all { }, ( ), [ ] match.',
+                  autoFix: {
+                    id: `fix_unmatched_${file.name}_${lineNum}_${ci}`,
+                    title: isMs ? `Buang '${ch}' berlebihan` : `Remove extra '${ch}'`,
+                    description: isMs
+                      ? `Membuang simbol '${ch}' yang tiada pasangan pada baris ${lineNum}.`
+                      : `Removes unmatched '${ch}' on line ${lineNum}.`,
+                    targetLine: lineNum,
+                    replacementLine: removedLine,
+                    previewBefore: raw.trim(),
+                    previewAfter: removedLine.trim() || (isMs ? '(baris dikosongkan)' : '(empty line)'),
+                  },
                 });
               } else {
                 bracketStack.pop();
@@ -2112,6 +2551,41 @@ export function analyzeSymbolAndSyntaxDiagnostics(
     if (!isPy && bracketStack.length > 0) {
       const unclosed = bracketStack[bracketStack.length - 1];
       const closer = expectedClose[unclosed.ch];
+      const targetRaw = lines[unclosed.line - 1] ?? '';
+      let openFix: CodeAutoFix | undefined;
+      if (unclosed.ch === '{') {
+        openFix = {
+          id: `fix_open_brace_${file.name}_${unclosed.line}`,
+          title: isMs ? "Tambah '}' penutup di hujung fail" : "Append closing '}' at end of file",
+          description: isMs
+            ? `Menambah '}' di penghujung fail untuk menutup '{' dari baris ${unclosed.line}.`
+            : `Appends '}' at EOF to close '{' opened on line ${unclosed.line}.`,
+          targetLine: Math.max(1, lines.length),
+          replacementLine: lines[lines.length - 1] ?? '',
+          insertAtEnd: true,
+          appendText: '}',
+          previewBefore: (lines[lines.length - 1] ?? '').trim() || '(EOF)',
+          previewAfter: '}',
+        };
+      } else {
+        const { codePart, commentPart } = splitLineCodeAndComment(targetRaw, false);
+        const trimmedCode = codePart.replace(/\s+$/, '');
+        const fixedCode = trimmedCode.endsWith(';')
+          ? `${trimmedCode.slice(0, -1).replace(/\s+$/, '')}${closer};`
+          : `${trimmedCode}${closer}`;
+        const fixedLine = commentPart ? `${fixedCode} ${commentPart}` : fixedCode;
+        openFix = {
+          id: `fix_open_${closer}_${file.name}_${unclosed.line}`,
+          title: isMs ? `Tutup kurungan '${closer}'` : `Add closing '${closer}'`,
+          description: isMs
+            ? `Menambah '${closer}' bagi menutup '${unclosed.ch}' pada baris ${unclosed.line}.`
+            : `Adds '${closer}' to close '${unclosed.ch}' on line ${unclosed.line}.`,
+          targetLine: unclosed.line,
+          replacementLine: fixedLine,
+          previewBefore: targetRaw.trim(),
+          previewAfter: fixedLine.trim(),
+        };
+      }
       pushUnique({
         id: `sym_open_${file.name}_${unclosed.line}_${unclosed.col}`,
         category: 'SYMBOL',
@@ -2124,6 +2598,7 @@ export function analyzeSymbolAndSyntaxDiagnostics(
           ? `Simbol '${unclosed.ch}' pada baris ${unclosed.line} tidak ditutup dengan '${closer}'.`
           : `Symbol '${unclosed.ch}' on line ${unclosed.line} is missing closing '${closer}'.`,
         exampleFix: isMs ? `Tambahkan '${closer}' di penutup blok/ungkapan.` : `Add closing '${closer}'.`,
+        autoFix: openFix,
       });
     }
   }
@@ -2132,16 +2607,21 @@ export function analyzeSymbolAndSyntaxDiagnostics(
 
   for (const err of compileResult.errors) {
     const inferred = inferExampleFixForSyntaxMessage(err.message, isMs);
+    const fileLines = fileLinesByName.get(err.file) ?? [];
+    const isPy = err.file.toLowerCase().endsWith('.py');
+    const fixInfo = buildAutoFixForCompileError(err, fileLines, isPy, isMs);
+    const targetLine = fixInfo.resolvedLine;
     pushUnique({
-      id: `comp_err_${err.file}_${err.line}_${err.column}_${err.message}`,
+      id: `comp_err_${err.file}_${targetLine}_${err.column}_${err.message}`,
       category: inferred.category,
       severity: 'error',
       file: err.file,
-      line: err.line,
+      line: targetLine,
       column: err.column,
       title: inferred.title,
       message: err.message,
       exampleFix: inferred.exampleFix,
+      autoFix: fixInfo.autoFix,
     });
   }
 

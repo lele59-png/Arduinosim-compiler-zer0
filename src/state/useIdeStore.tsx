@@ -78,6 +78,7 @@ import {
   subscribeCoreInstallProgress,
   subscribeUsbHotplug,
   uploadViaNativeOrBridge,
+  type RemoteCompileCacheStats,
   type WebSerialPortLike,
 } from '../hardware/webSerialAndUploader';
 import { ArduinoVM, type WirelessSimEvent } from '../sim/arduinoVm';
@@ -113,6 +114,7 @@ import {
   type ArduinoLibrary,
   type BoardDefinition,
   type BreadboardColor,
+  type BuildCacheStats,
   type BuiltInExample,
   type CircuitNote,
   type CompileResult,
@@ -869,6 +871,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       missingDriverHints: [],
       missingCore: null,
       installedCores: [],
+      buildCacheStats: null,
     },
 
     activeScreen: 'MAIN_MENU',
@@ -896,6 +899,62 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastAutoBoardCodeRef = useRef<string>('');
   const lastAutoPortBoardSwitchRef = useRef<string | null>(null);
   const lastPushedDiagSigRef = useRef<string>('');
+  const verifyCacheRef = useRef<{
+    boardId: string;
+    libsKey: string;
+    fileHashes: Record<string, string>;
+    fullKey: string;
+    result: CompileResult | null;
+  }>({
+    boardId: '',
+    libsKey: '',
+    fileHashes: {},
+    fullKey: '',
+    result: null,
+  });
+  const buildCacheSessionRef = useRef<{ hits: number; misses: number }>({ hits: 0, misses: 0 });
+
+  const recordBuildCacheStats = useCallback(
+    (
+      source: 'CLI' | 'SIM',
+      fqbn: string,
+      raw: RemoteCompileCacheStats | null | undefined,
+      fallbackFilesCount: number,
+      fallbackDurationMs: number
+    ): BuildCacheStats => {
+      const stats: RemoteCompileCacheStats = raw ?? {
+        mode: 'INCREMENTAL',
+        hits: 0,
+        misses: Math.max(1, fallbackFilesCount),
+        hitRatePct: 0,
+        durationMs: Math.max(1, fallbackDurationMs),
+        changedFiles: Math.max(1, fallbackFilesCount),
+        cachedFiles: 0,
+        coreCached: false,
+      };
+      const nextSessionHits = buildCacheSessionRef.current.hits + stats.hits;
+      const nextSessionMisses = buildCacheSessionRef.current.misses + stats.misses;
+      buildCacheSessionRef.current = { hits: nextSessionHits, misses: nextSessionMisses };
+      const sessionTotal = Math.max(1, nextSessionHits + nextSessionMisses);
+      return {
+        mode: stats.mode,
+        source,
+        hits: stats.hits,
+        misses: stats.misses,
+        hitRatePct: stats.hitRatePct,
+        sessionHits: nextSessionHits,
+        sessionMisses: nextSessionMisses,
+        sessionHitRatePct: Math.round((nextSessionHits / sessionTotal) * 100),
+        durationMs: Math.max(1, Math.round(stats.durationMs)),
+        changedFiles: stats.changedFiles,
+        cachedFiles: stats.cachedFiles,
+        coreCached: stats.coreCached,
+        fqbn,
+        updatedAt: Date.now(),
+      };
+    },
+    []
+  );
 
   const selectedBoard = useMemo(
     () => state.boards.find((b) => b.id === state.selectedBoardId) ?? state.boards[0],
@@ -1405,18 +1464,99 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [state.simRunning, state.simPaused]);
 
   const verifyCode = useCallback((): CompileResult => {
+    const t0 = performance.now();
     const cur = stateRef.current;
     const board = cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
-    const res = compileArduinoSketch(cur.files, board, cur.libraries);
+    const libsKey = cur.libraries
+      .filter((l) => l.installed)
+      .map((l) => `${l.id}:${l.files?.length ?? 0}`)
+      .join(',');
+    const nextFileHashes: Record<string, string> = {};
+    for (const f of cur.files) {
+      nextFileHashes[f.name] = `${f.content.length}:${f.content}`;
+    }
+    const fullKey = `${board.id}::${libsKey}::${cur.files.map((f) => `${f.name}=${f.content.length}:${f.content}`).join('\n---\n')}`;
+
+    const prev = verifyCacheRef.current;
+    let res: CompileResult;
+    let cacheStats: BuildCacheStats;
+
+    if (prev.fullKey === fullKey && prev.result) {
+      res = prev.result;
+      const totalFiles = Math.max(1, cur.files.length);
+      cacheStats = recordBuildCacheStats(
+        'SIM',
+        board.fqbn,
+        {
+          mode: 'FULL_HIT',
+          hits: totalFiles + 1,
+          misses: 0,
+          hitRatePct: 100,
+          durationMs: Math.max(1, Math.round(performance.now() - t0)),
+          changedFiles: 0,
+          cachedFiles: totalFiles,
+          coreCached: true,
+        },
+        totalFiles,
+        1
+      );
+    } else {
+      res = compileArduinoSketch(cur.files, board, cur.libraries);
+      const sameBoardAndLibs = Boolean(prev.result) && prev.boardId === board.id && prev.libsKey === libsKey;
+      let cachedFilesCount = 0;
+      let changedFilesCount = 0;
+      for (const f of cur.files) {
+        if (sameBoardAndLibs && prev.fileHashes[f.name] === nextFileHashes[f.name]) {
+          cachedFilesCount++;
+        } else {
+          changedFilesCount++;
+        }
+      }
+      const hits = cachedFilesCount + (sameBoardAndLibs ? 1 : 0);
+      const misses = changedFilesCount + (sameBoardAndLibs ? 0 : 1);
+      const hitRatePct = Math.round((hits / Math.max(1, hits + misses)) * 100);
+      const mode: BuildCacheStats['mode'] =
+        hits === 0 ? 'COLD' : misses === 0 ? 'FULL_HIT' : 'INCREMENTAL';
+      const durationMs = Math.max(1, Math.round(performance.now() - t0));
+
+      verifyCacheRef.current = {
+        boardId: board.id,
+        libsKey,
+        fileHashes: nextFileHashes,
+        fullKey,
+        result: res,
+      };
+      cacheStats = recordBuildCacheStats(
+        'SIM',
+        board.fqbn,
+        {
+          mode,
+          hits,
+          misses,
+          hitRatePct,
+          durationMs,
+          changedFiles: changedFilesCount,
+          cachedFiles: cachedFilesCount,
+          coreCached: sameBoardAndLibs,
+        },
+        cur.files.length,
+        durationMs
+      );
+    }
+
     setState((s) => ({
       ...s,
       compileResult: res,
+      hardware: {
+        ...s.hardware,
+        buildCacheStats: cacheStats,
+      },
       serialTab: !res.success || res.missingLibraries.length > 0 ? 'COMPILE' : s.serialTab,
       serialCollapsed: !res.success ? false : s.serialCollapsed,
       serialHidden: !res.success ? false : s.serialHidden,
     }));
     return res;
-  }, []);
+  }, [recordBuildCacheStats]);
 
   const createVmAndBridge = useCallback(
     (payload: CompiledProgramPayload) => {
@@ -4688,15 +4828,23 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             via = retry.via;
           }
           if (!resp.success) {
-            if (resp.missingCore) {
+            const failStats = resp.cacheStats
+              ? recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1)
+              : undefined;
+            if (resp.missingCore || failStats) {
               setState((s) => ({
                 ...s,
-                hardware: { ...s.hardware, missingCore: resp.missingCore ?? null },
+                hardware: {
+                  ...s.hardware,
+                  missingCore: resp.missingCore ?? s.hardware.missingCore,
+                  buildCacheStats: failStats ?? s.hardware.buildCacheStats,
+                },
               }));
             }
             throw new Error(resp.stderr || 'Kompilasi gagal.');
           }
           const bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
+          const cliStats = recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1);
           setState((s) => ({
             ...s,
             hardware: {
@@ -4707,6 +4855,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               compiledBin: bin,
               espFlashOffset: resp.binOffset ?? s.hardware.espFlashOffset,
               customFileName: resp.fileName ?? null,
+              buildCacheStats: cliStats,
               progress: {
                 phase: 'DONE',
                 pct: 100,
@@ -4831,15 +4980,25 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               resp = retry.resp;
             }
             if (!resp.success) {
-              if (resp.missingCore) {
+              const failStats = resp.cacheStats
+                ? recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1)
+                : undefined;
+              if (resp.missingCore || failStats) {
                 setState((s) => ({
                   ...s,
-                  hardware: { ...s.hardware, missingCore: resp.missingCore ?? null },
+                  hardware: {
+                    ...s.hardware,
+                    missingCore: resp.missingCore ?? s.hardware.missingCore,
+                    buildCacheStats: failStats ?? s.hardware.buildCacheStats,
+                  },
                 }));
               }
               throw new Error(resp.stderr || 'Muat naik gagal.');
             }
             const uploadedBin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
+            const uploadCacheStats = resp.cacheStats
+              ? recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1)
+              : undefined;
             setState((s) => ({
               ...s,
               hardware: {
@@ -4850,6 +5009,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 compiledBin: uploadedBin ?? s.hardware.compiledBin,
                 espFlashOffset: resp.binOffset ?? s.hardware.espFlashOffset,
                 customFileName: resp.fileName ?? s.hardware.customFileName,
+                buildCacheStats: uploadCacheStats ?? s.hardware.buildCacheStats,
                 progress: { phase: 'DONE', pct: 100, message: `Muat naik ke ${targetPortPath} selesai!` },
                 logs: [...s.hardware.logs, resp.stdout || `Upload OK -> ${targetPortPath}`],
               },
@@ -5043,15 +5203,25 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               resp = retry.resp;
             }
             if (!resp.success) {
-              if (resp.missingCore) {
+              const failStats = resp.cacheStats
+                ? recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1)
+                : undefined;
+              if (resp.missingCore || failStats) {
                 setState((s) => ({
                   ...s,
-                  hardware: { ...s.hardware, missingCore: resp.missingCore ?? null },
+                  hardware: {
+                    ...s.hardware,
+                    missingCore: resp.missingCore ?? s.hardware.missingCore,
+                    buildCacheStats: failStats ?? s.hardware.buildCacheStats,
+                  },
                 }));
               }
               throw new Error(resp.stderr || 'Compile/Upload arduino-cli gagal.');
             }
             const uploadedBin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
+            const uploadCacheStats = resp.cacheStats
+              ? recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1)
+              : undefined;
             setState((s) => ({
               ...s,
               hardware: {
@@ -5062,6 +5232,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 compiledBin: uploadedBin ?? s.hardware.compiledBin,
                 espFlashOffset: resp.binOffset ?? s.hardware.espFlashOffset,
                 customFileName: resp.fileName ?? s.hardware.customFileName,
+                buildCacheStats: uploadCacheStats ?? s.hardware.buildCacheStats,
                 progress: { phase: 'DONE', pct: 100, message: `Selesai! Dimuat naik ke ${selectedBrief.label}` },
                 logs: [...s.hardware.logs, `[3/3 Upload OK] ${resp.stdout || targetPortPath}`],
               },
@@ -5110,10 +5281,17 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               via = retry.via;
             }
             if (!resp.success) {
-              if (resp.missingCore) {
+              const failStats = resp.cacheStats
+                ? recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1)
+                : undefined;
+              if (resp.missingCore || failStats) {
                 setState((s) => ({
                   ...s,
-                  hardware: { ...s.hardware, missingCore: resp.missingCore ?? null },
+                  hardware: {
+                    ...s.hardware,
+                    missingCore: resp.missingCore ?? s.hardware.missingCore,
+                    buildCacheStats: failStats ?? s.hardware.buildCacheStats,
+                  },
                 }));
               }
               throw new Error(resp.stderr || 'Kompilasi gagal.');
@@ -5121,6 +5299,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             hex = resp.hex ?? null;
             bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
             offset = resp.binOffset ?? offset;
+            const compileStats = recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1);
             setState((s) => ({
               ...s,
               hardware: {
@@ -5129,6 +5308,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 compiledBin: bin,
                 espFlashOffset: offset,
                 customFileName: resp.fileName ?? null,
+                buildCacheStats: compileStats,
                 progress: { phase: 'WRITE', pct: 60, message: `3/3 Memuat naik firmware (${via === 'ELECTRON_CLI' ? 'arduino-cli' : 'Bridge'})...` },
                 logs: [...s.hardware.logs, `[3/3 Upload] Firmware siap (${resp.fileName ?? 'hex/bin'}). Menghantar ke board...`],
               },
@@ -5196,6 +5376,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const isMs = stateRef.current.lang === 'ms';
         try {
           const res = await clearBuildCacheViaElectron();
+          verifyCacheRef.current = {
+            boardId: '',
+            libsKey: '',
+            fileHashes: {},
+            fullKey: '',
+            result: null,
+          };
+          buildCacheSessionRef.current = { hits: 0, misses: 0 };
           setState((s) => ({
             ...s,
             hardware: {
@@ -5204,6 +5392,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               compiledBin: null,
               customFileName: null,
               verifySnapshot: '',
+              buildCacheStats: null,
               progress: {
                 phase: 'DONE',
                 pct: 100,

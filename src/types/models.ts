@@ -637,6 +637,23 @@ export interface UsbDeviceBrief {
   source: 'WEB_SERIAL' | 'ELECTRON_OS';
 }
 
+export interface BuildCacheStats {
+  mode: 'FULL_HIT' | 'INCREMENTAL' | 'COLD';
+  source: 'CLI' | 'SIM';
+  hits: number;
+  misses: number;
+  hitRatePct: number;
+  sessionHits: number;
+  sessionMisses: number;
+  sessionHitRatePct: number;
+  durationMs: number;
+  changedFiles: number;
+  cachedFiles: number;
+  coreCached: boolean;
+  fqbn: string;
+  updatedAt: number;
+}
+
 export interface HardwareUploadUiState {
   connectedPortLabel: string | null;
   selectedUsbPortId: string | null;
@@ -661,6 +678,7 @@ export interface HardwareUploadUiState {
   missingDriverHints: string[];
   missingCore: string | null;
   installedCores: string[];
+  buildCacheStats: BuildCacheStats | null;
 }
 
 export function defaultRuntimeState(params?: ComponentParams): ComponentRuntimeState {

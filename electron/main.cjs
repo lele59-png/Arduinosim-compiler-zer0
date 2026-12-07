@@ -1267,6 +1267,8 @@ function pruneBuildCacheIfNeeded(cacheRoot, activeFqbnSlug, activeFolderSlug) {
 }
 
 async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, doUpload, onProgress }) {
+  const compileStartMs = Date.now();
+  const totalSketchFiles = Math.max(1, Array.isArray(files) ? files.length : 1);
   const bin = await resolveArduinoCliBinary();
   if (!bin) {
     return {
@@ -1297,6 +1299,13 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
   fs.mkdirSync(coreCacheDir, { recursive: true });
   fs.mkdirSync(buildDir, { recursive: true });
   fs.mkdirSync(outDir, { recursive: true });
+
+  let hadCoreCache = false;
+  try {
+    hadCoreCache = fs.readdirSync(coreCacheDir).length > 0;
+  } catch {
+    hadCoreCache = false;
+  }
 
   const libsFingerprint = getLibrariesFingerprint(libsDir);
   const sketchHash = computeSketchCacheKey(targetFqbn, files, libsFingerprint);
@@ -1340,6 +1349,16 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
       missingCore: null,
       stdout: `Dimuat dari cache binaan pantas (${cachedMeta.fileName || folderSlug}).`,
       stderr: '',
+      cacheStats: {
+        mode: 'FULL_HIT',
+        hits: totalSketchFiles + 1,
+        misses: 0,
+        hitRatePct: 100,
+        durationMs: Math.max(1, Date.now() - compileStartMs),
+        changedFiles: 0,
+        cachedFiles: totalSketchFiles,
+        coreCached: true,
+      },
     };
   }
 
@@ -1360,6 +1379,16 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
         missingCore: null,
         stdout: fastProc.stdout,
         stderr: fastProc.stderr,
+        cacheStats: {
+          mode: 'FULL_HIT',
+          hits: totalSketchFiles + 1,
+          misses: 0,
+          hitRatePct: 100,
+          durationMs: Math.max(1, Date.now() - compileStartMs),
+          changedFiles: 0,
+          cachedFiles: totalSketchFiles,
+          coreCached: true,
+        },
       };
     }
     const fastErr = String(fastProc.stderr || '');
@@ -1386,6 +1415,13 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
         }),
       };
     }
+  }
+
+  let hadExistingCache = false;
+  try {
+    hadExistingCache = fs.readdirSync(buildDir).length > 0;
+  } catch {
+    hadExistingCache = false;
   }
 
   const cacheDelta = syncSketchAndInvalidateBuildCache({
@@ -1418,13 +1454,6 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
       omittedFlags,
     });
 
-  let hadExistingCache = false;
-  try {
-    hadExistingCache = fs.readdirSync(buildDir).length > 0;
-  } catch {
-    hadExistingCache = false;
-  }
-
   let proc = await runSpawnStream(bin, buildArgs(), { timeout: 600000, env }, onProgress);
 
   // If CLI complains about an unknown/deprecated flag, strip it automatically, remember for this binary, and retry
@@ -1440,7 +1469,9 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
     }
   }
 
+  let staleWiped = false;
   if (!proc.ok && hadExistingCache && isStaleBuildCacheError(proc.stderr)) {
+    staleWiped = true;
     onProgress?.('Membersihkan cache binaan lama & mengompil semula...');
     fs.rmSync(buildDir, { recursive: true, force: true });
     fs.mkdirSync(buildDir, { recursive: true });
@@ -1473,6 +1504,14 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
     compiledArtifactCache.delete(cacheKey);
   }
 
+  const coreCached = !staleWiped && hadCoreCache && !cacheDelta.fqbnChanged;
+  const cachedFilesCount = staleWiped ? 0 : cacheDelta.unchangedCount;
+  const changedFilesCount = staleWiped ? totalSketchFiles : Math.max(0, cacheDelta.changedFiles.length);
+  const hits = cachedFilesCount + (coreCached ? 1 : 0);
+  const misses = changedFilesCount + (coreCached ? 0 : 1);
+  const hitRatePct = Math.round((hits / Math.max(1, hits + misses)) * 100);
+  const cacheMode = hits === 0 ? 'COLD' : misses === 0 ? 'FULL_HIT' : 'INCREMENTAL';
+
   const missingCore = proc.ok ? null : extractMissingCoreFromStderr(proc.stderr, targetFqbn);
   const readableStderr = proc.ok
     ? proc.stderr
@@ -1493,6 +1532,16 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
     missingCore,
     stdout: proc.stdout,
     stderr: readableStderr,
+    cacheStats: {
+      mode: cacheMode,
+      hits,
+      misses,
+      hitRatePct,
+      durationMs: Math.max(1, Date.now() - compileStartMs),
+      changedFiles: changedFilesCount,
+      cachedFiles: cachedFilesCount,
+      coreCached,
+    },
   };
 }
 

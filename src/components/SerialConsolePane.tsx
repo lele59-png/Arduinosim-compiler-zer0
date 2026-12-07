@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Database,
   Eraser,
   EyeOff,
   GripHorizontal,
@@ -20,6 +21,7 @@ import {
   Waves,
   Wifi,
   Wrench,
+  Zap,
 } from 'lucide-react';
 import {
   analyzeSymbolAndSyntaxDiagnostics,
@@ -281,13 +283,16 @@ export const SerialConsolePane: React.FC = () => {
   const unifiedMonitorIssues = useMemo<UnifiedDiagnosticItem[]>(() => {
     const merged: UnifiedDiagnosticItem[] = [...liveDiagnostics.items];
     const seen = new Set(merged.map((m) => `${m.file}:${m.line}:${m.message}`));
+    const seenFileMsg = new Set(merged.map((m) => `${m.file}:${m.message}`));
 
     // Include explicit compile errors if any (e.g. if user ran verify on another state)
     if (state.compileResult) {
       for (const err of state.compileResult.errors) {
         const key = `${err.file}:${err.line}:${err.message}`;
-        if (!seen.has(key)) {
+        const fileMsgKey = `${err.file}:${err.message}`;
+        if (!seen.has(key) && !seenFileMsg.has(fileMsgKey)) {
           seen.add(key);
+          seenFileMsg.add(fileMsgKey);
           merged.push({
             id: `state_err_${key}`,
             category: 'SYNTAX',
@@ -778,6 +783,94 @@ export const SerialConsolePane: React.FC = () => {
                   </select>
                 </div>
               </div>
+
+              {/* Compact Build Cache Hit/Miss Ratio Visualization */}
+              {state.hardware.buildCacheStats && (() => {
+                const cs = state.hardware.buildCacheStats;
+                const missPct = Math.max(0, 100 - cs.hitRatePct);
+                const durationLabel =
+                  cs.durationMs >= 1000
+                    ? `${(cs.durationMs / 1000).toFixed(cs.durationMs >= 10000 ? 1 : 2)}s`
+                    : `${cs.durationMs}ms`;
+                const modeLabel =
+                  cs.mode === 'FULL_HIT'
+                    ? isMs
+                      ? 'Cache Penuh'
+                      : 'Full Hit'
+                    : cs.mode === 'INCREMENTAL'
+                    ? isMs
+                      ? 'Inkremental'
+                      : 'Incremental'
+                    : isMs
+                    ? 'Sejuk (Cold)'
+                    : 'Cold Build';
+                const modeTone =
+                  cs.mode === 'FULL_HIT'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : cs.mode === 'INCREMENTAL'
+                    ? 'text-sky-600 dark:text-sky-400'
+                    : 'text-amber-600 dark:text-amber-400';
+
+                return (
+                  <div
+                    title={
+                      isMs
+                        ? `Status Cache Binaan (${cs.fqbn}): ${cs.cachedFiles} fail dikekalkan, ${cs.changedFiles} fail diubah${cs.coreCached ? ', teras ESP32/board dicache' : ''}. Nisbah sesi: ${cs.sessionHits} hit / ${cs.sessionMisses} miss (${cs.sessionHitRatePct}%).`
+                        : `Build Cache (${cs.fqbn}): ${cs.cachedFiles} cached, ${cs.changedFiles} modified${cs.coreCached ? ', core cached' : ''}. Session: ${cs.sessionHits} hit / ${cs.sessionMisses} miss (${cs.sessionHitRatePct}%).`
+                    }
+                    className="shrink-0 px-2.5 py-1 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)]/65 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] font-mono-code"
+                  >
+                    <div className={`flex items-center gap-1 font-semibold shrink-0 ${modeTone}`}>
+                      {cs.mode === 'FULL_HIT' ? (
+                        <Zap className="w-3 h-3 shrink-0" />
+                      ) : (
+                        <Database className="w-3 h-3 shrink-0" />
+                      )}
+                      <span>{isMs ? 'Cache Build:' : 'Build Cache:'}</span>
+                      <span>{modeLabel}</span>
+                      <span className="px-1 py-0.2 rounded bg-slate-500/15 text-slate-600 dark:text-slate-300 text-[9.5px]">
+                        {cs.source}
+                      </span>
+                    </div>
+
+                    {/* Visual Hit vs Miss Stacked Bar */}
+                    <div className="flex items-center gap-1.5 flex-1 min-w-[110px] max-w-[220px]">
+                      <div className="flex-1 h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex border border-slate-500/15">
+                        {cs.hitRatePct > 0 && (
+                          <div
+                            className="h-full bg-emerald-500 transition-all duration-300"
+                            style={{ width: `${cs.hitRatePct}%` }}
+                          />
+                        )}
+                        {missPct > 0 && (
+                          <div
+                            className="h-full bg-amber-500/80 transition-all duration-300"
+                            style={{ width: `${missPct}%` }}
+                          />
+                        )}
+                      </div>
+                      <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
+                        {cs.hitRatePct}%
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300 tabular-nums shrink-0 ml-auto">
+                      <span>
+                        <strong className="text-emerald-600 dark:text-emerald-400">Hit {cs.hits}</strong>
+                        <span className="mx-1 text-slate-400">/</span>
+                        <strong className="text-amber-600 dark:text-amber-400">Miss {cs.misses}</strong>
+                      </span>
+                      <span className="text-slate-400">·</span>
+                      <span title={isMs ? 'Nisbah Hit/Miss sepanjang sesi' : 'Cumulative session Hit/Miss ratio'}>
+                        {isMs ? 'Sesi' : 'Session'}: <strong>{cs.sessionHitRatePct}%</strong>
+                      </span>
+                      <span className="px-1.5 py-0.2 rounded bg-slate-500/15 text-slate-700 dark:text-slate-200 font-semibold">
+                        {durationLabel}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Unified Error & Symbol Diagnostics Hub inside Serial Monitor */}
               {unifiedMonitorIssues.length > 0 && (

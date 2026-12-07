@@ -14,6 +14,7 @@ import {
   FileCode2,
   FolderOpen,
   FolderPlus,
+  Lightbulb,
   ListOrdered,
   Loader2,
   PanelLeft,
@@ -29,6 +30,8 @@ import {
 } from 'lucide-react';
 import {
   analyzeSymbolAndSyntaxDiagnostics,
+  applyCodeAutoFix,
+  type CodeAutoFix,
   type UnifiedDiagnosticItem,
 } from '../compiler/arduinoCompiler';
 import { getExpectedMainSketchFileName } from '../hardware/webSerialAndUploader';
@@ -517,6 +520,7 @@ export const CodeEditorPane: React.FC = () => {
   const [foldedStarts, setFoldedStarts] = useState<number[]>([]);
   const [showHardwareInspector, setShowHardwareInspector] = useState(false);
   const [showIdeExplorer, setShowIdeExplorer] = useState(false);
+  const [quickFixLine, setQuickFixLine] = useState<number | null>(null);
   const [formatBadge, setFormatBadge] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState<boolean>(() => {
     try {
@@ -538,6 +542,7 @@ export const CodeEditorPane: React.FC = () => {
     undoStackRef.current = [];
     redoStackRef.current = [];
     setFoldedStarts([]);
+    setQuickFixLine(null);
   }, [state.activeFileIndex, state.sketchId]);
 
   const lines = useMemo(() => code.split('\n'), [code]);
@@ -1178,10 +1183,16 @@ export const CodeEditorPane: React.FC = () => {
       (item) => item.file === name || item.file === 'sketch'
     );
     const seen = new Set(merged.map((m) => `${m.line}:${m.message}`));
+    const seenMsgs = new Set(merged.map((m) => m.message));
 
     for (const e of state.compileResult?.errors ?? []) {
-      if ((e.file === name || e.file === 'sketch') && !seen.has(`${e.line}:${e.message}`)) {
+      if (
+        (e.file === name || e.file === 'sketch') &&
+        !seen.has(`${e.line}:${e.message}`) &&
+        !seenMsgs.has(e.message)
+      ) {
         seen.add(`${e.line}:${e.message}`);
+        seenMsgs.add(e.message);
         merged.push({
           id: `comp_err_${e.line}_${e.message}`,
           category: 'SYNTAX',
@@ -1212,10 +1223,12 @@ export const CodeEditorPane: React.FC = () => {
     return merged;
   }, [activeFile?.name, isMs, liveDiagnostics.items, state.compileResult?.errors, state.compileResult?.warnings]);
 
-  const { lineDiagnosticsMap, errorLineSet, warningLineSet, topDiagnostic } = useMemo(() => {
+  const { lineDiagnosticsMap, errorLineSet, warningLineSet, topDiagnostic, allFileFixes } = useMemo(() => {
     const byLine = new Map<number, UnifiedDiagnosticItem[]>();
     const errs = new Set<number>();
     const warns = new Set<number>();
+    const fixes: CodeAutoFix[] = [];
+    const seenFixKeys = new Set<string>();
     for (const d of fileDiagnostics) {
       const ln = Math.max(1, d.line);
       const list = byLine.get(ln) ?? [];
@@ -1223,15 +1236,76 @@ export const CodeEditorPane: React.FC = () => {
       byLine.set(ln, list);
       if (d.severity === 'error') errs.add(ln);
       else warns.add(ln);
+      if (d.autoFix) {
+        const fk = `${d.autoFix.targetLine}:${d.autoFix.insertAtEnd ? 'EOF' : d.autoFix.replacementLine}`;
+        if (!seenFixKeys.has(fk)) {
+          seenFixKeys.add(fk);
+          fixes.push(d.autoFix);
+        }
+      }
     }
-    const firstErr = fileDiagnostics.find((d) => d.severity === 'error') ?? fileDiagnostics[0] ?? null;
+    const firstErr =
+      fileDiagnostics.find((d) => d.severity === 'error' && d.autoFix) ??
+      fileDiagnostics.find((d) => d.severity === 'error') ??
+      fileDiagnostics[0] ??
+      null;
     return {
       lineDiagnosticsMap: byLine,
       errorLineSet: errs,
       warningLineSet: warns,
       topDiagnostic: firstErr,
+      allFileFixes: fixes,
     };
   }, [fileDiagnostics]);
+
+  const activeQuickFixItems = useMemo(() => {
+    if (quickFixLine === null) return [] as UnifiedDiagnosticItem[];
+    return (lineDiagnosticsMap.get(quickFixLine) ?? []).filter((d) => Boolean(d.autoFix));
+  }, [lineDiagnosticsMap, quickFixLine]);
+
+  useEffect(() => {
+    if (quickFixLine !== null && activeQuickFixItems.length === 0) {
+      setQuickFixLine(null);
+    }
+  }, [activeQuickFixItems.length, quickFixLine]);
+
+  const handleApplyAutoFix = useCallback(
+    (fix: CodeAutoFix) => {
+      const { nextCode, nextCursor } = applyCodeAutoFix(code, fix);
+      applyCodeUpdate(nextCode, nextCursor);
+      setQuickFixLine(null);
+      textareaRef.current?.focus();
+    },
+    [applyCodeUpdate, code]
+  );
+
+  const handleApplyAllAutoFixes = useCallback(() => {
+    if (allFileFixes.length === 0) return;
+    // Apply line replacements bottom-up first, then EOF appends
+    const lineFixes = allFileFixes
+      .filter((f) => !f.insertAtEnd)
+      .sort((a, b) => b.targetLine - a.targetLine);
+    const eofFixes = allFileFixes.filter((f) => f.insertAtEnd);
+
+    let nextCode = code;
+    let lastCursor = cursorPos;
+    const seenLines = new Set<number>();
+    for (const fix of lineFixes) {
+      if (seenLines.has(fix.targetLine)) continue;
+      seenLines.add(fix.targetLine);
+      const res = applyCodeAutoFix(nextCode, fix);
+      nextCode = res.nextCode;
+      lastCursor = res.nextCursor;
+    }
+    for (const fix of eofFixes) {
+      const res = applyCodeAutoFix(nextCode, fix);
+      nextCode = res.nextCode;
+      lastCursor = res.nextCursor;
+    }
+    applyCodeUpdate(nextCode, lastCursor);
+    setQuickFixLine(null);
+    textareaRef.current?.focus();
+  }, [allFileFixes, applyCodeUpdate, code, cursorPos]);
 
   const foldableEnds = useMemo(() => {
     const map = new Map<number, number>();
@@ -1808,27 +1882,43 @@ export const CodeEditorPane: React.FC = () => {
         </div>
       )}
 
-      {/* Live Syntax & Compiler Diagnostic Banner */}
+      {/* Live Syntax & Compiler Diagnostic Banner with Auto-Fix Lightbulb */}
       {topDiagnostic && (
-        <button
-          type="button"
-          onClick={() => jumpToCodeLine(topDiagnostic.line)}
-          title={topDiagnostic.exampleFix ? `${isMs ? 'Contoh:' : 'Fix:'} ${topDiagnostic.exampleFix}` : undefined}
-          className={`shrink-0 w-full px-3 py-1 border-b flex items-center gap-2 text-xs font-mono-code text-left cursor-pointer ${
+        <div
+          className={`shrink-0 w-full px-3 py-1 border-b flex items-center justify-between gap-2 text-xs font-mono-code ${
             topDiagnostic.severity === 'error'
               ? 'bg-rose-500/15 border-rose-500/30 text-rose-500'
               : 'bg-amber-500/15 border-amber-500/30 text-amber-600 dark:text-amber-400'
           }`}
         >
-          {topDiagnostic.severity === 'error' ? (
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          <button
+            type="button"
+            onClick={() => jumpToCodeLine(topDiagnostic.line)}
+            title={topDiagnostic.exampleFix ? `${isMs ? 'Contoh:' : 'Fix:'} ${topDiagnostic.exampleFix}` : undefined}
+            className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
+          >
+            {topDiagnostic.severity === 'error' ? (
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="truncate">
+              {t.errorAtLine} {topDiagnostic.line}: [{topDiagnostic.title}] {topDiagnostic.message}
+            </span>
+          </button>
+
+          {topDiagnostic.autoFix && (
+            <button
+              type="button"
+              onClick={() => handleApplyAutoFix(topDiagnostic.autoFix!)}
+              title={`${topDiagnostic.autoFix.description}\n${topDiagnostic.autoFix.previewAfter}`}
+              className="shrink-0 px-2 py-0.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-sans font-bold text-[11px] flex items-center gap-1 shadow-xs cursor-pointer transition-colors"
+            >
+              <Lightbulb className="w-3.5 h-3.5 fill-amber-950/20" />
+              <span>{isMs ? 'Baiki' : 'Quick Fix'}</span>
+            </button>
           )}
-          <span className="truncate">
-            {t.errorAtLine} {topDiagnostic.line}: [{topDiagnostic.title}] {topDiagnostic.message}
-          </span>
-        </button>
+        </div>
       )}
 
       {/* Workspace Row: Optional Sketchbook/Libraries Sidebar + Line Gutter + Highlight Overlay + Textarea */}
@@ -1976,7 +2066,7 @@ export const CodeEditorPane: React.FC = () => {
         {showLineNumbers && (
           <div
             ref={gutterRef}
-            className="w-14 shrink-0 bg-[var(--syntax-gutter-bg)] border-r border-[var(--ide-border-subtle)] py-2 select-none overflow-hidden font-mono-code"
+            className="w-16 shrink-0 bg-[var(--syntax-gutter-bg)] border-r border-[var(--ide-border-subtle)] py-2 select-none overflow-hidden font-mono-code"
             style={{ fontSize: `${Math.max(10, state.fontSize - 1)}px` }}
           >
             {lines.map((_, idx) => {
@@ -1986,10 +2076,19 @@ export const CodeEditorPane: React.FC = () => {
               const isErr = errorLineSet.has(ln);
               const isWarn = !isErr && warningLineSet.has(ln);
               const lineDiags = lineDiagnosticsMap.get(ln);
+              const lineFixes = lineDiags?.filter((d) => Boolean(d.autoFix)) ?? [];
+              const hasAutoFix = lineFixes.length > 0;
+              const isQuickFixOpen = quickFixLine === ln;
               const diagTooltip = lineDiags
                 ?.map(
                   (d) =>
-                    `${d.title}: ${d.message}${d.exampleFix ? `\n${isMs ? 'Contoh' : 'Example'}: ${d.exampleFix}` : ''}`
+                    `${d.title}: ${d.message}${
+                      d.autoFix
+                        ? `\n${isMs ? 'Cadangan' : 'Fix'}: ${d.autoFix.previewAfter}`
+                        : d.exampleFix
+                        ? `\n${isMs ? 'Contoh' : 'Example'}: ${d.exampleFix}`
+                        : ''
+                    }`
                 )
                 .join('\n---\n');
               const hasFold = foldableEnds.has(ln);
@@ -2012,12 +2111,32 @@ export const CodeEditorPane: React.FC = () => {
                       : 'text-slate-400 dark:text-slate-500'
                   }`}
                 >
-                  {isErr ? (
-                    <AlertCircle className="w-2.5 h-2.5 shrink-0 text-rose-500" />
+                  {hasAutoFix ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setQuickFixLine((prev) => (prev === ln ? null : ln));
+                      }}
+                      title={
+                        isMs
+                          ? `Cadangan pembetulan automatik (${lineFixes[0].autoFix?.title}) · Klik atau Ctrl+.`
+                          : `Auto-fix available (${lineFixes[0].autoFix?.title}) · Click or Ctrl+.`
+                      }
+                      className={`w-4 h-4 rounded flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                        isQuickFixOpen
+                          ? 'bg-amber-400 text-slate-950 shadow-xs'
+                          : 'bg-amber-500/20 hover:bg-amber-400 text-amber-400 hover:text-slate-950'
+                      }`}
+                    >
+                      <Lightbulb className="w-3 h-3 fill-current" />
+                    </button>
+                  ) : isErr ? (
+                    <AlertCircle className="w-3 h-3 shrink-0 text-rose-500" />
                   ) : isWarn ? (
-                    <AlertTriangle className="w-2.5 h-2.5 shrink-0 text-amber-500" />
+                    <AlertTriangle className="w-3 h-3 shrink-0 text-amber-500" />
                   ) : (
-                    <span className="w-2.5 shrink-0" />
+                    <span className="w-4 shrink-0" />
                   )}
                   <span className="w-5 text-right">{ln}</span>
                   {hasFold ? (
@@ -2103,6 +2222,17 @@ export const CodeEditorPane: React.FC = () => {
               const ta = e.currentTarget;
               const start = ta.selectionStart;
               const end = ta.selectionEnd;
+
+              if ((e.ctrlKey || e.metaKey) && e.key === '.') {
+                const cursorFixes = (lineDiagnosticsMap.get(cursorLine) ?? []).filter((d) =>
+                  Boolean(d.autoFix)
+                );
+                if (cursorFixes.length > 0) {
+                  e.preventDefault();
+                  setQuickFixLine((prev) => (prev === cursorLine ? null : cursorLine));
+                  return;
+                }
+              }
 
               if ((e.ctrlKey || e.metaKey) && e.code === 'Space' && suggestionContext && suggestionContext.items.length > 0) {
                 e.preventDefault();
@@ -2240,6 +2370,80 @@ export const CodeEditorPane: React.FC = () => {
               lineHeight: `${lineHeightPx}px`,
             }}
           />
+
+          {/* Lightbulb Auto-Fix Suggestion Popover */}
+          {activeQuickFixItems.length > 0 && quickFixLine !== null && (
+            <div className="absolute right-3 top-2 z-30 w-[min(360px,calc(100%-24px))] rounded-lg border border-amber-500/45 bg-[var(--ide-panel-surface)]/98 shadow-2xl backdrop-blur-md p-2.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-[var(--ide-border-subtle)]">
+                <div className="flex items-center gap-1.5 font-bold text-amber-500">
+                  <Lightbulb className="w-4 h-4 fill-amber-400/30 shrink-0" />
+                  <span>
+                    {isMs
+                      ? `Pembetulan Automatik (Baris ${quickFixLine})`
+                      : `Auto Quick Fix (Line ${quickFixLine})`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {allFileFixes.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleApplyAllAutoFixes}
+                      className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold cursor-pointer"
+                    >
+                      {isMs ? `Baiki Semua (${allFileFixes.length})` : `Fix All (${allFileFixes.length})`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setQuickFixLine(null)}
+                    className="p-0.5 rounded text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2 max-h-56 overflow-y-auto">
+                {activeQuickFixItems.map((diag) => {
+                  const fix = diag.autoFix!;
+                  return (
+                    <div
+                      key={fix.id}
+                      className="rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/85 p-2 space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800 dark:text-slate-100">
+                            {fix.title}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {fix.description}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleApplyAutoFix(fix)}
+                          className="shrink-0 px-2.5 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                          <Lightbulb className="w-3 h-3 fill-amber-950/25" />
+                          <span>{isMs ? 'Baiki' : 'Apply'}</span>
+                        </button>
+                      </div>
+
+                      <div className="font-mono-code text-[10.5px] rounded overflow-hidden border border-[var(--ide-border-subtle)]">
+                        <div className="px-2 py-0.5 bg-rose-500/12 text-rose-500 truncate">
+                          - {fix.previewBefore}
+                        </div>
+                        <div className="px-2 py-0.5 bg-emerald-500/15 text-emerald-500 font-semibold truncate">
+                          + {fix.previewAfter}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
