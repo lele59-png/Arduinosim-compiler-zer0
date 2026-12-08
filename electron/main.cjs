@@ -3,6 +3,7 @@ const { execFile, exec, spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { StringDecoder } = require('string_decoder');
 
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.zer0.arduinosimdroid');
@@ -1934,6 +1935,15 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('serial:upload-sketch', async (ev, payload) => {
+    const targetPort = String(payload?.port || '').trim();
+    if (
+      activeSerialMonitor &&
+      (!targetPort ||
+        activeSerialMonitor.port.toUpperCase() === targetPort.toUpperCase())
+    ) {
+      await closeNativeSerialMonitor('upload');
+      await new Promise((r) => setTimeout(r, 140));
+    }
     return compileOrUploadWithArduinoCli({
       fqbn: payload?.fqbn,
       sketchName: payload?.sketchName,
@@ -2265,6 +2275,965 @@ function registerIpcHandlers() {
       message: `Pemacu ${driverName} tiada pada Windows PC ini lagi. Halaman muat turun rasmi telah dibuka — muat turun ZIP/EXE, kemudian klik "Pilih Fail .ZIP / .INF / .EXE" untuk memasangnya automatik.`,
     };
   });
+  registerSerialMonitorIpcHandlers();
+  registerOllamaIpcHandlers();
+}
+
+// ============================================================================
+// NATIVE OS SERIAL MONITOR (COM / ttyUSB / cu.*) FOR REAL HARDWARE BOARDS
+// ============================================================================
+let activeSerialMonitor = null;
+
+function sendMonitorStatus(webContents, statusPayload) {
+  try {
+    if (webContents && !webContents.isDestroyed()) {
+      webContents.send('serial:monitor-status', statusPayload);
+    }
+  } catch {
+    // ignore destroyed renderer
+  }
+}
+
+function sendMonitorData(webContents, port, text) {
+  if (!text) return;
+  try {
+    if (webContents && !webContents.isDestroyed()) {
+      webContents.send('serial:monitor-data', { port, text });
+    }
+  } catch {
+    // ignore destroyed renderer
+  }
+}
+
+async function closeNativeSerialMonitor(reason = 'user') {
+  const mon = activeSerialMonitor;
+  if (!mon) return { ok: true };
+  activeSerialMonitor = null;
+  mon.closingReason = reason;
+
+  if (mon.platform === 'win32' && mon.child) {
+    try {
+      if (mon.child.stdin && !mon.child.stdin.destroyed) {
+        mon.child.stdin.write('Q:\n');
+        mon.child.stdin.end();
+      }
+    } catch {
+      // ignore stdin write errors
+    }
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      mon.child.once('exit', finish);
+      setTimeout(() => {
+        try {
+          mon.child.kill();
+        } catch {
+          // ignore
+        }
+        finish();
+      }, 350);
+    });
+  } else {
+    try {
+      mon.readStream?.destroy();
+    } catch {
+      // ignore
+    }
+    if (typeof mon.fd === 'number') {
+      try {
+        fs.closeSync(mon.fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  sendMonitorStatus(mon.webContents, {
+    connected: false,
+    port: mon.port,
+    baudRate: mon.baudRate,
+    reason,
+  });
+  return { ok: true };
+}
+
+function buildWindowsSerialMonitorPsCommand(portName, baudRate) {
+  const safePort = String(portName).replace(/[^A-Za-z0-9._-]/g, '');
+  const safeBaud = Math.max(300, Math.min(4000000, Number(baudRate) || 115200));
+  const script = `
+$ErrorActionPreference = 'Stop'
+$sp = New-Object System.IO.Ports.SerialPort '${safePort}', ${safeBaud}, 'None', 8, 'One'
+$sp.ReadTimeout = 40
+$sp.WriteTimeout = 1000
+$sp.DtrEnable = $true
+$sp.RtsEnable = $false
+try {
+  $sp.Open()
+} catch {
+  [Console]::Out.WriteLine('__ASIM_ERR__:' + $_.Exception.Message)
+  [Console]::Out.Flush()
+  exit 1
+}
+[Console]::Out.WriteLine('__ASIM_OPENED__')
+[Console]::Out.Flush()
+$buf = New-Object byte[] 4096
+$readTask = [Console]::In.ReadLineAsync()
+try {
+  while ($sp.IsOpen) {
+    $didWork = $false
+    while ($sp.BytesToRead -gt 0) {
+      $toRead = [Math]::Min($buf.Length, $sp.BytesToRead)
+      $count = $sp.Read($buf, 0, $toRead)
+      if ($count -gt 0) {
+        $b64 = [Convert]::ToBase64String($buf, 0, $count)
+        [Console]::Out.WriteLine('__ASIM_DATA__:' + $b64)
+        [Console]::Out.Flush()
+        $didWork = $true
+      }
+    }
+    if ($readTask.IsCompleted) {
+      $cmd = $readTask.Result
+      if ($null -eq $cmd) { break }
+      if ($cmd -eq 'Q:') { break }
+      elseif ($cmd -eq 'R:') {
+        $sp.DtrEnable = $false
+        $sp.RtsEnable = $true
+        Start-Sleep -Milliseconds 120
+        $sp.DtrEnable = $true
+        $sp.RtsEnable = $false
+      }
+      elseif ($cmd.StartsWith('W:')) {
+        $bytes = [Convert]::FromBase64String($cmd.Substring(2))
+        if ($bytes.Length -gt 0) {
+          $sp.Write($bytes, 0, $bytes.Length)
+          try { $sp.BaseStream.Flush() } catch {}
+        }
+      }
+      $readTask = [Console]::In.ReadLineAsync()
+      $didWork = $true
+    }
+    if (-not $didWork) {
+      Start-Sleep -Milliseconds 15
+    }
+  }
+} finally {
+  try { if ($sp.IsOpen) { $sp.Close() } } catch {}
+  try { $sp.Dispose() } catch {}
+}
+`;
+  return Buffer.from(script, 'utf16le').toString('base64');
+}
+
+function registerSerialMonitorIpcHandlers() {
+  ipcMain.handle('serial:monitor-open', async (ev, payload) => {
+    const rawPort = String(payload?.port || '').trim();
+    const baudRate = Math.max(300, Math.min(4000000, Number(payload?.baudRate) || 115200));
+    if (!rawPort) {
+      return { ok: false, error: 'Port bersiri tidak dinyatakan.' };
+    }
+
+    await closeNativeSerialMonitor('reopen');
+
+    if (process.platform === 'win32') {
+      const normalizedPort = /^com\d+$/i.test(rawPort) ? rawPort.toUpperCase() : rawPort;
+      const encoded = buildWindowsSerialMonitorPsCommand(normalizedPort, baudRate);
+
+      return new Promise((resolve) => {
+        const child = spawn(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+          {
+            windowsHide: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+          }
+        );
+
+        const decoder = new StringDecoder('utf8');
+        const session = {
+          platform: 'win32',
+          port: normalizedPort,
+          baudRate,
+          child,
+          webContents: ev.sender,
+          closingReason: null,
+        };
+
+        let resolved = false;
+        let lineBuf = '';
+        let openError = '';
+
+        const finishOpen = (result) => {
+          if (resolved) return;
+          resolved = true;
+          clearTimeout(openTimer);
+          resolve(result);
+        };
+
+        const openTimer = setTimeout(() => {
+          if (!resolved) {
+            try {
+              child.kill();
+            } catch {
+              // ignore
+            }
+            finishOpen({
+              ok: false,
+              error: `Masa tamat membuka port ${normalizedPort}. Pastikan kabel USB dan driver berfungsi.`,
+            });
+          }
+        }, 5000);
+
+        child.stdout.on('data', (chunk) => {
+          lineBuf += chunk.toString('utf8');
+          const lines = lineBuf.split(/\r?\n/);
+          lineBuf = lines.pop() ?? '';
+          for (const ln of lines) {
+            if (!ln) continue;
+            if (ln === '__ASIM_OPENED__') {
+              activeSerialMonitor = session;
+              sendMonitorStatus(ev.sender, {
+                connected: true,
+                port: normalizedPort,
+                baudRate,
+              });
+              finishOpen({ ok: true, port: normalizedPort, baudRate });
+            } else if (ln.startsWith('__ASIM_ERR__:')) {
+              openError = ln.slice('__ASIM_ERR__:'.length).trim();
+              finishOpen({
+                ok: false,
+                error: openError || `Gagal membuka ${normalizedPort}.`,
+              });
+            } else if (ln.startsWith('__ASIM_DATA__:')) {
+              try {
+                const rawBytes = Buffer.from(ln.slice('__ASIM_DATA__:'.length), 'base64');
+                const decoded = decoder.write(rawBytes);
+                if (decoded) {
+                  sendMonitorData(ev.sender, normalizedPort, decoded);
+                }
+              } catch {
+                // ignore malformed chunk
+              }
+            }
+          }
+        });
+
+        child.stderr.on('data', (d) => {
+          const msg = d.toString('utf8').trim();
+          if (msg && !openError) openError = msg;
+        });
+
+        child.on('error', (err) => {
+          const msg = err?.message || String(err);
+          if (!resolved) {
+            finishOpen({ ok: false, error: msg });
+          } else if (activeSerialMonitor === session) {
+            activeSerialMonitor = null;
+            sendMonitorStatus(ev.sender, {
+              connected: false,
+              port: normalizedPort,
+              baudRate,
+              error: msg,
+            });
+          }
+        });
+
+        child.on('exit', (code) => {
+          const tail = decoder.end();
+          if (tail) sendMonitorData(ev.sender, normalizedPort, tail);
+          if (!resolved) {
+            finishOpen({
+              ok: false,
+              error: openError || `Gagal membuka port ${normalizedPort} (kod ${code ?? -1}).`,
+            });
+            return;
+          }
+          if (activeSerialMonitor === session) {
+            activeSerialMonitor = null;
+            sendMonitorStatus(ev.sender, {
+              connected: false,
+              port: normalizedPort,
+              baudRate,
+              reason: session.closingReason || undefined,
+              error: session.closingReason ? undefined : openError || undefined,
+            });
+          }
+        });
+      });
+    }
+
+    // POSIX (macOS / Linux) serial tty open via stty + fs stream
+    try {
+      const sttyFlag = process.platform === 'darwin' ? '-f' : '-F';
+      await runExecFile('stty', [sttyFlag, rawPort, String(baudRate), 'raw', '-echo'], { timeout: 3000 });
+      const fd = fs.openSync(rawPort, 'r+');
+      const decoder = new StringDecoder('utf8');
+      const readStream = fs.createReadStream('', { fd, autoClose: false, highWaterMark: 1024 });
+      const session = {
+        platform: process.platform,
+        port: rawPort,
+        baudRate,
+        fd,
+        readStream,
+        webContents: ev.sender,
+        closingReason: null,
+      };
+      activeSerialMonitor = session;
+
+      readStream.on('data', (buf) => {
+        const decoded = decoder.write(Buffer.isBuffer(buf) ? buf : Buffer.from(buf));
+        if (decoded) sendMonitorData(ev.sender, rawPort, decoded);
+      });
+      readStream.on('error', (err) => {
+        if (activeSerialMonitor === session) {
+          activeSerialMonitor = null;
+          sendMonitorStatus(ev.sender, {
+            connected: false,
+            port: rawPort,
+            baudRate,
+            error: err?.message || String(err),
+          });
+        }
+      });
+      readStream.on('close', () => {
+        if (activeSerialMonitor === session) {
+          activeSerialMonitor = null;
+          sendMonitorStatus(ev.sender, {
+            connected: false,
+            port: rawPort,
+            baudRate,
+            reason: session.closingReason || undefined,
+          });
+        }
+      });
+
+      sendMonitorStatus(ev.sender, {
+        connected: true,
+        port: rawPort,
+        baudRate,
+      });
+      return { ok: true, port: rawPort, baudRate };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('serial:monitor-write', async (_ev, payload) => {
+    const mon = activeSerialMonitor;
+    if (!mon) {
+      return { ok: false, error: 'Serial Monitor tidak disambungkan.' };
+    }
+    const text = String(payload?.text ?? '');
+    if (!text) return { ok: true };
+    try {
+      if (mon.platform === 'win32' && mon.child?.stdin && !mon.child.stdin.destroyed) {
+        const b64 = Buffer.from(text, 'utf8').toString('base64');
+        mon.child.stdin.write(`W:${b64}\n`);
+        return { ok: true };
+      }
+      if (typeof mon.fd === 'number') {
+        const buf = Buffer.from(text, 'utf8');
+        fs.writeSync(mon.fd, buf, 0, buf.length);
+        return { ok: true };
+      }
+      return { ok: false, error: 'Saluran tulis serial tidak aktif.' };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('serial:monitor-reset', async () => {
+    const mon = activeSerialMonitor;
+    if (!mon) {
+      return { ok: false, error: 'Serial Monitor tidak disambungkan.' };
+    }
+    try {
+      if (mon.platform === 'win32' && mon.child?.stdin && !mon.child.stdin.destroyed) {
+        mon.child.stdin.write('R:\n');
+        return { ok: true };
+      }
+      return { ok: false, error: 'Reset DTR/RTS automatik hanya disokong di Windows buat masa ini.' };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('serial:monitor-close', async () => {
+    return closeNativeSerialMonitor('user');
+  });
+}
+
+// ============================================================================
+// OFFLINE OLLAMA 7B CODING ASSISTANT (.EXE ONLY)
+// ============================================================================
+const OLLAMA_HOST = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
+const DEFAULT_OLLAMA_7B_MODEL = 'qwen2.5-coder:7b';
+let cachedOllamaBin = null;
+let spawnedOllamaProc = null;
+const activeOllamaChats = new Map();
+
+function resolveBundledOllamaModelsDir() {
+  const exeDir = app.isPackaged ? path.dirname(process.execPath) : '';
+  const candidates = [
+    path.join(process.resourcesPath || '', 'bin', 'ollama-models'),
+    exeDir ? path.join(exeDir, 'ollama-models') : '',
+    exeDir ? path.join(exeDir, 'resources', 'bin', 'ollama-models') : '',
+    path.join(getManagedRootDir(), 'ollama-models'),
+    process.env.OLLAMA_MODELS || '',
+  ].filter(Boolean);
+
+  for (const dir of candidates) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      const manifestsDir = path.join(dir, 'manifests');
+      if (fs.existsSync(manifestsDir) || fs.readdirSync(dir).length > 0) {
+        return dir;
+      }
+    } catch {
+      // ignore unreadable candidate
+    }
+  }
+  return null;
+}
+
+function buildOllamaEnv(bundledModelsDir) {
+  const env = {
+    ...process.env,
+    OLLAMA_HOST,
+  };
+  if (bundledModelsDir) {
+    env.OLLAMA_MODELS = bundledModelsDir;
+  }
+  return env;
+}
+
+async function resolveOllamaBinary() {
+  if (cachedOllamaBin && fs.existsSync(cachedOllamaBin)) {
+    return cachedOllamaBin;
+  }
+  const exeDir = app.isPackaged ? path.dirname(process.execPath) : '';
+  const exeName = process.platform === 'win32' ? 'ollama.exe' : 'ollama';
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          path.join(process.resourcesPath || '', 'bin', exeName),
+          exeDir ? path.join(exeDir, exeName) : '',
+          path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Ollama', 'ollama.exe'),
+          'C:\\Program Files\\Ollama\\ollama.exe',
+          path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Ollama', 'ollama.exe'),
+          path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Links', 'ollama.exe'),
+          'ollama.exe',
+          'ollama',
+        ]
+      : [
+          path.join(process.resourcesPath || '', 'bin', exeName),
+          '/usr/local/bin/ollama',
+          '/opt/homebrew/bin/ollama',
+          '/usr/bin/ollama',
+          'ollama',
+        ];
+
+  for (const bin of candidates) {
+    if (!bin) continue;
+    if ((bin.includes(path.sep) || bin.includes('/')) && !fs.existsSync(bin)) {
+      continue;
+    }
+    const res = await runExecFile(bin, ['--version'], { timeout: 3000 });
+    if (res.ok || /ollama/i.test(`${res.stdout}${res.stderr}`)) {
+      cachedOllamaBin = bin;
+      return bin;
+    }
+  }
+
+  if (process.platform === 'win32') {
+    const whereRes = await runExec('where ollama', { timeout: 2500 });
+    if (whereRes.ok && whereRes.stdout.trim()) {
+      const first = whereRes.stdout.trim().split(/\r?\n/)[0].trim();
+      if (first && fs.existsSync(first)) {
+        cachedOllamaBin = first;
+        return first;
+      }
+    }
+  }
+  return null;
+}
+
+async function fetchOllamaJson(pathname, opts = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || 2000);
+  try {
+    const resp = await fetch(`${OLLAMA_HOST}${pathname}`, {
+      method: opts.method || 'GET',
+      headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: ctrl.signal,
+    });
+    if (!resp.ok) {
+      return { ok: false, status: resp.status, data: null };
+    }
+    const data = await resp.json().catch(() => null);
+    return { ok: true, status: resp.status, data };
+  } catch (err) {
+    return { ok: false, status: 0, error: err?.message || String(err), data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getOllamaStatus() {
+  const [binPath, tagsRes, verRes] = await Promise.all([
+    resolveOllamaBinary(),
+    fetchOllamaJson('/api/tags', { timeoutMs: 1400 }),
+    fetchOllamaJson('/api/version', { timeoutMs: 1200 }),
+  ]);
+
+  const bundledModelsDir = resolveBundledOllamaModelsDir();
+  const running = tagsRes.ok;
+  const rawModels = Array.isArray(tagsRes.data?.models) ? tagsRes.data.models : [];
+  const models = rawModels
+    .map((m) => ({
+      name: String(m?.name || m?.model || '').trim(),
+      size: Number(m?.size || 0),
+      modifiedAt: String(m?.modified_at || m?.modifiedAt || ''),
+    }))
+    .filter((m) => m.name);
+
+  let version = verRes.data?.version ? String(verRes.data.version) : null;
+  if (!version && binPath) {
+    const vRes = await runExecFile(binPath, ['--version'], { timeout: 2500 });
+    const m = `${vRes.stdout} ${vRes.stderr}`.match(/(\d+\.\d+\.\d+)/);
+    if (m) version = m[1];
+  }
+
+  const has7bModel = models.some(
+    (m) => m.name === DEFAULT_OLLAMA_7B_MODEL || /7b|6\.7b/i.test(m.name)
+  );
+
+  return {
+    isElectron: true,
+    installed: Boolean(binPath || running),
+    running,
+    binPath: binPath || null,
+    bundledModelsDir: bundledModelsDir || null,
+    version,
+    host: OLLAMA_HOST,
+    defaultModel: DEFAULT_OLLAMA_7B_MODEL,
+    has7bModel,
+    models,
+  };
+}
+
+let activeOllamaStartPromise = null;
+
+async function startOllamaServer() {
+  if (activeOllamaStartPromise) return activeOllamaStartPromise;
+  activeOllamaStartPromise = (async () => {
+    const current = await getOllamaStatus();
+    if (current.running) {
+      return { ok: true, status: current };
+    }
+    const bin = current.binPath || (await resolveOllamaBinary());
+    if (!bin) {
+      return {
+        ok: false,
+        status: current,
+        error: 'Ollama belum dipasang pada PC ini.',
+      };
+    }
+
+    const bundledModelsDir = resolveBundledOllamaModelsDir();
+    const env = buildOllamaEnv(bundledModelsDir);
+
+    try {
+      const child = spawn(bin, ['serve'], {
+        windowsHide: true,
+        detached: false,
+        stdio: 'ignore',
+        env,
+      });
+      spawnedOllamaProc = child;
+      child.once('exit', () => {
+        if (spawnedOllamaProc === child) {
+          spawnedOllamaProc = null;
+        }
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        status: await getOllamaStatus(),
+        error: err?.message || String(err),
+      };
+    }
+
+    for (let i = 0; i < 24; i++) {
+      await new Promise((r) => setTimeout(r, 300));
+      const st = await getOllamaStatus();
+      if (st.running) {
+        return { ok: true, status: st };
+      }
+    }
+
+    return {
+      ok: false,
+      status: await getOllamaStatus(),
+      error: 'Pelayan Ollama gagal bertindak balas pada http://127.0.0.1:11434.',
+    };
+  })().finally(() => {
+    activeOllamaStartPromise = null;
+  });
+  return activeOllamaStartPromise;
+}
+
+async function installOllamaWindows(onProgress) {
+  if (process.platform !== 'win32') {
+    return {
+      ok: false,
+      status: await getOllamaStatus(),
+      error: 'Pemasangan Ollama automatik disokong pada Windows (.exe).',
+    };
+  }
+
+  onProgress?.('Memeriksa pemasangan Ollama sedia ada...', 10);
+  const existing = await resolveOllamaBinary();
+  if (existing) {
+    const started = await startOllamaServer();
+    return started;
+  }
+
+  onProgress?.('Memasang Ollama melalui WinGet (senyap)...', 25);
+  const wingetRes = await runSpawnStream(
+    'winget.exe',
+    [
+      'install',
+      '--id',
+      'Ollama.Ollama',
+      '-e',
+      '--accept-package-agreements',
+      '--accept-source-agreements',
+      '--silent',
+    ],
+    { timeout: 300000 },
+    (ln) => onProgress?.(`WinGet: ${ln}`, 45)
+  );
+
+  cachedOllamaBin = null;
+  let bin = await resolveOllamaBinary();
+  if (!bin && wingetRes.ok) {
+    await new Promise((r) => setTimeout(r, 1500));
+    bin = await resolveOllamaBinary();
+  }
+
+  if (!bin) {
+    // Fallback to official Ollama Windows installer via Electron net.fetch
+    const netMod = require('electron').net;
+    if (typeof netMod?.fetch === 'function') {
+      const tmpExe = path.join(os.tmpdir(), `OllamaSetup-${Date.now()}.exe`);
+      try {
+        onProgress?.('Memuat turun OllamaSetup.exe rasmi...', 55);
+        const resp = await netMod.fetch('https://ollama.com/download/OllamaSetup.exe');
+        if (resp.ok) {
+          const buf = Buffer.from(await resp.arrayBuffer());
+          fs.writeFileSync(tmpExe, buf);
+          onProgress?.('Menjalankan pemasang OllamaSetup.exe...', 80);
+          await runExecFile(tmpExe, ['/VERYSILENT', '/NORESTART'], { timeout: 300000 });
+          cachedOllamaBin = null;
+          bin = await resolveOllamaBinary();
+        }
+      } catch {
+        // handled below
+      } finally {
+        try {
+          if (fs.existsSync(tmpExe)) fs.unlinkSync(tmpExe);
+        } catch {
+          // ignore cleanup
+        }
+      }
+    }
+  }
+
+  if (!bin) {
+    return {
+      ok: false,
+      status: await getOllamaStatus(),
+      error:
+        'Gagal memasang Ollama secara automatik. Sila pasang Ollama dari https://ollama.com/download kemudian buka semula aplikasi ini.',
+    };
+  }
+
+  onProgress?.('Memulakan pelayan Ollama tempatan...', 95);
+  return startOllamaServer();
+}
+
+async function pullOllamaModel(modelName, onPullProgress) {
+  const cleanModel = String(modelName || DEFAULT_OLLAMA_7B_MODEL).trim();
+  const started = await startOllamaServer();
+  if (!started.ok) {
+    return {
+      ok: false,
+      status: started.status,
+      error: started.error || 'Pelayan Ollama tidak berjalan.',
+    };
+  }
+
+  try {
+    const resp = await fetch(`${OLLAMA_HOST}/api/pull`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: cleanModel, stream: true }),
+    });
+    if (!resp.ok || !resp.body) {
+      return {
+        ok: false,
+        status: await getOllamaStatus(),
+        error: `Pelayan Ollama memulangkan status ${resp.status}.`,
+      };
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let lineBuf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      lineBuf += decoder.decode(value, { stream: true });
+      const lines = lineBuf.split(/\r?\n/);
+      lineBuf = lines.pop() ?? '';
+      for (const ln of lines) {
+        if (!ln.trim()) continue;
+        try {
+          const obj = JSON.parse(ln);
+          if (obj.error) {
+            onPullProgress?.({
+              model: cleanModel,
+              status: obj.error,
+              pct: null,
+              error: obj.error,
+            });
+            return {
+              ok: false,
+              status: await getOllamaStatus(),
+              error: String(obj.error),
+            };
+          }
+          const completed = Number(obj.completed || 0);
+          const total = Number(obj.total || 0);
+          const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : null;
+          onPullProgress?.({
+            model: cleanModel,
+            status: String(obj.status || 'pulling'),
+            completed,
+            total,
+            pct,
+            error: null,
+          });
+        } catch {
+          // ignore malformed ndjson line
+        }
+      }
+    }
+
+    const st = await getOllamaStatus();
+    return { ok: true, status: st };
+  } catch (err) {
+    return {
+      ok: false,
+      status: await getOllamaStatus(),
+      error: err?.message || String(err),
+    };
+  }
+}
+
+function registerOllamaIpcHandlers() {
+  ipcMain.handle('ollama:get-status', async () => {
+    return getOllamaStatus();
+  });
+
+  ipcMain.handle('ollama:start-server', async () => {
+    return startOllamaServer();
+  });
+
+  ipcMain.handle('ollama:install', async (ev) => {
+    return installOllamaWindows((message, pct) => {
+      try {
+        if (!ev.sender.isDestroyed()) {
+          ev.sender.send('ollama:install-progress', { message, pct });
+        }
+      } catch {
+        // ignore destroyed sender
+      }
+    });
+  });
+
+  ipcMain.handle('ollama:pull-model', async (ev, payload) => {
+    const model = String(payload?.model || DEFAULT_OLLAMA_7B_MODEL).trim();
+    return pullOllamaModel(model, (progress) => {
+      try {
+        if (!ev.sender.isDestroyed()) {
+          ev.sender.send('ollama:pull-progress', progress);
+        }
+      } catch {
+        // ignore destroyed sender
+      }
+    });
+  });
+
+  ipcMain.handle('ollama:ensure-ready', async (ev, payload) => {
+    const targetModel = String(payload?.model || DEFAULT_OLLAMA_7B_MODEL).trim();
+    const sendInstall = (message, pct) => {
+      try {
+        if (!ev.sender.isDestroyed()) {
+          ev.sender.send('ollama:install-progress', { message, pct });
+        }
+      } catch {
+        // ignore
+      }
+    };
+    const sendPull = (progress) => {
+      try {
+        if (!ev.sender.isDestroyed()) {
+          ev.sender.send('ollama:pull-progress', progress);
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    let status = await getOllamaStatus();
+    if (!status.installed) {
+      const inst = await installOllamaWindows(sendInstall);
+      if (!inst.ok) return inst;
+      status = inst.status || (await getOllamaStatus());
+    }
+    if (!status.running) {
+      sendInstall('Memulakan pelayan Ollama tempatan...', 40);
+      const started = await startOllamaServer();
+      if (!started.ok) return started;
+      status = started.status || (await getOllamaStatus());
+    }
+
+    const alreadyInstalled = status.models.some((m) => m.name === targetModel);
+    if (alreadyInstalled) {
+      return { ok: true, status };
+    }
+
+    sendInstall(`Memuat turun model offline ${targetModel}...`, 55);
+    return pullOllamaModel(targetModel, sendPull);
+  });
+
+  ipcMain.handle('ollama:delete-model', async (_ev, payload) => {
+    const model = String(payload?.model || '').trim();
+    if (!model) {
+      return { ok: false, status: await getOllamaStatus(), error: 'Nama model kosong.' };
+    }
+    const res = await fetchOllamaJson('/api/delete', {
+      method: 'DELETE',
+      body: { name: model },
+      timeoutMs: 10000,
+    });
+    const status = await getOllamaStatus();
+    if (!res.ok) {
+      return {
+        ok: false,
+        status,
+        error: res.error || `Gagal memadam model ${model}.`,
+      };
+    }
+    return { ok: true, status };
+  });
+
+  ipcMain.handle('ollama:chat', async (ev, payload) => {
+    const requestId = String(payload?.requestId || `chat_${Date.now()}`);
+    const model = String(payload?.model || DEFAULT_OLLAMA_7B_MODEL).trim();
+    const messages = Array.isArray(payload?.messages) ? payload.messages : [];
+
+    const started = await startOllamaServer();
+    if (!started.ok) {
+      return { ok: false, error: started.error || 'Pelayan Ollama tidak aktif.' };
+    }
+
+    const ctrl = new AbortController();
+    activeOllamaChats.set(requestId, ctrl);
+    let fullContent = '';
+
+    try {
+      const resp = await fetch(`${OLLAMA_HOST}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          model,
+          messages,
+          stream: true,
+          keep_alive: '15m',
+        }),
+      });
+
+      if (!resp.ok || !resp.body) {
+        const errText = await resp.text().catch(() => '');
+        return {
+          ok: false,
+          error: errText || `Pelayan Ollama memulangkan ralat HTTP ${resp.status}.`,
+        };
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let lineBuf = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        lineBuf += decoder.decode(value, { stream: true });
+        const lines = lineBuf.split(/\r?\n/);
+        lineBuf = lines.pop() ?? '';
+        for (const ln of lines) {
+          if (!ln.trim()) continue;
+          try {
+            const obj = JSON.parse(ln);
+            const delta = obj?.message?.content || '';
+            if (delta) fullContent += delta;
+            const chunkDone = Boolean(obj?.done);
+            if (!ev.sender.isDestroyed()) {
+              ev.sender.send('ollama:chat-chunk', {
+                requestId,
+                delta,
+                done: chunkDone,
+              });
+            }
+          } catch {
+            // ignore partial chunk
+          }
+        }
+      }
+
+      if (!ev.sender.isDestroyed()) {
+        ev.sender.send('ollama:chat-chunk', { requestId, delta: '', done: true });
+      }
+      return { ok: true, content: fullContent };
+    } catch (err) {
+      if (ctrl.signal.aborted) {
+        if (!ev.sender.isDestroyed()) {
+          ev.sender.send('ollama:chat-chunk', { requestId, delta: '', done: true });
+        }
+        return { ok: true, content: fullContent };
+      }
+      return { ok: false, error: err?.message || String(err) };
+    } finally {
+      activeOllamaChats.delete(requestId);
+    }
+  });
+
+  ipcMain.handle('ollama:stop-chat', async (_ev, requestId) => {
+    const key = String(requestId || '');
+    const ctrl = activeOllamaChats.get(key);
+    if (ctrl) {
+      ctrl.abort();
+      activeOllamaChats.delete(key);
+    }
+    return { ok: true };
+  });
 }
 
 app.whenReady().then(() => {
@@ -2282,9 +3251,25 @@ app.whenReady().then(() => {
       void syncBundledDataToManaged();
     }
   }, 250);
+  // Silently auto-start local Ollama server in .exe if Ollama binary / bundled models exist
+  setTimeout(() => {
+    void startOllamaServer().catch(() => undefined);
+  }, 600);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
+});
+
+app.on('will-quit', () => {
+  void closeNativeSerialMonitor('quit');
+  if (spawnedOllamaProc) {
+    try {
+      spawnedOllamaProc.kill();
+    } catch {
+      // ignore
+    }
+    spawnedOllamaProc = null;
+  }
 });
 
 app.on('window-all-closed', () => {

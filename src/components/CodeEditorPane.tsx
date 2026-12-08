@@ -1,15 +1,25 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   AlignLeft,
   ArrowRight,
   BookOpen,
+  Braces,
   Cable,
   Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Code2,
   Cpu,
   FileCode2,
   FolderOpen,
@@ -17,6 +27,7 @@ import {
   Lightbulb,
   ListOrdered,
   Loader2,
+  MessageSquareCode,
   PanelLeft,
   Pencil,
   Plus,
@@ -41,81 +52,38 @@ import {
   highlightCodeLinesWithPrism,
   type HighlightTokenType,
 } from './arduinoCppHighlighter';
-
-const BASE_AUTOCOMPLETE_WORDS = [
-  'setup()',
-  'loop()',
-  'pinMode(',
-  'digitalWrite(',
-  'digitalRead(',
-  'analogRead(',
-  'analogWrite(',
-  'ledcAttach(',
-  'ledcWrite(',
-  'dacWrite(',
-  'delay(',
-  'delayMicroseconds(',
-  'millis()',
-  'micros()',
-  'Serial.begin(115200);',
-  'Serial.begin(9600);',
-  'Serial.println(',
-  'Serial.print(',
-  'Serial.printf(',
-  'Serial.available()',
-  'Serial.read()',
-  'Wire.begin();',
-  'SPI.begin();',
-  'WiFi.begin(',
-  'WiFi.mode(WIFI_STA);',
-  'WiFi.status() == WL_CONNECTED',
-  'WiFi.localIP()',
-  'ESP.restart();',
-  'Servo',
-  'LiquidCrystal_I2C',
-  'Adafruit_SSD1306',
-  'Adafruit_ILI9341',
-  'TFT_eSPI',
-  'U8G2_SSD1306_128X64_NONAME_F_HW_I2C',
-  'display.clearDisplay();',
-  'display.display();',
-  'display.drawBitmap(',
-  'display.drawXBitmap(',
-  'display.fillCircle(',
-  'display.drawRect(',
-  'display.setTextSize(',
-  'display.setTextColor(WHITE);',
-  'tft.fillScreen(TFT_BLACK);',
-  'tft.drawRGBBitmap(',
-  'tft.drawString(',
-  'lcd.createChar(',
-  'lcd.setCursor(',
-  'PROGMEM',
-  'IRAM_ATTR',
-  'HIGH',
-  'LOW',
-  'OUTPUT',
-  'INPUT',
-  'INPUT_PULLUP',
-  'LED_BUILTIN',
-  'TFT_BLACK',
-  'TFT_WHITE',
-  'TFT_CYAN',
-  'TFT_YELLOW',
-  'TFT_RED',
-  'TFT_GREEN',
-  'map(',
-  'constrain(',
-  'tone(',
-  'noTone(',
-  'attachInterrupt(',
-  'Pin(',
-  'time.sleep(',
-];
+import {
+  buildAutocompleteSuggestions,
+  countUnclosedBraces,
+  CPP_ARDUINO_CATALOG,
+  extractSketchSymbols,
+  extractWordPrefixBeforeCursor,
+  findMatchingBracket,
+  getSuggestionCursorPos,
+  isPositionInsideStringLiteral,
+  toggleLineComment,
+  type AutocompleteKind,
+  type AutocompleteSuggestion,
+} from './editorAutocomplete';
+import {
+  extractSelectionToConstant,
+  extractSelectionToFunction,
+  findIdentifierOccurrences,
+  getSymbolAtCursor,
+  isValidIdentifier,
+  renameSymbolInCode,
+  toggleDefineConstOnCurrentLine,
+  wrapSelectionWithBlock,
+} from './editorRefactor';
+import { OllamaLiveCopilotStrip } from './OllamaLiveCopilotStrip';
 
 interface EditorSuggestionItem {
   label: string;
   insertText: string;
+  detail?: string;
+  kind?: AutocompleteKind;
+  cursorOffsetFromStart?: number;
+  cursorBack?: number;
 }
 
 interface EditorSuggestionContext {
@@ -124,12 +92,28 @@ interface EditorSuggestionContext {
   items: EditorSuggestionItem[];
 }
 
+interface UndoEntry {
+  code: string;
+  start: number;
+  end: number;
+}
+
+const AUTO_PAIRS: Record<string, string> = {
+  '(': ')',
+  '{': '}',
+  '[': ']',
+  '"': '"',
+  "'": "'",
+};
+
+const CLOSING_BRACKETS = new Set([')', '}', ']']);
+
 const MEMBER_OPTIONS_BY_TYPE: Record<string, string[]> = {
   Serial: [
     'begin(115200);',
     'println(',
     'print(',
-    'printf(',
+    'printf("%d\\n", ',
     'available()',
     'read()',
     "readStringUntil('\\n')",
@@ -255,13 +239,7 @@ const MEMBER_OPTIONS_BY_TYPE: Record<string, string[]> = {
     'subscribe("topic");',
     'loop();',
   ],
-  HTTPClient: [
-    'begin(url);',
-    'GET()',
-    'POST(payload)',
-    'getString()',
-    'end();',
-  ],
+  HTTPClient: ['begin(url);', 'GET()', 'POST(payload)', 'getString()', 'end();'],
   String: [
     'length()',
     'trim();',
@@ -328,14 +306,7 @@ const MEMBER_OPTIONS_BY_TYPE: Record<string, string[]> = {
     'lostPower()',
     'adjust(DateTime(F(__DATE__), F(__TIME__)));',
   ],
-  DateTime: [
-    'year()',
-    'month()',
-    'day()',
-    'hour()',
-    'minute()',
-    'second()',
-  ],
+  DateTime: ['year()', 'month()', 'day()', 'hour()', 'minute()', 'second()'],
   MFRC522: [
     'PCD_Init();',
     'PICC_IsNewCardPresent()',
@@ -349,16 +320,8 @@ const MEMBER_OPTIONS_BY_TYPE: Record<string, string[]> = {
     'get_units(10)',
     'set_scale(',
   ],
-  IPAddress: [
-    'toString()',
-  ],
-  std: [
-    'string',
-    'vector<',
-    'min(',
-    'max(',
-    'to_string(',
-  ],
+  IPAddress: ['toString()'],
+  std: ['string', 'vector<', 'min(', 'max(', 'to_string('],
 };
 
 const INSTANCE_NAME_TO_TYPE: Record<string, string> = {
@@ -399,35 +362,29 @@ const INSTANCE_NAME_TO_TYPE: Record<string, string> = {
 };
 
 const PAREN_ARGS_BY_CALLEE: Record<string, string[]> = {
-  pinMode: ['LED_BUILTIN, OUTPUT);', '2, OUTPUT);', '4, INPUT_PULLUP);', '13, INPUT);'],
-  digitalWrite: ['LED_BUILTIN, HIGH);', 'LED_BUILTIN, LOW);', '2, HIGH);', '2, LOW);'],
-  digitalRead: ['PIN_BTN) == LOW', '4)', '2)'],
-  analogRead: ['34)', 'A0)', '35)'],
-  analogWrite: ['2, 128);', '2, 255);', '2, 0);'],
-  ledcAttach: ['2, 5000, 8);', 'pin, freq, 8);'],
-  ledcWrite: ['2, 128);', '2, 255);', '2, 0);'],
-  delay: ['1000);', '500);', '100);', '10);'],
-  delayMicroseconds: ['10);', '50);', '100);'],
-  'Serial.begin': ['115200);', '9600);', '57600);', '38400);'],
-  'Serial.println': ['"Siap!");', 'analogRead(A0));', 'WiFi.localIP());', 'millis());'],
-  'Serial.print': ['"Nilai: ");', 'val);'],
-  'WiFi.begin': ['"NamaWiFi", "KataLaluan");', 'ssid, password);'],
-  'Wire.begin': ['21, 22);', ');'],
+  pinMode: ['LED_BUILTIN, OUTPUT', '2, OUTPUT', '4, INPUT_PULLUP', '13, INPUT'],
+  digitalWrite: ['LED_BUILTIN, HIGH', 'LED_BUILTIN, LOW', '2, HIGH', '2, LOW'],
+  digitalRead: ['PIN_BTN', '4', '2'],
+  analogRead: ['34', 'A0', '35'],
+  analogWrite: ['2, 128', '2, 255', '2, 0'],
+  ledcAttach: ['2, 5000, 8', 'pin, freq, 8'],
+  ledcWrite: ['2, 128', '2, 255', '2, 0'],
+  delay: ['1000', '500', '100', '10'],
+  delayMicroseconds: ['10', '50', '100'],
+  'Serial.begin': ['115200', '9600', '57600', '38400'],
+  'Serial.println': ['"Siap!"', 'analogRead(A0)', 'WiFi.localIP()', 'millis()'],
+  'Serial.print': ['"Nilai: "', 'val'],
+  'Serial.printf': ['"Nilai: %d\\n", val', '"Suhu: %.2f C\\n", temp', '"Status: %s\\n", msg'],
+  'WiFi.begin': ['"NamaWiFi", "KataLaluan"', 'ssid, password'],
+  'Wire.begin': ['21, 22', ''],
   if: [
-    'Serial.available() > 0)',
-    'digitalRead(PIN) == LOW)',
-    'WiFi.status() == WL_CONNECTED)',
-    'millis() - prevMs >= 1000)',
+    'Serial.available() > 0',
+    'digitalRead(PIN) == LOW',
+    'WiFi.status() == WL_CONNECTED',
+    'millis() - prevMs >= 1000',
   ],
-  while: [
-    'WiFi.status() != WL_CONNECTED)',
-    'Serial.available() > 0)',
-    'true)',
-  ],
-  for: [
-    'int i = 0; i < 10; i++)',
-    'int i = 0; i <= 255; i += 5)',
-  ],
+  while: ['WiFi.status() != WL_CONNECTED', 'Serial.available() > 0', 'true'],
+  for: ['int i = 0; i < 10; i++', 'int i = 0; i <= 255; i += 5'],
 };
 
 function tokenClassName(type: HighlightTokenType): string {
@@ -457,6 +414,27 @@ function tokenClassName(type: HighlightTokenType): string {
   }
 }
 
+function kindBadgeMeta(kind?: AutocompleteKind): { text: string; cls: string } {
+  switch (kind) {
+    case 'format':
+      return { text: '%fmt', cls: 'bg-amber-500/20 text-amber-400' };
+    case 'serial':
+      return { text: 'Serial', cls: 'bg-emerald-500/20 text-emerald-400' };
+    case 'keyword':
+      return { text: 'kw', cls: 'bg-purple-500/20 text-purple-300' };
+    case 'type':
+      return { text: 'type', cls: 'bg-sky-500/20 text-sky-300' };
+    case 'preproc':
+      return { text: '#prep', cls: 'bg-pink-500/20 text-pink-300' };
+    case 'library':
+      return { text: 'lib', cls: 'bg-indigo-500/20 text-indigo-300' };
+    case 'symbol':
+      return { text: 'sym', cls: 'bg-cyan-500/20 text-cyan-300' };
+    default:
+      return { text: 'fn', cls: 'bg-[#00979D]/20 text-teal-300' };
+  }
+}
+
 function fileBadgeColor(name: string): string {
   const low = name.toLowerCase();
   if (low.endsWith('.ino')) return '#00979D';
@@ -464,6 +442,85 @@ function fileBadgeColor(name: string): string {
   if (low.endsWith('.cpp') || low.endsWith('.c')) return '#3b82f6';
   if (low.endsWith('.py')) return '#f59e0b';
   return '#64748b';
+}
+
+function splitLineTokensForBracketHighlight(
+  spans: Array<{ type: HighlightTokenType; text: string }>,
+  lineStartOffset: number,
+  activeOffset: number | null,
+  partnerOffset: number | null,
+  matched: boolean
+): Array<{
+  type: HighlightTokenType;
+  text: string;
+  bracketRole: 'active' | 'partner' | null;
+  matched: boolean;
+}> {
+  if (activeOffset === null && partnerOffset === null) {
+    return spans.map((sp) => ({ ...sp, bracketRole: null, matched }));
+  }
+
+  const out: Array<{
+    type: HighlightTokenType;
+    text: string;
+    bracketRole: 'active' | 'partner' | null;
+    matched: boolean;
+  }> = [];
+
+  let offset = lineStartOffset;
+  for (const sp of spans) {
+    const start = offset;
+    const end = offset + sp.text.length;
+    offset = end;
+
+    const points: Array<{ at: number; role: 'active' | 'partner' }> = [];
+    if (activeOffset !== null && activeOffset >= start && activeOffset < end) {
+      points.push({ at: activeOffset, role: 'active' });
+    }
+    if (
+      partnerOffset !== null &&
+      partnerOffset !== activeOffset &&
+      partnerOffset >= start &&
+      partnerOffset < end
+    ) {
+      points.push({ at: partnerOffset, role: 'partner' });
+    }
+
+    if (points.length === 0) {
+      out.push({ ...sp, bracketRole: null, matched });
+      continue;
+    }
+
+    points.sort((a, b) => a.at - b.at);
+    let cursor = start;
+    for (const pt of points) {
+      if (pt.at > cursor) {
+        out.push({
+          type: sp.type,
+          text: sp.text.slice(cursor - start, pt.at - start),
+          bracketRole: null,
+          matched,
+        });
+      }
+      out.push({
+        type: sp.type,
+        text: sp.text[pt.at - start],
+        bracketRole: pt.role,
+        matched,
+      });
+      cursor = pt.at + 1;
+    }
+    if (cursor < end) {
+      out.push({
+        type: sp.type,
+        text: sp.text.slice(cursor - start),
+        bracketRole: null,
+        matched,
+      });
+    }
+  }
+
+  return out;
 }
 
 export const CodeEditorPane: React.FC = () => {
@@ -488,9 +545,15 @@ export const CodeEditorPane: React.FC = () => {
   } = useIde();
 
   const selectedUsbLabel = useMemo(() => {
-    const dev = state.hardware.usbDevices.find((d) => d.id === state.hardware.selectedUsbPortId);
+    const dev = state.hardware.usbDevices.find(
+      (d) => d.id === state.hardware.selectedUsbPortId
+    );
     return dev?.portPath || dev?.label || state.hardware.connectedPortLabel || null;
-  }, [state.hardware.usbDevices, state.hardware.selectedUsbPortId, state.hardware.connectedPortLabel]);
+  }, [
+    state.hardware.usbDevices,
+    state.hardware.selectedUsbPortId,
+    state.hardware.connectedPortLabel,
+  ]);
 
   const activeFile = state.files[state.activeFileIndex] ?? state.files[0];
   const mainFile = state.files[0];
@@ -503,7 +566,9 @@ export const CodeEditorPane: React.FC = () => {
     [state.sketchName, mainFile?.name]
   );
   const hasMainFileMismatch = Boolean(
-    mainFile && !mainFile.name.toLowerCase().endsWith('.py') && mainFile.name !== expectedMainFileName
+    mainFile &&
+      !mainFile.name.toLowerCase().endsWith('.py') &&
+      mainFile.name !== expectedMainFileName
   );
 
   const [showAddFile, setShowAddFile] = useState(false);
@@ -517,6 +582,10 @@ export const CodeEditorPane: React.FC = () => {
   const [findCaseSensitive, setFindCaseSensitive] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
   const [cursorPos, setCursorPos] = useState(0);
+  const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>({
+    start: 0,
+    end: 0,
+  });
   const [foldedStarts, setFoldedStarts] = useState<number[]>([]);
   const [showHardwareInspector, setShowHardwareInspector] = useState(false);
   const [showIdeExplorer, setShowIdeExplorer] = useState(false);
@@ -530,11 +599,30 @@ export const CodeEditorPane: React.FC = () => {
     }
   });
 
-  const undoStackRef = useRef<string[]>([]);
-  const redoStackRef = useRef<string[]>([]);
+  // Refactor Panel State
+  const [showRefactorBar, setShowRefactorBar] = useState(false);
+  const [renameTarget, setRenameTarget] = useState('');
+  const [renameNewName, setRenameNewName] = useState('');
+  const [renameAllFiles, setRenameAllFiles] = useState(false);
+  const [extractNameDraft, setExtractNameDraft] = useState('helperTask');
+  const [refactorFeedback, setRefactorFeedback] = useState<string | null>(null);
+
+  // Autocomplete Popup State
+  const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState(0);
+  const [popupDismissed, setPopupDismissed] = useState(false);
+  const [scrollState, setScrollState] = useState({ top: 0, left: 0 });
+  const [editorViewportSize, setEditorViewportSize] = useState({ w: 480, h: 320 });
+
+  const undoStackRef = useRef<UndoEntry[]>([]);
+  const redoStackRef = useRef<UndoEntry[]>([]);
+  const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null);
+  const popupNavigatedRef = useRef(false);
   const formatTimerRef = useRef<number | null>(null);
+  const refactorFeedbackTimerRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorContainerRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
 
@@ -543,9 +631,20 @@ export const CodeEditorPane: React.FC = () => {
     redoStackRef.current = [];
     setFoldedStarts([]);
     setQuickFixLine(null);
+    setPopupDismissed(false);
   }, [state.activeFileIndex, state.sketchId]);
 
   const lines = useMemo(() => code.split('\n'), [code]);
+  const lineStartOffsets = useMemo(() => {
+    const out: number[] = [];
+    let pos = 0;
+    for (const ln of lines) {
+      out.push(pos);
+      pos += ln.length + 1;
+    }
+    return out;
+  }, [lines]);
+
   const highlightedLines = useMemo(
     () =>
       highlightCodeLinesWithPrism(
@@ -557,6 +656,12 @@ export const CodeEditorPane: React.FC = () => {
     [code, isPython, showFindBar, findQuery, findCaseSensitive]
   );
   const lineHeightPx = Math.round(state.fontSize * 1.5);
+  const charWidthPx = useMemo(() => state.fontSize * 0.6015, [state.fontSize]);
+
+  const matchingBracket = useMemo(
+    () => findMatchingBracket(code, cursorPos, isPython),
+    [code, cursorPos, isPython]
+  );
 
   const findMatches = useMemo(() => {
     if (!showFindBar || !findQuery) return [] as Array<{ start: number; end: number }>;
@@ -590,12 +695,57 @@ export const CodeEditorPane: React.FC = () => {
     if (gutterRef.current) {
       gutterRef.current.scrollTop = ta.scrollTop;
     }
+    setScrollState((prev) =>
+      prev.top === ta.scrollTop && prev.left === ta.scrollLeft
+        ? prev
+        : { top: ta.scrollTop, left: ta.scrollLeft }
+    );
+  }, []);
+
+  // Measure editor container size so floating autocomplete popup stays inside bounds
+  useEffect(() => {
+    const el = editorContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const ent of entries) {
+        setEditorViewportSize({
+          w: Math.round(ent.contentRect.width),
+          h: Math.round(ent.contentRect.height),
+        });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Synchronously restore selection range right after React commits controlled textarea value
+  useLayoutEffect(() => {
+    const pending = pendingSelectionRef.current;
+    const ta = textareaRef.current;
+    if (pending && ta) {
+      const clampedStart = Math.max(0, Math.min(code.length, pending.start));
+      const clampedEnd = Math.max(clampedStart, Math.min(code.length, pending.end));
+      ta.setSelectionRange(clampedStart, clampedEnd);
+      pendingSelectionRef.current = null;
+      setCursorPos(clampedStart);
+      setSelectionRange({ start: clampedStart, end: clampedEnd });
+    }
+    syncScroll();
+  }, [code, syncScroll]);
+
+  const syncCursorFromTextarea = useCallback((ta: HTMLTextAreaElement | null) => {
+    if (!ta) return;
+    const s = ta.selectionStart ?? 0;
+    const e = ta.selectionEnd ?? s;
+    setCursorPos(s);
+    setSelectionRange({ start: s, end: e });
   }, []);
 
   const revealMatchAt = useCallback(
     (idx: number, focusTextarea = false) => {
       if (findMatches.length === 0) return;
-      const safeIdx = ((idx % findMatches.length) + findMatches.length) % findMatches.length;
+      const safeIdx =
+        ((idx % findMatches.length) + findMatches.length) % findMatches.length;
       const match = findMatches[safeIdx];
       setActiveMatchIdx(safeIdx);
       const ta = textareaRef.current;
@@ -605,6 +755,7 @@ export const CodeEditorPane: React.FC = () => {
       ta.scrollTop = Math.max(0, targetLineIdx * lineHeightPx - 64);
       syncScroll();
       setCursorPos(match.start);
+      setSelectionRange({ start: match.start, end: match.end });
       if (focusTextarea) {
         ta.focus();
       }
@@ -632,25 +783,47 @@ export const CodeEditorPane: React.FC = () => {
     ta.focus();
     ta.setSelectionRange(offset, offset);
     setCursorPos(offset);
+    setSelectionRange({ start: offset, end: offset });
     ta.scrollTop = Math.max(0, targetIdx * lineHeightPx - 40);
-  }, [lineHeightPx, lines, state.jumpToLine]);
+    syncScroll();
+  }, [lineHeightPx, lines, state.jumpToLine, syncScroll]);
 
   const applyCodeUpdate = useCallback(
-    (nextCode: string, nextCursor?: number) => {
+    (nextCode: string, nextCursorStart?: number, nextCursorEnd?: number) => {
+      setPopupDismissed(false);
+      popupNavigatedRef.current = false;
+      const curStart = textareaRef.current?.selectionStart ?? cursorPos;
+      const curEnd = textareaRef.current?.selectionEnd ?? curStart;
+
+      if (nextCursorStart !== undefined) {
+        const cStart = Math.max(0, Math.min(nextCode.length, nextCursorStart));
+        const cEnd = Math.max(
+          cStart,
+          Math.min(nextCode.length, nextCursorEnd ?? cStart)
+        );
+        if (nextCode === code) {
+          if (textareaRef.current) {
+            textareaRef.current.setSelectionRange(cStart, cEnd);
+          }
+          setCursorPos(cStart);
+          setSelectionRange({ start: cStart, end: cEnd });
+          return;
+        }
+        pendingSelectionRef.current = { start: cStart, end: cEnd };
+        setCursorPos(cStart);
+        setSelectionRange({ start: cStart, end: cEnd });
+      }
+
       if (nextCode !== code) {
-        undoStackRef.current = [...undoStackRef.current.slice(-49), code];
+        undoStackRef.current = [
+          ...undoStackRef.current.slice(-49),
+          { code, start: curStart, end: curEnd },
+        ];
         redoStackRef.current = [];
         updateFileCode(state.activeFileIndex, nextCode);
       }
-      if (nextCursor !== undefined && textareaRef.current) {
-        const clamped = Math.max(0, Math.min(nextCode.length, nextCursor));
-        requestAnimationFrame(() => {
-          textareaRef.current?.setSelectionRange(clamped, clamped);
-          setCursorPos(clamped);
-        });
-      }
     },
-    [code, state.activeFileIndex, updateFileCode]
+    [code, cursorPos, state.activeFileIndex, updateFileCode]
   );
 
   const insertIncludeHeader = useCallback(
@@ -665,23 +838,39 @@ export const CodeEditorPane: React.FC = () => {
     [applyCodeUpdate, code]
   );
 
-  const handleUndo = () => {
+  const handleUndo = useCallback(() => {
     if (undoStackRef.current.length === 0) return;
     const prev = undoStackRef.current[undoStackRef.current.length - 1];
     undoStackRef.current = undoStackRef.current.slice(0, -1);
-    redoStackRef.current = [...redoStackRef.current, code];
-    updateFileCode(state.activeFileIndex, prev);
-  };
+    const curStart = textareaRef.current?.selectionStart ?? cursorPos;
+    const curEnd = textareaRef.current?.selectionEnd ?? curStart;
+    redoStackRef.current = [
+      ...redoStackRef.current,
+      { code, start: curStart, end: curEnd },
+    ];
+    pendingSelectionRef.current = { start: prev.start, end: prev.end };
+    setCursorPos(prev.start);
+    setSelectionRange({ start: prev.start, end: prev.end });
+    updateFileCode(state.activeFileIndex, prev.code);
+  }, [code, cursorPos, state.activeFileIndex, updateFileCode]);
 
-  const handleRedo = () => {
+  const handleRedo = useCallback(() => {
     if (redoStackRef.current.length === 0) return;
     const next = redoStackRef.current[redoStackRef.current.length - 1];
     redoStackRef.current = redoStackRef.current.slice(0, -1);
-    undoStackRef.current = [...undoStackRef.current, code];
-    updateFileCode(state.activeFileIndex, next);
-  };
+    const curStart = textareaRef.current?.selectionStart ?? cursorPos;
+    const curEnd = textareaRef.current?.selectionEnd ?? curStart;
+    undoStackRef.current = [
+      ...undoStackRef.current,
+      { code, start: curStart, end: curEnd },
+    ];
+    pendingSelectionRef.current = { start: next.start, end: next.end };
+    setCursorPos(next.start);
+    setSelectionRange({ start: next.start, end: next.end });
+    updateFileCode(state.activeFileIndex, next.code);
+  }, [code, cursorPos, state.activeFileIndex, updateFileCode]);
 
-  const handleFormatCode = () => {
+  const handleFormatCode = useCallback(() => {
     const formatted = formatArduinoCode(code, isPython);
     const nextCursor = Math.min(cursorPos, formatted.length);
     applyCodeUpdate(formatted, nextCursor);
@@ -693,17 +882,71 @@ export const CodeEditorPane: React.FC = () => {
       setFormatBadge(false);
       formatTimerRef.current = null;
     }, 1400);
-  };
+  }, [applyCodeUpdate, code, cursorPos, isPython]);
 
+  const handleToggleLineComment = useCallback(() => {
+    const ta = textareaRef.current;
+    const start = ta?.selectionStart ?? selectionRange.start;
+    const end = ta?.selectionEnd ?? selectionRange.end;
+    const res = toggleLineComment(code, start, end, isPython);
+    applyCodeUpdate(res.nextCode, res.nextSelStart, res.nextSelEnd);
+    ta?.focus();
+  }, [applyCodeUpdate, code, isPython, selectionRange.end, selectionRange.start]);
+
+  const jumpToMatchingBracket = useCallback(() => {
+    if (!matchingBracket || matchingBracket.partnerOffset === null) return;
+    const ta = textareaRef.current;
+    if (!ta) return;
+    const target = matchingBracket.partnerOffset;
+    const targetLineIdx = Math.max(0, (matchingBracket.partnerLine ?? 1) - 1);
+    ta.focus();
+    ta.setSelectionRange(target, target);
+    setCursorPos(target);
+    setSelectionRange({ start: target, end: target });
+    ta.scrollTop = Math.max(0, targetLineIdx * lineHeightPx - 64);
+    syncScroll();
+  }, [lineHeightPx, matchingBracket, syncScroll]);
+
+  const showRefactorNotice = useCallback((msg: string) => {
+    setRefactorFeedback(msg);
+    if (refactorFeedbackTimerRef.current !== null) {
+      window.clearTimeout(refactorFeedbackTimerRef.current);
+    }
+    refactorFeedbackTimerRef.current = window.setTimeout(() => {
+      setRefactorFeedback(null);
+      refactorFeedbackTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  const openRefactorPanel = useCallback(() => {
+    const ta = textareaRef.current;
+    const start = ta?.selectionStart ?? selectionRange.start;
+    const end = ta?.selectionEnd ?? selectionRange.end;
+    const sym = getSymbolAtCursor(code, start, end);
+    if (sym) {
+      setRenameTarget(sym.symbol);
+      setRenameNewName(sym.symbol);
+    } else {
+      setRenameTarget('');
+      setRenameNewName('');
+    }
+    setShowRefactorBar(true);
+    window.requestAnimationFrame(() => {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    });
+  }, [code, selectionRange.end, selectionRange.start]);
+
+  // Global keyboard shortcuts scoped to CodeEditorPane (Find, Replace, Format, F2 Refactor, Bracket Jump)
   useEffect(() => {
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (state.activeScreen !== 'IDE') return;
+      if (state.activeModal || state.showKeyboardShortcuts || state.showHardwareUpload || state.showTeaching) {
+        return;
+      }
       const k = e.key.toLowerCase();
 
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (k === 'f' || k === 'h')) {
-        if (state.activeModal || state.showKeyboardShortcuts || state.showHardwareUpload || state.showTeaching) {
-          return;
-        }
         e.preventDefault();
         if (state.paneView === 'CIRCUIT') {
           setPaneView('SPLIT');
@@ -716,9 +959,7 @@ export const CodeEditorPane: React.FC = () => {
           }
         }
         setShowFindBar(true);
-        if (k === 'h') {
-          setShowReplaceRow(true);
-        }
+        if (k === 'h') setShowReplaceRow(true);
         window.requestAnimationFrame(() => {
           findInputRef.current?.focus();
           findInputRef.current?.select();
@@ -726,33 +967,27 @@ export const CodeEditorPane: React.FC = () => {
         return;
       }
 
+      if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        if (state.paneView === 'CIRCUIT') setPaneView('SPLIT');
+        openRefactorPanel();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '\\' || e.code === 'Backslash')) {
+        if (matchingBracket && matchingBracket.partnerOffset !== null) {
+          e.preventDefault();
+          jumpToMatchingBracket();
+        }
+        return;
+      }
+
       if (
         (e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && k === 'f') ||
         ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && k === 't')
       ) {
-        if (state.activeModal || state.showHardwareUpload) return;
         e.preventDefault();
-        const formatted = formatArduinoCode(code, isPython);
-        const nextCursor = Math.min(cursorPos, formatted.length);
-        if (formatted !== code) {
-          undoStackRef.current = [...undoStackRef.current.slice(-49), code];
-          redoStackRef.current = [];
-          updateFileCode(state.activeFileIndex, formatted);
-        }
-        if (textareaRef.current) {
-          requestAnimationFrame(() => {
-            textareaRef.current?.setSelectionRange(nextCursor, nextCursor);
-            setCursorPos(nextCursor);
-          });
-        }
-        setFormatBadge(true);
-        if (formatTimerRef.current !== null) {
-          window.clearTimeout(formatTimerRef.current);
-        }
-        formatTimerRef.current = window.setTimeout(() => {
-          setFormatBadge(false);
-          formatTimerRef.current = null;
-        }, 1400);
+        handleFormatCode();
       }
     };
     window.addEventListener('keydown', onWindowKeyDown);
@@ -761,24 +996,23 @@ export const CodeEditorPane: React.FC = () => {
     };
   }, [
     code,
-    isPython,
-    cursorPos,
+    handleFormatCode,
+    jumpToMatchingBracket,
+    matchingBracket,
+    openRefactorPanel,
     setPaneView,
-    state.activeFileIndex,
     state.activeModal,
     state.activeScreen,
     state.paneView,
     state.showHardwareUpload,
     state.showKeyboardShortcuts,
     state.showTeaching,
-    updateFileCode,
   ]);
 
   useEffect(() => {
     return () => {
-      if (formatTimerRef.current !== null) {
-        window.clearTimeout(formatTimerRef.current);
-      }
+      if (formatTimerRef.current !== null) window.clearTimeout(formatTimerRef.current);
+      if (refactorFeedbackTimerRef.current !== null) window.clearTimeout(refactorFeedbackTimerRef.current);
     };
   }, []);
 
@@ -791,9 +1025,8 @@ export const CodeEditorPane: React.FC = () => {
     return { cursorLine: ln, cursorCol: col };
   }, [code, cursorPos]);
 
-  const { declaredVarTypes, sketchUserSymbols } = useMemo(() => {
+  const { declaredVarTypes, sketchSymbols } = useMemo(() => {
     const map: Record<string, string> = { ...INSTANCE_NAME_TO_TYPE };
-    const symbols = new Set<string>();
     const combinedCode = state.files.map((f) => f.content).join('\n');
     const typePattern =
       /\b(Servo|LiquidCrystal_I2C|LiquidCrystal|Adafruit_SSD1306|Adafruit_ILI9341|Adafruit_ST7735|TFT_eSPI|DHT|Adafruit_NeoPixel|Preferences|WiFiClient|PubSubClient|HTTPClient|WebServer|BluetoothSerial|HardwareSerial|JsonDocument|StaticJsonDocument|RTC_DS3231|MFRC522|HX711|File|IPAddress|String)\s+([A-Za-z_][A-Za-z0-9_]*)\b/g;
@@ -801,7 +1034,6 @@ export const CodeEditorPane: React.FC = () => {
     while ((m = typePattern.exec(combinedCode)) !== null) {
       const rawType = m[1];
       const varName = m[2];
-      symbols.add(varName);
       if (rawType === 'HardwareSerial') map[varName] = 'Serial';
       else if (rawType === 'LiquidCrystal') map[varName] = 'LiquidCrystal_I2C';
       else if (rawType === 'Adafruit_ILI9341' || rawType === 'Adafruit_ST7735') map[varName] = 'TFT_eSPI';
@@ -809,20 +1041,16 @@ export const CodeEditorPane: React.FC = () => {
       else map[varName] = rawType;
     }
 
-    const defOrFnPattern =
-      /(?:^\s*#define\s+([A-Za-z_][A-Za-z0-9_]{2,})|\b(?:void|int|float|double|bool|boolean|String|long|uint8_t|uint16_t|uint32_t)\s+([A-Za-z_][A-Za-z0-9_]{2,})\s*\()/gm;
-    while ((m = defOrFnPattern.exec(combinedCode)) !== null) {
-      const name = m[1] || m[2];
-      if (name && name !== 'setup' && name !== 'loop') {
-        symbols.add(m[2] ? `${name}(` : name);
-      }
-    }
-
-    return { declaredVarTypes: map, sketchUserSymbols: Array.from(symbols).slice(0, 40) };
+    return {
+      declaredVarTypes: map,
+      sketchSymbols: extractSketchSymbols(combinedCode),
+    };
   }, [state.files]);
 
   const installedHeaderNames = useMemo(() => {
-    const installedFromMgr = state.libraries.flatMap((lib) => (lib.installed ? lib.headers : []));
+    const installedFromMgr = state.libraries.flatMap((lib) =>
+      lib.installed ? lib.headers : []
+    );
     const baseHeaders = [
       'Arduino.h',
       'WiFi.h',
@@ -854,22 +1082,30 @@ export const CodeEditorPane: React.FC = () => {
     return Array.from(new Set([...installedFromMgr, ...baseHeaders]));
   }, [state.libraries]);
 
-  const dynamicAutocompleteWords = useMemo(() => {
-    const libSuggestions: string[] = [];
+  const fullAutocompleteCatalog = useMemo<AutocompleteSuggestion[]>(() => {
+    const libSuggestions: AutocompleteSuggestion[] = [];
     state.libraries.forEach((lib) => {
       if (!lib.installed) return;
       lib.headers.forEach((h) => {
-        libSuggestions.push(`#include <${h}>`);
+        libSuggestions.push({
+          insert: `#include <${h}>`,
+          kind: 'library',
+          detail: `Library ${lib.name}`,
+        });
       });
       if (lib.isCustomCreated || (lib.files && lib.files.length > 0)) {
         const cleanCls = lib.name.replace(/[^A-Za-z0-9_]/g, '');
-        if (cleanCls) libSuggestions.push(cleanCls);
+        if (cleanCls) {
+          libSuggestions.push({
+            insert: cleanCls,
+            kind: 'library',
+            detail: `Kelas tersuai ${lib.name}`,
+          });
+        }
       }
     });
-    return Array.from(new Set([...sketchUserSymbols, ...BASE_AUTOCOMPLETE_WORDS, ...libSuggestions]));
-  }, [sketchUserSymbols, state.libraries]);
-
-  const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState(0);
+    return [...sketchSymbols, ...CPP_ARDUINO_CATALOG, ...libSuggestions];
+  }, [sketchSymbols, state.libraries]);
 
   const suggestionContext = useMemo<EditorSuggestionContext | null>(() => {
     const pos = Math.max(0, Math.min(code.length, cursorPos));
@@ -878,15 +1114,59 @@ export const CodeEditorPane: React.FC = () => {
     const currentLineStart = before.lastIndexOf('\n') + 1;
     const lineBeforeCursor = before.slice(currentLineStart);
 
+    // 0. Format specifier / bare '%' trigger (works inside Serial.printf("% and outside strings!)
+    const wordPrefix = extractWordPrefixBeforeCursor(before);
+    if (wordPrefix.startsWith('%')) {
+      const percentItems = buildAutocompleteSuggestions({
+        wordPrefix,
+        beforeCursor: before,
+        catalog: fullAutocompleteCatalog,
+      });
+      if (percentItems.length > 0) {
+        const insideStr = isPositionInsideStringLiteral(before);
+        return {
+          triggerLabel: insideStr
+            ? isMs
+              ? "Format '%'"
+              : "Format '%'"
+            : isMs
+            ? "Serial & '%'"
+            : "Serial & '%'",
+          replaceStart: pos - wordPrefix.length,
+          items: percentItems.map((item) => ({
+            label: item.label ?? item.insert,
+            insertText: item.insert,
+            detail: item.detail,
+            kind: item.kind,
+            cursorOffsetFromStart: item.cursorOffsetFromStart,
+            cursorBack: item.cursorBack,
+          })),
+        };
+      }
+    }
+
     if (isPython) {
-      const pyImportMatch = lineBeforeCursor.match(/(?:^|\s)(?:from\s+machine\s+import|import)\s*([A-Za-z0-9_]*)$/);
+      const pyImportMatch = lineBeforeCursor.match(
+        /(?:^|\s)(?:from\s+machine\s+import|import)\s*([A-Za-z0-9_]*)$/
+      );
       if (pyImportMatch) {
         const typed = pyImportMatch[1].toLowerCase();
-        const pyMods = ['machine', 'time', 'Pin', 'PWM', 'ADC', 'I2C', 'SPI', 'network', 'dht', 'neopixel'];
+        const pyMods = [
+          'machine',
+          'time',
+          'Pin',
+          'PWM',
+          'ADC',
+          'I2C',
+          'SPI',
+          'network',
+          'dht',
+          'neopixel',
+        ];
         const items = pyMods
           .filter((m) => !typed || m.toLowerCase().startsWith(typed))
-          .slice(0, 7)
-          .map((m) => ({ label: m, insertText: m }));
+          .slice(0, 8)
+          .map((m) => ({ label: m, insertText: m, kind: 'library' as AutocompleteKind }));
         if (items.length > 0) {
           return {
             triggerLabel: 'MicroPython import',
@@ -895,7 +1175,9 @@ export const CodeEditorPane: React.FC = () => {
           };
         }
       }
-      const pyDotMatch = lineBeforeCursor.match(/([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]*)$/);
+      const pyDotMatch = lineBeforeCursor.match(
+        /([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z0-9_]*)$/
+      );
       if (pyDotMatch) {
         const [, objName, prefix] = pyDotMatch;
         const mapByObj: Record<string, string[]> = {
@@ -910,8 +1192,8 @@ export const CodeEditorPane: React.FC = () => {
         const low = prefix.toLowerCase();
         const items = opts
           .filter((o) => !low || o.toLowerCase().startsWith(low))
-          .slice(0, 7)
-          .map((o) => ({ label: `.${o}`, insertText: o }));
+          .slice(0, 8)
+          .map((o) => ({ label: `.${o}`, insertText: o, kind: 'arduino' as AutocompleteKind }));
         if (items.length > 0) {
           return {
             triggerLabel: `${objName}.`,
@@ -922,20 +1204,25 @@ export const CodeEditorPane: React.FC = () => {
       }
     }
 
-    // 1. #include <...> angle bracket symbol
+    // 1. #include <...>
     const incAngleMatch = lineBeforeCursor.match(/#\s*include\s*<([^>\n]*)$/);
     if (incAngleMatch) {
       const typed = incAngleMatch[1].trim().toLowerCase();
       const hasClosingAngle = after.startsWith('>');
-      const startsWithHits = installedHeaderNames.filter((h) => !typed || h.toLowerCase().startsWith(typed));
+      const startsWithHits = installedHeaderNames.filter(
+        (h) => !typed || h.toLowerCase().startsWith(typed)
+      );
       const containsHits = typed
         ? installedHeaderNames.filter(
             (h) => !h.toLowerCase().startsWith(typed) && h.toLowerCase().includes(typed)
           )
         : [];
-      const filtered = [...startsWithHits, ...containsHits]
-        .slice(0, 8)
-        .map((h) => ({ label: `<${h}>`, insertText: hasClosingAngle ? h : `${h}>` }));
+      const filtered = [...startsWithHits, ...containsHits].slice(0, 8).map((h) => ({
+        label: `<${h}>`,
+        insertText: hasClosingAngle ? h : `${h}>`,
+        kind: 'library' as AutocompleteKind,
+        detail: 'Header Library',
+      }));
       if (filtered.length > 0) {
         return {
           triggerLabel: isMs ? "Simbol '#include <'" : "Symbol '#include <'",
@@ -945,7 +1232,7 @@ export const CodeEditorPane: React.FC = () => {
       }
     }
 
-    // 2. #include "..." quote symbol for local header tabs
+    // 2. #include "..."
     const incQuoteMatch = lineBeforeCursor.match(/#\s*include\s*"([^"\n]*)$/);
     if (incQuoteMatch) {
       const typed = incQuoteMatch[1].trim().toLowerCase();
@@ -954,7 +1241,12 @@ export const CodeEditorPane: React.FC = () => {
         .map((f) => f.name)
         .filter((n) => /\.(h|hpp)$/i.test(n) && (!typed || n.toLowerCase().includes(typed)))
         .slice(0, 6)
-        .map((h) => ({ label: `"${h}"`, insertText: hasClosingQuote ? h : `${h}"` }));
+        .map((h) => ({
+          label: `"${h}"`,
+          insertText: hasClosingQuote ? h : `${h}"`,
+          kind: 'symbol' as AutocompleteKind,
+          detail: 'Fail header projek',
+        }));
       if (localHeaders.length > 0) {
         return {
           triggerLabel: isMs ? 'Simbol \'"\'' : 'Symbol \'"\'',
@@ -964,7 +1256,7 @@ export const CodeEditorPane: React.FC = () => {
       }
     }
 
-    // 2b. #include followed by space (before '<' or '"' is typed)
+    // 2b. #include <space>
     const incSpaceMatch = lineBeforeCursor.match(/^\s*#\s*include\s+([A-Za-z0-9_.]*)$/);
     if (incSpaceMatch) {
       const typed = incSpaceMatch[1].toLowerCase();
@@ -972,11 +1264,19 @@ export const CodeEditorPane: React.FC = () => {
         .map((f) => f.name)
         .filter((n) => /\.(h|hpp)$/i.test(n) && (!typed || n.toLowerCase().includes(typed)))
         .slice(0, 3)
-        .map((h) => ({ label: `"${h}"`, insertText: `"${h}"` }));
+        .map((h) => ({
+          label: `"${h}"`,
+          insertText: `"${h}"`,
+          kind: 'symbol' as AutocompleteKind,
+        }));
       const sysItems = installedHeaderNames
         .filter((h) => !typed || h.toLowerCase().includes(typed))
         .slice(0, 8)
-        .map((h) => ({ label: `<${h}>`, insertText: `<${h}>` }));
+        .map((h) => ({
+          label: `<${h}>`,
+          insertText: `<${h}>`,
+          kind: 'library' as AutocompleteKind,
+        }));
       const combined = [...localItems, ...sysItems].slice(0, 8);
       if (combined.length > 0) {
         return {
@@ -987,52 +1287,54 @@ export const CodeEditorPane: React.FC = () => {
       }
     }
 
-    // 3. Preprocessor '#' symbol
+    // 3. Preprocessor '#'
     const hashMatch = lineBeforeCursor.match(/^\s*(#[A-Za-z_]*)$/);
     if (hashMatch) {
-      const typed = hashMatch[1].toLowerCase();
-      const hashOptions = [
-        '#include <Arduino.h>',
-        '#include <WiFi.h>',
-        '#include <Wire.h>',
-        '#include <SPI.h>',
-        '#define LED_PIN 2',
-        '#ifdef ESP32',
-        '#ifndef HEADER_H',
-        '#endif',
-        ...installedHeaderNames.slice(0, 8).map((h) => `#include <${h}>`),
-      ];
-      const uniqueHash = Array.from(new Set(hashOptions))
-        .filter((opt) => opt.toLowerCase().startsWith(typed))
-        .slice(0, 8)
-        .map((opt) => ({ label: opt, insertText: opt }));
-      if (uniqueHash.length > 0) {
+      const hashItems = buildAutocompleteSuggestions({
+        wordPrefix: hashMatch[1],
+        beforeCursor: before,
+        catalog: fullAutocompleteCatalog,
+      });
+      if (hashItems.length > 0) {
         return {
           triggerLabel: isMs ? "Simbol '#'" : "Symbol '#'",
           replaceStart: pos - hashMatch[1].length,
-          items: uniqueHash,
+          items: hashItems.map((i) => ({
+            label: i.label ?? i.insert,
+            insertText: i.insert,
+            detail: i.detail,
+            kind: i.kind,
+            cursorOffsetFromStart: i.cursorOffsetFromStart,
+            cursorBack: i.cursorBack,
+          })),
         };
       }
     }
 
-    // 4. Chained call member access: e.g. WiFi.localIP(). or Serial.readString().
-    const chainedMatch = lineBeforeCursor.match(/([A-Za-z_][A-Za-z0-9_.]*)\([^)\n]*\)\s*\.([A-Za-z0-9_]*)$/);
+    // 4. Chained member calls foo().
+    const chainedMatch = lineBeforeCursor.match(
+      /([A-Za-z_][A-Za-z0-9_.]*)\([^)\n]*\)\s*\.([A-Za-z0-9_]*)$/
+    );
     if (chainedMatch) {
       const [, callee, memberPrefix] = chainedMatch;
-      const chainType =
-        callee.endsWith('localIP')
-          ? 'IPAddress'
-          : callee.endsWith('now')
-          ? 'DateTime'
-          : callee.endsWith('open')
-          ? 'File'
-          : 'String';
+      const chainType = callee.endsWith('localIP')
+        ? 'IPAddress'
+        : callee.endsWith('now')
+        ? 'DateTime'
+        : callee.endsWith('open')
+        ? 'File'
+        : 'String';
       const candidates = MEMBER_OPTIONS_BY_TYPE[chainType] ?? MEMBER_OPTIONS_BY_TYPE.String;
       const lowPrefix = memberPrefix.toLowerCase();
       const items = candidates
         .filter((c) => !lowPrefix || c.toLowerCase().startsWith(lowPrefix))
-        .slice(0, 7)
-        .map((c) => ({ label: `.${c}`, insertText: c }));
+        .slice(0, 8)
+        .map((c) => ({
+          label: `.${c}`,
+          insertText: c,
+          kind: 'arduino' as AutocompleteKind,
+          detail: chainType,
+        }));
       if (items.length > 0) {
         return {
           triggerLabel: `${callee}().`,
@@ -1042,20 +1344,35 @@ export const CodeEditorPane: React.FC = () => {
       }
     }
 
-    // 4b. Member / scope symbols: '.', '->', '::'
-    const memberMatch = lineBeforeCursor.match(/([A-Za-z_][A-Za-z0-9_]*)\s*(\.|->|::)([A-Za-z0-9_]*)$/);
+    // 4b. Member / scope: '.', '->', '::'
+    const memberMatch = lineBeforeCursor.match(
+      /([A-Za-z_][A-Za-z0-9_]*)\s*(\.|->|::)([A-Za-z0-9_]*)$/
+    );
     if (memberMatch) {
       const [, objName, op, memberPrefix] = memberMatch;
       const mappedType = declaredVarTypes[objName] ?? objName;
       const candidates =
         MEMBER_OPTIONS_BY_TYPE[mappedType] ??
-        MEMBER_OPTIONS_BY_TYPE[objName] ??
-        ['begin();', 'available()', 'read()', 'write(', 'print(', 'println(', 'length()', 'clear();'];
+        MEMBER_OPTIONS_BY_TYPE[objName] ?? [
+          'begin();',
+          'available()',
+          'read()',
+          'write(',
+          'print(',
+          'println(',
+          'length()',
+          'clear();',
+        ];
       const lowPrefix = memberPrefix.toLowerCase();
       const items = candidates
         .filter((c) => !lowPrefix || c.toLowerCase().startsWith(lowPrefix))
-        .slice(0, 8)
-        .map((c) => ({ label: `${op}${c}`, insertText: c }));
+        .slice(0, 10)
+        .map((c) => ({
+          label: `${op}${c}`,
+          insertText: c,
+          kind: (mappedType === 'Serial' ? 'serial' : 'arduino') as AutocompleteKind,
+          detail: mappedType,
+        }));
       if (items.length > 0) {
         return {
           triggerLabel: `${objName}${op}`,
@@ -1071,17 +1388,52 @@ export const CodeEditorPane: React.FC = () => {
       const callee = parenMatch[1];
       const known =
         PAREN_ARGS_BY_CALLEE[callee] ??
-        PAREN_ARGS_BY_CALLEE[callee.split('.').pop() || ''] ??
-        ['HIGH', 'LOW', 'OUTPUT', 'INPUT', 'INPUT_PULLUP', 'LED_BUILTIN', 'true', 'false'];
+        PAREN_ARGS_BY_CALLEE[callee.split('.').pop() || ''] ?? [
+          'HIGH',
+          'LOW',
+          'OUTPUT',
+          'INPUT',
+          'INPUT_PULLUP',
+          'LED_BUILTIN',
+          'true',
+          'false',
+        ];
       return {
         triggerLabel: `${callee}(`,
         replaceStart: pos,
-        items: known.slice(0, 7).map((arg) => ({ label: arg, insertText: arg })),
+        items: known.slice(0, 7).map((arg) => ({
+          label: arg,
+          insertText: arg,
+          kind: 'arduino' as AutocompleteKind,
+        })),
       };
     }
 
-    // 6. Comparison / logical / shift / assignment / brace / bracket symbols right before cursor
-    const opMatch = lineBeforeCursor.match(/(===|!==|==|!=|&&|\|\||<<|>>|<=|>=|=|\{|\[)\s*$/);
+    // 6. Standard C++/Arduino keywords, Serial, types, & sketch symbols
+    if (wordPrefix) {
+      const built = buildAutocompleteSuggestions({
+        wordPrefix,
+        beforeCursor: before,
+        catalog: fullAutocompleteCatalog,
+      });
+      if (built.length > 0) {
+        return {
+          triggerLabel: t.autocompleteHint,
+          replaceStart: pos - wordPrefix.length,
+          items: built.map((item) => ({
+            label: item.label ?? item.insert,
+            insertText: item.insert,
+            detail: item.detail,
+            kind: item.kind,
+            cursorOffsetFromStart: item.cursorOffsetFromStart,
+            cursorBack: item.cursorBack,
+          })),
+        };
+      }
+    }
+
+    // 7. Comparison / assignment / brace hints when right after operator
+    const opMatch = lineBeforeCursor.match(/(==|!=|&&|\|\||<<|>>|<=|>=|=)\s*$/);
     if (opMatch) {
       const sym = opMatch[1];
       let opts: string[] = [];
@@ -1100,37 +1452,12 @@ export const CodeEditorPane: React.FC = () => {
         opts = ['1', '4', '8', '16', '(1 << 0)'];
       } else if (sym === '<=' || sym === '>=') {
         opts = ['0', '10', '255', '1023', '4095', '1000'];
-      } else if (sym === '{') {
-        opts = ['\n  // kod anda\n}', 'HIGH, LOW', '0, 1, 2, 3'];
-      } else if (sym === '[') {
-        opts = ['0]', 'i]', 'sizeof(arr) / sizeof(arr[0])'];
       }
       if (opts.length > 0) {
         return {
           triggerLabel: isMs ? `Simbol '${sym}'` : `Symbol '${sym}'`,
           replaceStart: pos,
-          items: opts.slice(0, 7).map((o) => ({
-            label: o.replace(/\n/g, ' '),
-            insertText: o,
-          })),
-        };
-      }
-    }
-
-    // 7. Standard identifier prefix (>= 2 chars)
-    const idMatch = before.match(/[A-Za-z_#][A-Za-z0-9_.<]*$/);
-    const prefix = idMatch ? idMatch[0] : '';
-    if (prefix.length >= 2) {
-      const low = prefix.toLowerCase();
-      const items = dynamicAutocompleteWords
-        .filter((w) => w.toLowerCase().startsWith(low) && w.toLowerCase() !== low)
-        .slice(0, 7)
-        .map((w) => ({ label: w, insertText: w }));
-      if (items.length > 0) {
-        return {
-          triggerLabel: t.autocompleteHint,
-          replaceStart: pos - prefix.length,
-          items,
+          items: opts.map((o) => ({ label: o, insertText: o, kind: 'keyword' as AutocompleteKind })),
         };
       }
     }
@@ -1140,7 +1467,7 @@ export const CodeEditorPane: React.FC = () => {
     code,
     cursorPos,
     declaredVarTypes,
-    dynamicAutocompleteWords,
+    fullAutocompleteCatalog,
     installedHeaderNames,
     isMs,
     isPython,
@@ -1150,6 +1477,7 @@ export const CodeEditorPane: React.FC = () => {
 
   useEffect(() => {
     setSelectedSuggestionIdx(0);
+    popupNavigatedRef.current = false;
   }, [suggestionContext?.triggerLabel, suggestionContext?.items[0]?.label]);
 
   const applySuggestionItem = useCallback(
@@ -1158,12 +1486,79 @@ export const CodeEditorPane: React.FC = () => {
       const ta = textareaRef.current;
       const curPos = ta?.selectionStart ?? cursorPos;
       const start = Math.max(0, Math.min(curPos, suggestionContext.replaceStart));
-      const next = `${code.slice(0, start)}${sugg.insertText}${code.slice(curPos)}`;
-      applyCodeUpdate(next, start + sugg.insertText.length);
+
+      // Compute current line indent so multi-line snippets align neatly
+      const lineStart = code.lastIndexOf('\n', start - 1) + 1;
+      const currentIndent = code.slice(lineStart, start).match(/^(\s*)/)?.[1] ?? '';
+
+      let insertText = sugg.insertText;
+      let cursorOffsetFromStart = sugg.cursorOffsetFromStart;
+
+      if (insertText.includes('\n') && currentIndent.length > 0) {
+        const rawLines = insertText.split('\n');
+        const targetCursorRaw = getSuggestionCursorPos(0, {
+          insert: insertText,
+          kind: sugg.kind || 'symbol',
+          cursorOffsetFromStart: sugg.cursorOffsetFromStart,
+          cursorBack: sugg.cursorBack,
+        });
+        let addedBeforeCursor = 0;
+        let running = 0;
+        const indentedLines = rawLines.map((ln, idx) => {
+          if (idx > 0 && targetCursorRaw >= running) {
+            addedBeforeCursor += currentIndent.length;
+          }
+          running += ln.length + 1;
+          return idx === 0 ? ln : `${currentIndent}${ln}`;
+        });
+        insertText = indentedLines.join('\n');
+        cursorOffsetFromStart = targetCursorRaw + addedBeforeCursor;
+      }
+
+      const nextCursor = getSuggestionCursorPos(start, {
+        insert: insertText,
+        kind: sugg.kind || 'symbol',
+        cursorOffsetFromStart,
+        cursorBack: sugg.cursorBack,
+      });
+
+      const next = `${code.slice(0, start)}${insertText}${code.slice(curPos)}`;
+      applyCodeUpdate(next, nextCursor);
+      setPopupDismissed(true);
       ta?.focus();
     },
     [applyCodeUpdate, code, cursorPos, suggestionContext]
   );
+
+  // Floating caret-anchored popup position
+  const floatingPopupCoords = useMemo(() => {
+    if (!suggestionContext || popupDismissed || suggestionContext.items.length === 0) {
+      return null;
+    }
+    const paddingLeft = 12;
+    const paddingTop = 8;
+    const rawLeft = paddingLeft + (cursorCol - 1) * charWidthPx - scrollState.left;
+    const caretTop = paddingTop + (cursorLine - 1) * lineHeightPx - scrollState.top;
+    const popupWidth = Math.min(340, Math.max(210, editorViewportSize.w - 16));
+    const left = Math.max(8, Math.min(Math.max(8, editorViewportSize.w - popupWidth - 8), rawLeft));
+    const spaceBelow = editorViewportSize.h - (caretTop + lineHeightPx);
+    const placeAbove = spaceBelow < 155 && caretTop > 160;
+    const top = placeAbove
+      ? Math.max(4, caretTop - Math.min(200, suggestionContext.items.length * 28 + 30))
+      : Math.max(4, caretTop + lineHeightPx + 2);
+    return { left, top, width: popupWidth };
+  }, [
+    charWidthPx,
+    cursorCol,
+    cursorLine,
+    editorViewportSize.h,
+    editorViewportSize.w,
+    lineHeightPx,
+    popupDismissed,
+    scrollState.left,
+    scrollState.top,
+    suggestionContext,
+  ]);
 
   const deferredFilesForDiag = useDeferredValue(state.files);
   const liveDiagnostics = useMemo(
@@ -1221,42 +1616,51 @@ export const CodeEditorPane: React.FC = () => {
       }
     }
     return merged;
-  }, [activeFile?.name, isMs, liveDiagnostics.items, state.compileResult?.errors, state.compileResult?.warnings]);
+  }, [
+    activeFile?.name,
+    isMs,
+    liveDiagnostics.items,
+    state.compileResult?.errors,
+    state.compileResult?.warnings,
+  ]);
 
-  const { lineDiagnosticsMap, errorLineSet, warningLineSet, topDiagnostic, allFileFixes } = useMemo(() => {
-    const byLine = new Map<number, UnifiedDiagnosticItem[]>();
-    const errs = new Set<number>();
-    const warns = new Set<number>();
-    const fixes: CodeAutoFix[] = [];
-    const seenFixKeys = new Set<string>();
-    for (const d of fileDiagnostics) {
-      const ln = Math.max(1, d.line);
-      const list = byLine.get(ln) ?? [];
-      list.push(d);
-      byLine.set(ln, list);
-      if (d.severity === 'error') errs.add(ln);
-      else warns.add(ln);
-      if (d.autoFix) {
-        const fk = `${d.autoFix.targetLine}:${d.autoFix.insertAtEnd ? 'EOF' : d.autoFix.replacementLine}`;
-        if (!seenFixKeys.has(fk)) {
-          seenFixKeys.add(fk);
-          fixes.push(d.autoFix);
+  const { lineDiagnosticsMap, errorLineSet, warningLineSet, topDiagnostic, allFileFixes } =
+    useMemo(() => {
+      const byLine = new Map<number, UnifiedDiagnosticItem[]>();
+      const errs = new Set<number>();
+      const warns = new Set<number>();
+      const fixes: CodeAutoFix[] = [];
+      const seenFixKeys = new Set<string>();
+      for (const d of fileDiagnostics) {
+        const ln = Math.max(1, d.line);
+        const list = byLine.get(ln) ?? [];
+        list.push(d);
+        byLine.set(ln, list);
+        if (d.severity === 'error') errs.add(ln);
+        else warns.add(ln);
+        if (d.autoFix) {
+          const fk = `${d.autoFix.targetLine}:${
+            d.autoFix.insertAtEnd ? 'EOF' : d.autoFix.replacementLine
+          }`;
+          if (!seenFixKeys.has(fk)) {
+            seenFixKeys.add(fk);
+            fixes.push(d.autoFix);
+          }
         }
       }
-    }
-    const firstErr =
-      fileDiagnostics.find((d) => d.severity === 'error' && d.autoFix) ??
-      fileDiagnostics.find((d) => d.severity === 'error') ??
-      fileDiagnostics[0] ??
-      null;
-    return {
-      lineDiagnosticsMap: byLine,
-      errorLineSet: errs,
-      warningLineSet: warns,
-      topDiagnostic: firstErr,
-      allFileFixes: fixes,
-    };
-  }, [fileDiagnostics]);
+      const firstErr =
+        fileDiagnostics.find((d) => d.severity === 'error' && d.autoFix) ??
+        fileDiagnostics.find((d) => d.severity === 'error') ??
+        fileDiagnostics[0] ??
+        null;
+      return {
+        lineDiagnosticsMap: byLine,
+        errorLineSet: errs,
+        warningLineSet: warns,
+        topDiagnostic: firstErr,
+        allFileFixes: fixes,
+      };
+    }, [fileDiagnostics]);
 
   const activeQuickFixItems = useMemo(() => {
     if (quickFixLine === null) return [] as UnifiedDiagnosticItem[];
@@ -1281,7 +1685,6 @@ export const CodeEditorPane: React.FC = () => {
 
   const handleApplyAllAutoFixes = useCallback(() => {
     if (allFileFixes.length === 0) return;
-    // Apply line replacements bottom-up first, then EOF appends
     const lineFixes = allFileFixes
       .filter((f) => !f.insertAtEnd)
       .sort((a, b) => b.targetLine - a.targetLine);
@@ -1335,20 +1738,125 @@ export const CodeEditorPane: React.FC = () => {
   }, [foldedStarts, foldableEnds]);
 
   const installedCustomOrZipLibs = useMemo(
-    () => state.libraries.filter((l) => l.installed && (l.isCustomCreated || (l.files && l.files.length > 0))),
+    () =>
+      state.libraries.filter(
+        (l) => l.installed && (l.isCustomCreated || (l.files && l.files.length > 0))
+      ),
     [state.libraries]
   );
 
   const installedBuiltinLibs = useMemo(
-    () => state.libraries.filter((l) => l.installed && !l.isCustomCreated && (!l.files || l.files.length === 0)),
+    () =>
+      state.libraries.filter(
+        (l) => l.installed && !l.isCustomCreated && (!l.files || l.files.length === 0)
+      ),
     [state.libraries]
   );
 
+  // Live Refactor occurrence count for current rename target
+  const renameOccurrenceCount = useMemo(() => {
+    if (!showRefactorBar || !renameTarget || !isValidIdentifier(renameTarget)) return 0;
+    if (!renameAllFiles) {
+      return findIdentifierOccurrences(code, renameTarget, isPython).length;
+    }
+    return state.files.reduce(
+      (sum, f) =>
+        sum +
+        findIdentifierOccurrences(
+          f.content,
+          renameTarget,
+          f.name.toLowerCase().endsWith('.py')
+        ).length,
+      0
+    );
+  }, [code, isPython, renameAllFiles, renameTarget, showRefactorBar, state.files]);
+
+  const handleRenameSymbol = () => {
+    const oldSym = renameTarget.trim();
+    const newSym = renameNewName.trim();
+    if (!isValidIdentifier(oldSym) || !isValidIdentifier(newSym)) {
+      showRefactorNotice(
+        isMs
+          ? 'Nama pengecam tidak sah atau menggunakan kata kunci terhad.'
+          : 'Invalid identifier name or reserved keyword.'
+      );
+      return;
+    }
+    if (oldSym === newSym) {
+      showRefactorNotice(isMs ? 'Nama baharu sama dengan nama asal.' : 'New name is unchanged.');
+      return;
+    }
+
+    if (!renameAllFiles) {
+      const res = renameSymbolInCode(code, oldSym, newSym, cursorPos, isPython);
+      if (res.count === 0) {
+        showRefactorNotice(
+          isMs ? `Tiada padanan "${oldSym}" ditemui.` : `No occurrences of "${oldSym}" found.`
+        );
+        return;
+      }
+      applyCodeUpdate(res.nextCode, res.nextCursor);
+      setRenameTarget(newSym);
+      showRefactorNotice(
+        isMs
+          ? `Dinamakan semula ${res.count} tempat (${oldSym} → ${newSym}).`
+          : `Renamed ${res.count} occurrences (${oldSym} → ${newSym}).`
+      );
+      textareaRef.current?.focus();
+      return;
+    }
+
+    let totalRenamed = 0;
+    let activeResCursor = cursorPos;
+    state.files.forEach((f, idx) => {
+      const pyFile = f.name.toLowerCase().endsWith('.py');
+      const res = renameSymbolInCode(
+        f.content,
+        oldSym,
+        newSym,
+        idx === state.activeFileIndex ? cursorPos : 0,
+        pyFile
+      );
+      if (res.count > 0) {
+        totalRenamed += res.count;
+        if (idx === state.activeFileIndex) {
+          activeResCursor = res.nextCursor;
+          applyCodeUpdate(res.nextCode, res.nextCursor);
+        } else {
+          updateFileCode(idx, res.nextCode);
+        }
+      }
+    });
+
+    if (totalRenamed === 0) {
+      showRefactorNotice(
+        isMs ? `Tiada padanan "${oldSym}" dalam semua fail.` : `No matches for "${oldSym}".`
+      );
+      return;
+    }
+    setRenameTarget(newSym);
+    showRefactorNotice(
+      isMs
+        ? `Dinamakan semula ${totalRenamed} tempat merentas semua fail.`
+        : `Renamed ${totalRenamed} occurrences across all files.`
+    );
+    pendingSelectionRef.current = { start: activeResCursor, end: activeResCursor };
+    textareaRef.current?.focus();
+  };
+
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[var(--syntax-editor-bg)] overflow-hidden">
-      {/* Arduino IDE 2.x Classic Toolbar Strip (Verify ✓, Upload ➔, Board + USB, Sketchbook Folder Toggle) */}
-      <div className="shrink-0 flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
-        <div className="flex items-center gap-1.5 min-w-0">
+      {/* Arduino IDE 2.x Classic Toolbar Strip (horizontally scrollable on narrow panes) */}
+      <div
+        onWheel={(e) => {
+          const el = e.currentTarget;
+          if (el.scrollWidth <= el.clientWidth + 2) return;
+          const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+          if (delta !== 0) el.scrollLeft += delta;
+        }}
+        className="shrink-0 flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] overflow-x-auto no-scrollbar"
+      >
+        <div className="flex items-center gap-1.5 min-w-0 shrink-0">
           {/* Verify (Check ✓) round Arduino button */}
           <button
             type="button"
@@ -1388,12 +1896,12 @@ export const CodeEditorPane: React.FC = () => {
             type="button"
             onClick={() => setShowHardwareUpload(true)}
             title={isMs ? 'Pilih Board & Port USB' : 'Select Board & USB Port'}
-            className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] hover:border-[#00979D]/60 flex items-center gap-1.5 text-[11px] min-w-0 max-w-[230px] cursor-pointer"
+            className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] hover:border-[#00979D]/60 flex items-center gap-1.5 text-[11px] min-w-0 max-w-[230px] cursor-pointer shrink-0"
           >
             <Cpu className="w-3.5 h-3.5 text-[#00979D] shrink-0" />
             <span className="font-semibold truncate">{selectedBoard.name}</span>
             {selectedUsbLabel && (
-              <span className="hidden sm:inline-flex items-center gap-0.5 text-[10px] font-mono-code text-emerald-500 shrink-0">
+              <span className="inline-flex items-center gap-0.5 text-[10px] font-mono-code text-emerald-500 shrink-0">
                 <Usb className="w-3 h-3" />
                 {selectedUsbLabel}
               </span>
@@ -1438,16 +1946,14 @@ export const CodeEditorPane: React.FC = () => {
         </div>
       </div>
 
-      {/* File Tabs + Undo/Redo/Format/Lines/Find */}
+      {/* File Tabs + Undo/Redo/Comment/Refactor/Tab/Format/Lines/Find (scrollable horizontally) */}
       <div className="shrink-0 flex items-center gap-1 px-2 py-0.5 bg-[var(--ide-panel-surface)] border-b border-[var(--ide-border-subtle)]">
         <div
           onWheel={(e) => {
             const el = e.currentTarget;
             if (el.scrollWidth <= el.clientWidth + 2) return;
             const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-            if (delta !== 0) {
-              el.scrollLeft += delta;
-            }
+            if (delta !== 0) el.scrollLeft += delta;
           }}
           className="flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto no-scrollbar"
         >
@@ -1550,138 +2056,173 @@ export const CodeEditorPane: React.FC = () => {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={handleUndo}
-          disabled={undoStackRef.current.length === 0}
-          title={t.undo}
-          className="h-7 w-7 rounded flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
+        <div
+          onWheel={(e) => {
+            const el = e.currentTarget;
+            if (el.scrollWidth <= el.clientWidth + 2) return;
+            const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+            if (delta !== 0) el.scrollLeft += delta;
+          }}
+          className="flex items-center gap-0.5 max-w-[65%] overflow-x-auto no-scrollbar shrink-0"
         >
-          <Undo2 className="w-3.5 h-3.5" />
-        </button>
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={undoStackRef.current.length === 0}
+            title={t.undo}
+            className="h-7 w-7 rounded flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+          </button>
 
-        <button
-          type="button"
-          onClick={handleRedo}
-          disabled={redoStackRef.current.length === 0}
-          title={t.redo}
-          className="h-7 w-7 rounded flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
-        >
-          <Redo2 className="w-3.5 h-3.5" />
-        </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={redoStackRef.current.length === 0}
+            title={t.redo}
+            className="h-7 w-7 rounded flex items-center justify-center text-slate-500 disabled:opacity-35 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
+          >
+            <Redo2 className="w-3.5 h-3.5" />
+          </button>
 
-        <button
-          type="button"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => {
-            const ta = textareaRef.current;
-            const start = ta?.selectionStart ?? cursorPos;
-            const end = ta?.selectionEnd ?? start;
-            if (end > start && code.slice(start, end).includes('\n')) {
-              const blockStart = code.lastIndexOf('\n', start - 1) + 1;
-              const rawEnd = code[end - 1] === '\n' ? end - 1 : end;
-              const lineEndIdx = code.indexOf('\n', rawEnd);
-              const blockEnd = lineEndIdx === -1 ? code.length : lineEndIdx;
-              const blockLines = code.slice(blockStart, blockEnd).split('\n');
-              const indented = blockLines.map((ln) => `  ${ln}`).join('\n');
-              const next = `${code.slice(0, blockStart)}${indented}${code.slice(blockEnd)}`;
-              applyCodeUpdate(next, end + blockLines.length * 2);
-            } else {
-              const next = `${code.slice(0, start)}  ${code.slice(end)}`;
-              applyCodeUpdate(next, start + 2);
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleToggleLineComment}
+            title={isMs ? 'Komen / Nyahkomen Baris (Ctrl+/)' : 'Toggle Line Comment (Ctrl+/)'}
+            className="h-7 px-1.5 rounded flex items-center gap-1 text-[11px] font-mono-code font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
+          >
+            <MessageSquareCode className="w-3.5 h-3.5" />
+            <span>{isPython ? '#' : '//'}</span>
+          </button>
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (showRefactorBar) setShowRefactorBar(false);
+              else openRefactorPanel();
+            }}
+            title={
+              isMs
+                ? 'Refactor & Rename Simbol (F2)'
+                : 'Refactor & Rename Symbol (F2)'
             }
-            ta?.focus();
-          }}
-          title={isMs ? 'Masuk Tab Inden (Tab / Shift+Tab)' : 'Insert Tab Indent (Tab / Shift+Tab)'}
-          className="h-7 px-2 rounded flex items-center justify-center text-[11px] font-mono-code font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
-        >
-          <span>⇥ Tab</span>
-        </button>
+            className={`h-7 px-2 rounded flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
+              showRefactorBar
+                ? 'bg-violet-500/20 text-violet-400'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+            }`}
+          >
+            <Code2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Refactor</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={handleFormatCode}
-          title={
-            state.lang === 'ms'
-              ? 'Auto Format Kod (Ctrl+T / Shift+Alt+F)'
-              : 'Auto Format (Ctrl+T / Shift+Alt+F)'
-          }
-          className={`h-7 px-2 rounded flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
-            formatBadge
-              ? 'bg-emerald-500/20 text-emerald-500'
-              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
-          }`}
-        >
-          <AlignLeft className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">
-            {formatBadge
-              ? state.lang === 'ms'
-                ? 'Diformat'
-                : 'Formatted'
-              : state.lang === 'ms'
-              ? 'Format'
-              : 'Format'}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setShowLineNumbers((prev) => {
-              const next = !prev;
-              try {
-                localStorage.setItem('arduinosim_line_numbers', String(next));
-              } catch {
-                // ignore storage errors
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const ta = textareaRef.current;
+              const start = ta?.selectionStart ?? cursorPos;
+              const end = ta?.selectionEnd ?? start;
+              if (end > start && code.slice(start, end).includes('\n')) {
+                const blockStart = code.lastIndexOf('\n', start - 1) + 1;
+                const rawEnd = code[end - 1] === '\n' ? end - 1 : end;
+                const lineEndIdx = code.indexOf('\n', rawEnd);
+                const blockEnd = lineEndIdx === -1 ? code.length : lineEndIdx;
+                const blockLines = code.slice(blockStart, blockEnd).split('\n');
+                const indented = blockLines.map((ln) => `  ${ln}`).join('\n');
+                const next = `${code.slice(0, blockStart)}${indented}${code.slice(blockEnd)}`;
+                applyCodeUpdate(next, end + blockLines.length * 2);
+              } else {
+                const next = `${code.slice(0, start)}  ${code.slice(end)}`;
+                applyCodeUpdate(next, start + 2);
               }
-              return next;
-            });
-          }}
-          title={
-            state.lang === 'ms'
-              ? showLineNumbers
-                ? 'Sembunyikan Nombor Baris'
-                : 'Paparkan Nombor Baris'
-              : showLineNumbers
-              ? 'Hide Line Numbers'
-              : 'Show Line Numbers'
-          }
-          aria-pressed={showLineNumbers}
-          className={`h-7 px-2 rounded flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
-            showLineNumbers
-              ? 'bg-[#00979D]/15 text-[#00979D]'
-              : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
-          }`}
-        >
-          <ListOrdered className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">
-            {state.lang === 'ms' ? 'Baris' : 'Lines'}
-          </span>
-        </button>
+              ta?.focus();
+            }}
+            title={isMs ? 'Masuk Tab Inden (Tab / Shift+Tab)' : 'Insert Tab Indent (Tab / Shift+Tab)'}
+            className="h-7 px-2 rounded flex items-center justify-center text-[11px] font-mono-code font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 shrink-0 cursor-pointer"
+          >
+            <span>⇥ Tab</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setShowFindBar((v) => {
-              const next = !v;
-              if (next) {
-                window.requestAnimationFrame(() => {
-                  findInputRef.current?.focus();
-                  findInputRef.current?.select();
-                });
-              }
-              return next;
-            });
-          }}
-          title={`${t.findReplace} (Ctrl+F / Ctrl+H)`}
-          className={`h-7 w-7 rounded flex items-center justify-center shrink-0 cursor-pointer ${
-            showFindBar
-              ? 'bg-[#00979D]/15 text-[#00979D]'
-              : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
-          }`}
-        >
-          <Search className="w-3.5 h-3.5" />
-        </button>
+          <button
+            type="button"
+            onClick={handleFormatCode}
+            title={
+              isMs
+                ? 'Auto Format Kod (Ctrl+T / Shift+Alt+F)'
+                : 'Auto Format (Ctrl+T / Shift+Alt+F)'
+            }
+            className={`h-7 px-2 rounded flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
+              formatBadge
+                ? 'bg-emerald-500/20 text-emerald-500'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+            }`}
+          >
+            <AlignLeft className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">
+              {formatBadge ? (isMs ? 'Diformat' : 'Formatted') : 'Format'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowLineNumbers((prev) => {
+                const next = !prev;
+                try {
+                  localStorage.setItem('arduinosim_line_numbers', String(next));
+                } catch {
+                  // ignore storage errors
+                }
+                return next;
+              });
+            }}
+            title={
+              isMs
+                ? showLineNumbers
+                  ? 'Sembunyikan Nombor Baris'
+                  : 'Paparkan Nombor Baris'
+                : showLineNumbers
+                ? 'Hide Line Numbers'
+                : 'Show Line Numbers'
+            }
+            aria-pressed={showLineNumbers}
+            className={`h-7 px-2 rounded flex items-center gap-1 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
+              showLineNumbers
+                ? 'bg-[#00979D]/15 text-[#00979D]'
+                : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+            }`}
+          >
+            <ListOrdered className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">{isMs ? 'Baris' : 'Lines'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowFindBar((v) => {
+                const next = !v;
+                if (next) {
+                  window.requestAnimationFrame(() => {
+                    findInputRef.current?.focus();
+                    findInputRef.current?.select();
+                  });
+                }
+                return next;
+              });
+            }}
+            title={`${t.findReplace} (Ctrl+F / Ctrl+H)`}
+            className={`h-7 w-7 rounded flex items-center justify-center shrink-0 cursor-pointer ${
+              showFindBar
+                ? 'bg-[#00979D]/15 text-[#00979D]'
+                : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+            }`}
+          >
+            <Search className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Add File Bar */}
@@ -1711,6 +2252,231 @@ export const CodeEditorPane: React.FC = () => {
             {t.create}
           </button>
         </form>
+      )}
+
+      {/* Refactor Toolbar & Rename Panel */}
+      {showRefactorBar && (
+        <div className="shrink-0 px-2.5 py-1.5 bg-[var(--ide-panel-surface)] border-b border-[var(--ide-border-subtle)] space-y-1.5 text-xs max-h-48 overflow-y-auto">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-violet-400 text-[11px] shrink-0">
+              {isMs ? 'Rename Simbol (F2):' : 'Rename Symbol (F2):'}
+            </span>
+            <input
+              type="text"
+              value={renameTarget}
+              onChange={(e) => setRenameTarget(e.target.value)}
+              placeholder={isMs ? 'Nama asal...' : 'Old name...'}
+              className="w-28 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code focus:outline-none focus:border-violet-500"
+            />
+            <span className="text-slate-400">→</span>
+            <input
+              ref={renameInputRef}
+              type="text"
+              value={renameNewName}
+              onChange={(e) => setRenameNewName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleRenameSymbol();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setShowRefactorBar(false);
+                  textareaRef.current?.focus();
+                }
+              }}
+              placeholder={isMs ? 'Nama baharu...' : 'New name...'}
+              className="w-32 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code focus:outline-none focus:border-violet-500"
+            />
+            <span className="px-1.5 py-0.5 rounded bg-slate-500/15 font-mono-code text-[10.5px] text-slate-400 shrink-0">
+              {renameOccurrenceCount}×
+            </span>
+            <label className="inline-flex items-center gap-1 text-[11px] text-slate-400 cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={renameAllFiles}
+                onChange={(e) => setRenameAllFiles(e.target.checked)}
+                className="accent-violet-500"
+              />
+              <span>{isMs ? 'Semua tab' : 'All tabs'}</span>
+            </label>
+            <button
+              type="button"
+              onClick={handleRenameSymbol}
+              className="h-7 px-2.5 rounded bg-violet-600 hover:bg-violet-500 text-white font-semibold cursor-pointer shrink-0"
+            >
+              {isMs ? 'Tukar Nama' : 'Rename'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowRefactorBar(false);
+                textareaRef.current?.focus();
+              }}
+              className="ml-auto h-7 w-7 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800/70 text-slate-400 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            <input
+              type="text"
+              value={extractNameDraft}
+              onChange={(e) => setExtractNameDraft(e.target.value)}
+              placeholder="helperTask"
+              title={isMs ? 'Nama fungsi / pemalar untuk ekstrak' : 'Function / const name'}
+              className="w-28 h-6 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-[11px] shrink-0"
+            />
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const ta = textareaRef.current;
+                const s = ta?.selectionStart ?? selectionRange.start;
+                const en = ta?.selectionEnd ?? selectionRange.end;
+                const res = extractSelectionToFunction(
+                  code,
+                  s,
+                  en,
+                  extractNameDraft.trim() || 'helperTask',
+                  isPython
+                );
+                if (!res) {
+                  showRefactorNotice(
+                    isMs
+                      ? 'Pilih baris kod dan pastikan nama fungsi sah.'
+                      : 'Select code lines and provide a valid function name.'
+                  );
+                  return;
+                }
+                applyCodeUpdate(res.nextCode, res.nextCursor);
+                showRefactorNotice(
+                  isMs
+                    ? `Diekstrak ke fungsi "${extractNameDraft.trim() || 'helperTask'}".`
+                    : `Extracted to function "${extractNameDraft.trim() || 'helperTask'}".`
+                );
+                ta?.focus();
+              }}
+              className="h-6 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] hover:border-violet-500 text-[11px] font-medium shrink-0 cursor-pointer"
+            >
+              {isMs ? 'Ekstrak Fungsi' : 'Extract Function'}
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const ta = textareaRef.current;
+                const s = ta?.selectionStart ?? selectionRange.start;
+                const en = ta?.selectionEnd ?? selectionRange.end;
+                const res = extractSelectionToConstant(
+                  code,
+                  s,
+                  en,
+                  extractNameDraft.trim() || 'CONST_VAL',
+                  'const',
+                  isPython
+                );
+                if (!res) {
+                  showRefactorNotice(
+                    isMs
+                      ? 'Pilih nilai/ungkapan terlebih dahulu untuk ekstrak const.'
+                      : 'Select a value/expression first to extract const.'
+                  );
+                  return;
+                }
+                applyCodeUpdate(res.nextCode, res.nextCursor);
+                showRefactorNotice(
+                  isMs ? 'Pemalar const berjaya diekstrak.' : 'Extracted constant.'
+                );
+                ta?.focus();
+              }}
+              className="h-6 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] hover:border-violet-500 text-[11px] font-medium shrink-0 cursor-pointer"
+            >
+              {isMs ? 'Ekstrak const' : 'Extract const'}
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const ta = textareaRef.current;
+                const s = ta?.selectionStart ?? selectionRange.start;
+                const en = ta?.selectionEnd ?? selectionRange.end;
+                const res = wrapSelectionWithBlock(code, s, en, 'if');
+                applyCodeUpdate(res.nextCode, res.nextCursor);
+                ta?.focus();
+              }}
+              className="h-6 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] hover:border-violet-500 text-[11px] font-mono-code shrink-0 cursor-pointer"
+            >
+              Wrap if
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const ta = textareaRef.current;
+                const s = ta?.selectionStart ?? selectionRange.start;
+                const en = ta?.selectionEnd ?? selectionRange.end;
+                const res = wrapSelectionWithBlock(code, s, en, 'for');
+                applyCodeUpdate(res.nextCode, res.nextCursor);
+                ta?.focus();
+              }}
+              className="h-6 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] hover:border-violet-500 text-[11px] font-mono-code shrink-0 cursor-pointer"
+            >
+              Wrap for
+            </button>
+            {!isPython && (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  const res = toggleDefineConstOnCurrentLine(code, cursorPos);
+                  if (!res) {
+                    showRefactorNotice(
+                      isMs
+                        ? 'Letak kursor pada baris #define atau const untuk tukar.'
+                        : 'Place cursor on a #define or const line to convert.'
+                    );
+                    return;
+                  }
+                  applyCodeUpdate(res.nextCode, res.nextCursor);
+                  textareaRef.current?.focus();
+                }}
+                className="h-6 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] hover:border-violet-500 text-[11px] font-mono-code shrink-0 cursor-pointer"
+              >
+                #define ↔ const
+              </button>
+            )}
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const ta = textareaRef.current;
+                const s = ta?.selectionStart ?? selectionRange.start;
+                const en = ta?.selectionEnd ?? selectionRange.end;
+                const sym = getSymbolAtCursor(code, s, en)?.symbol || 'val';
+                const nlIdx = code.indexOf('\n', en);
+                const insertAt = nlIdx === -1 ? code.length : nlIdx;
+                const lineStart = code.lastIndexOf('\n', s - 1) + 1;
+                const indent = code.slice(lineStart, s).match(/^(\s*)/)?.[1] ?? '';
+                const stmt = isPython
+                  ? `\n${indent}print("${sym}:", ${sym})`
+                  : `\n${indent}Serial.printf("${sym}: %d\\n", (int)${sym});`;
+                const next = `${code.slice(0, insertAt)}${stmt}${code.slice(insertAt)}`;
+                applyCodeUpdate(next, insertAt + stmt.length);
+                ta?.focus();
+              }}
+              className="h-6 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] hover:border-[#00979D] text-[#00979D] text-[11px] font-mono-code shrink-0 cursor-pointer"
+            >
+              + Serial Debug
+            </button>
+
+            {refactorFeedback && (
+              <span className="text-[11px] text-emerald-400 font-medium shrink-0 ml-1">
+                {refactorFeedback}
+              </span>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Find & Replace Bar */}
@@ -1777,7 +2543,9 @@ export const CodeEditorPane: React.FC = () => {
               type="button"
               disabled={findMatches.length === 0}
               onClick={() => navigateMatch(-1)}
-              title={isMs ? 'Padanan Sebelumnya (Shift+Enter)' : 'Previous match (Shift+Enter)'}
+              title={
+                isMs ? 'Padanan Sebelumnya (Shift+Enter)' : 'Previous match (Shift+Enter)'
+              }
               className="h-7 w-7 rounded border border-[var(--ide-border-subtle)] disabled:opacity-35 flex items-center justify-center cursor-pointer"
             >
               <ChevronUp className="w-3.5 h-3.5" />
@@ -1850,7 +2618,7 @@ export const CodeEditorPane: React.FC = () => {
                     last = m.end;
                   }
                   rebuilt += code.slice(last);
-                  applyCodeUpdate(rebuilt);
+                  applyCodeUpdate(rebuilt, 0);
                 }}
                 className="h-7 px-2.5 rounded bg-[#00979D] hover:bg-[#007f85] disabled:opacity-40 text-white font-semibold cursor-pointer"
               >
@@ -1894,7 +2662,11 @@ export const CodeEditorPane: React.FC = () => {
           <button
             type="button"
             onClick={() => jumpToCodeLine(topDiagnostic.line)}
-            title={topDiagnostic.exampleFix ? `${isMs ? 'Contoh:' : 'Fix:'} ${topDiagnostic.exampleFix}` : undefined}
+            title={
+              topDiagnostic.exampleFix
+                ? `${isMs ? 'Contoh:' : 'Fix:'} ${topDiagnostic.exampleFix}`
+                : undefined
+            }
             className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
           >
             {topDiagnostic.severity === 'error' ? (
@@ -1903,7 +2675,8 @@ export const CodeEditorPane: React.FC = () => {
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             )}
             <span className="truncate">
-              {t.errorAtLine} {topDiagnostic.line}: [{topDiagnostic.title}] {topDiagnostic.message}
+              {t.errorAtLine} {topDiagnostic.line}: [{topDiagnostic.title}]{' '}
+              {topDiagnostic.message}
             </span>
           </button>
 
@@ -1938,7 +2711,6 @@ export const CodeEditorPane: React.FC = () => {
               </button>
             </div>
 
-            {/* Active Sketch Folder */}
             <div className="p-2 space-y-1 border-b border-[var(--ide-border-subtle)]">
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
                 <span className="flex items-center gap-1.5 truncate">
@@ -1973,7 +2745,6 @@ export const CodeEditorPane: React.FC = () => {
               </div>
             </div>
 
-            {/* Shared Folder Libraries (.zip + Custom Built) */}
             <div className="p-2 space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -2165,8 +2936,8 @@ export const CodeEditorPane: React.FC = () => {
           </div>
         )}
 
-        {/* Highlight Backdrop + Editable Textarea */}
-        <div className="relative flex-1 min-w-0 h-full overflow-hidden">
+        {/* Highlight Backdrop + Editable Textarea + Floating Caret Autocomplete */}
+        <div ref={editorContainerRef} className="relative flex-1 min-w-0 h-full overflow-hidden">
           <div
             ref={overlayRef}
             aria-hidden="true"
@@ -2183,6 +2954,13 @@ export const CodeEditorPane: React.FC = () => {
               const isErr = errorLineSet.has(ln);
               const isWarn = !isErr && warningLineSet.has(ln);
               const spans = highlightedLines[idx] ?? [];
+              const renderedSpans = splitLineTokensForBracketHighlight(
+                spans,
+                lineStartOffsets[idx] ?? 0,
+                matchingBracket?.activeOffset ?? null,
+                matchingBracket?.partnerOffset ?? null,
+                matchingBracket?.matched ?? true
+              );
               return (
                 <div
                   key={ln}
@@ -2197,13 +2975,24 @@ export const CodeEditorPane: React.FC = () => {
                       : ''
                   } ${isHiddenBody ? 'opacity-35' : ''}`}
                 >
-                  {spans.length === 0
+                  {renderedSpans.length === 0
                     ? ' '
-                    : spans.map((sp, sIdx) => (
-                        <span key={sIdx} className={tokenClassName(sp.type)}>
-                          {sp.text}
-                        </span>
-                      ))}
+                    : renderedSpans.map((sp, sIdx) => {
+                        const bracketCls =
+                          sp.bracketRole !== null
+                            ? sp.matched
+                              ? 'bg-teal-400/30 text-teal-950 dark:text-teal-100 font-bold rounded-[2px] shadow-[inset_0_0_0_1.5px_rgba(20,184,166,0.92)]'
+                              : 'bg-rose-500/30 text-rose-950 dark:text-rose-100 font-bold rounded-[2px] shadow-[inset_0_0_0_1.5px_rgba(244,63,94,0.95)]'
+                            : '';
+                        return (
+                          <span
+                            key={sIdx}
+                            className={`${tokenClassName(sp.type)} ${bracketCls}`.trim()}
+                          >
+                            {sp.text}
+                          </span>
+                        );
+                      })}
                 </div>
               );
             })}
@@ -2213,16 +3002,30 @@ export const CodeEditorPane: React.FC = () => {
             ref={textareaRef}
             value={code}
             onChange={(e) => {
-              setCursorPos(e.target.selectionStart ?? 0);
+              syncCursorFromTextarea(e.target as HTMLTextAreaElement);
               applyCodeUpdate(e.target.value);
             }}
-            onClick={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
-            onKeyUp={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? 0)}
+            onClick={(e) => syncCursorFromTextarea(e.target as HTMLTextAreaElement)}
+            onSelect={(e) => syncCursorFromTextarea(e.target as HTMLTextAreaElement)}
+            onKeyUp={(e) => syncCursorFromTextarea(e.target as HTMLTextAreaElement)}
             onKeyDown={(e) => {
               const ta = e.currentTarget;
-              const start = ta.selectionStart;
-              const end = ta.selectionEnd;
+              const start = ta.selectionStart ?? 0;
+              const end = ta.selectionEnd ?? start;
+              const hasSelection = end > start;
 
+              // Ctrl+/ or Cmd+/ Line Comment Toggle
+              if (
+                (e.ctrlKey || e.metaKey) &&
+                !e.altKey &&
+                (e.key === '/' || e.code === 'Slash')
+              ) {
+                e.preventDefault();
+                handleToggleLineComment();
+                return;
+              }
+
+              // Ctrl+. Quick Fix Popover
               if ((e.ctrlKey || e.metaKey) && e.key === '.') {
                 const cursorFixes = (lineDiagnosticsMap.get(cursorLine) ?? []).filter((d) =>
                   Boolean(d.autoFix)
@@ -2234,14 +3037,48 @@ export const CodeEditorPane: React.FC = () => {
                 }
               }
 
-              if ((e.ctrlKey || e.metaKey) && e.code === 'Space' && suggestionContext && suggestionContext.items.length > 0) {
+              // Ctrl+Space Force Apply Suggestion
+              if (
+                (e.ctrlKey || e.metaKey) &&
+                e.code === 'Space' &&
+                suggestionContext &&
+                suggestionContext.items.length > 0
+              ) {
                 e.preventDefault();
-                const picked = suggestionContext.items[selectedSuggestionIdx] ?? suggestionContext.items[0];
+                setPopupDismissed(false);
+                const picked =
+                  suggestionContext.items[selectedSuggestionIdx] ??
+                  suggestionContext.items[0];
                 if (picked) applySuggestionItem(picked);
                 return;
               }
 
-              if (e.altKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && suggestionContext && suggestionContext.items.length > 1) {
+              // Autocomplete Keyboard Navigation
+              if (suggestionContext && suggestionContext.items.length > 0 && !popupDismissed) {
+                const len = suggestionContext.items.length;
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setPopupDismissed(true);
+                  return;
+                }
+                if (e.key === 'ArrowDown' || (e.altKey && e.key === 'ArrowRight')) {
+                  e.preventDefault();
+                  popupNavigatedRef.current = true;
+                  setSelectedSuggestionIdx((prev) => (prev + 1) % len);
+                  return;
+                }
+                if (e.key === 'ArrowUp' || (e.altKey && e.key === 'ArrowLeft')) {
+                  e.preventDefault();
+                  popupNavigatedRef.current = true;
+                  setSelectedSuggestionIdx((prev) => (prev - 1 + len) % len);
+                  return;
+                }
+              } else if (
+                e.altKey &&
+                (e.key === 'ArrowRight' || e.key === 'ArrowLeft') &&
+                suggestionContext &&
+                suggestionContext.items.length > 1
+              ) {
                 e.preventDefault();
                 const len = suggestionContext.items.length;
                 setSelectedSuggestionIdx((prev) =>
@@ -2250,17 +3087,20 @@ export const CodeEditorPane: React.FC = () => {
                 return;
               }
 
+              // Tab / Shift+Tab
               if (e.key === 'Tab') {
                 e.preventDefault();
                 if (!e.shiftKey) {
                   const hasReplaceableToken =
-                    start === end &&
+                    !hasSelection &&
                     suggestionContext &&
                     suggestionContext.items.length > 0 &&
                     suggestionContext.replaceStart < start &&
-                    suggestionContext.triggerLabel !== (isMs ? "Simbol '{'" : "Symbol '{'");
+                    !popupDismissed;
                   if (hasReplaceableToken) {
-                    const picked = suggestionContext.items[selectedSuggestionIdx] ?? suggestionContext.items[0];
+                    const picked =
+                      suggestionContext.items[selectedSuggestionIdx] ??
+                      suggestionContext.items[0];
                     if (picked) {
                       applySuggestionItem(picked);
                       return;
@@ -2268,10 +3108,9 @@ export const CodeEditorPane: React.FC = () => {
                   }
                 }
 
-                // Multi-line Tab / Shift+Tab OR single-line Shift+Tab dedent
-                if (e.shiftKey || (end > start && code.slice(start, end).includes('\n'))) {
+                if (e.shiftKey || (hasSelection && code.slice(start, end).includes('\n'))) {
                   const blockStart = code.lastIndexOf('\n', start - 1) + 1;
-                  const rawEnd = end > start && code[end - 1] === '\n' ? end - 1 : end;
+                  const rawEnd = hasSelection && code[end - 1] === '\n' ? end - 1 : end;
                   const lineEndIdx = code.indexOf('\n', rawEnd);
                   const blockEnd = lineEndIdx === -1 ? code.length : lineEndIdx;
                   const blockLines = code.slice(blockStart, blockEnd).split('\n');
@@ -2280,7 +3119,11 @@ export const CodeEditorPane: React.FC = () => {
 
                   const updatedLines = blockLines.map((ln, lnIdx) => {
                     if (e.shiftKey) {
-                      const rm = ln.startsWith('  ') ? 2 : ln.startsWith('\t') || ln.startsWith(' ') ? 1 : 0;
+                      const rm = ln.startsWith('  ')
+                        ? 2
+                        : ln.startsWith('\t') || ln.startsWith(' ')
+                        ? 1
+                        : 0;
                       if (lnIdx === 0) firstLineDelta = -rm;
                       totalDelta -= rm;
                       return ln.slice(rm);
@@ -2290,14 +3133,12 @@ export const CodeEditorPane: React.FC = () => {
                     return `  ${ln}`;
                   });
 
-                  const next = `${code.slice(0, blockStart)}${updatedLines.join('\n')}${code.slice(blockEnd)}`;
+                  const next = `${code.slice(0, blockStart)}${updatedLines.join('\n')}${code.slice(
+                    blockEnd
+                  )}`;
                   const nextSelStart = Math.max(blockStart, start + firstLineDelta);
                   const nextSelEnd = Math.max(nextSelStart, end + totalDelta);
-                  applyCodeUpdate(next);
-                  requestAnimationFrame(() => {
-                    textareaRef.current?.setSelectionRange(nextSelStart, nextSelEnd);
-                    setCursorPos(nextSelEnd);
-                  });
+                  applyCodeUpdate(next, nextSelStart, nextSelEnd);
                   return;
                 }
 
@@ -2306,35 +3147,120 @@ export const CodeEditorPane: React.FC = () => {
                 return;
               }
 
-              // Auto-dedent closing brace '}' to align with matching opening '{'
-              if (e.key === '}' && !isPython && start === end) {
-                const lineStart = code.lastIndexOf('\n', start - 1) + 1;
-                const beforeOnLine = code.slice(lineStart, start);
-                if (/^[ \t]+$/.test(beforeOnLine)) {
+              // Empty Pair Backspace: delete both characters in (), {}, [], "", ''
+              if (e.key === 'Backspace' && !hasSelection && start > 0 && !e.ctrlKey && !e.metaKey) {
+                const pair = `${code[start - 1]}${code[start] ?? ''}`;
+                if (
+                  pair === '()' ||
+                  pair === '{}' ||
+                  pair === '[]' ||
+                  pair === '""' ||
+                  pair === "''"
+                ) {
                   e.preventDefault();
-                  let depth = 1;
-                  let targetIndent = beforeOnLine.slice(2);
-                  for (let i = lineStart - 1; i >= 0; i--) {
-                    const ch = code[i];
-                    if (ch === '}') depth++;
-                    else if (ch === '{') {
-                      depth--;
-                      if (depth === 0) {
-                        const openLineStart = code.lastIndexOf('\n', i - 1) + 1;
-                        const m = code.slice(openLineStart, i).match(/^([ \t]*)/);
-                        targetIndent = m ? m[1] : '';
-                        break;
-                      }
-                    }
-                  }
-                  const next = `${code.slice(0, lineStart)}${targetIndent}}${code.slice(end)}`;
-                  applyCodeUpdate(next, lineStart + targetIndent.length + 1);
+                  const next = `${code.slice(0, start - 1)}${code.slice(start + 1)}`;
+                  applyCodeUpdate(next, start - 1);
                   return;
                 }
               }
 
-              // Arduino IDE Smart Auto-Tab / Auto-Indent on Enter
-              if (e.key === 'Enter' && start === end) {
+              // Auto-Pair (, {, [, ", ' (with selection wrap & quote skip-over)
+              if (
+                !e.ctrlKey &&
+                !e.metaKey &&
+                !e.altKey &&
+                AUTO_PAIRS[e.key]
+              ) {
+                const closeCh = AUTO_PAIRS[e.key];
+                const isQuote = e.key === '"' || e.key === "'";
+
+                if (hasSelection) {
+                  e.preventDefault();
+                  const wrapped = `${e.key}${code.slice(start, end)}${closeCh}`;
+                  const next = `${code.slice(0, start)}${wrapped}${code.slice(end)}`;
+                  applyCodeUpdate(next, start + 1, end + 1);
+                  return;
+                }
+
+                if (isQuote && code[start] === e.key) {
+                  e.preventDefault();
+                  pendingSelectionRef.current = { start: start + 1, end: start + 1 };
+                  ta.setSelectionRange(start + 1, start + 1);
+                  setCursorPos(start + 1);
+                  setSelectionRange({ start: start + 1, end: start + 1 });
+                  return;
+                }
+
+                const prevCh = start > 0 ? code[start - 1] : '';
+                if (prevCh === '\\') {
+                  return;
+                }
+                if (e.key === "'" && /[A-Za-z0-9_]/.test(prevCh)) {
+                  return;
+                }
+
+                e.preventDefault();
+                const next = `${code.slice(0, start)}${e.key}${closeCh}${code.slice(end)}`;
+                applyCodeUpdate(next, start + 1);
+                return;
+              }
+
+              // Closer skip-over or smart brace dedent for ), }, ]
+              if (!e.ctrlKey && !e.metaKey && !e.altKey && CLOSING_BRACKETS.has(e.key) && !hasSelection) {
+                if (code[start] === e.key) {
+                  e.preventDefault();
+                  pendingSelectionRef.current = { start: start + 1, end: start + 1 };
+                  ta.setSelectionRange(start + 1, start + 1);
+                  setCursorPos(start + 1);
+                  setSelectionRange({ start: start + 1, end: start + 1 });
+                  return;
+                }
+
+                if (e.key === '}' && !isPython) {
+                  const lineStart = code.lastIndexOf('\n', start - 1) + 1;
+                  const beforeOnLine = code.slice(lineStart, start);
+                  if (/^[ \t]+$/.test(beforeOnLine)) {
+                    e.preventDefault();
+                    let depth = 1;
+                    let targetIndent = beforeOnLine.slice(2);
+                    for (let i = lineStart - 1; i >= 0; i--) {
+                      const ch = code[i];
+                      if (ch === '}') depth++;
+                      else if (ch === '{') {
+                        depth--;
+                        if (depth === 0) {
+                          const openLineStart = code.lastIndexOf('\n', i - 1) + 1;
+                          const m = code.slice(openLineStart, i).match(/^([ \t]*)/);
+                          targetIndent = m ? m[1] : '';
+                          break;
+                        }
+                      }
+                    }
+                    const next = `${code.slice(0, lineStart)}${targetIndent}}${code.slice(end)}`;
+                    applyCodeUpdate(next, lineStart + targetIndent.length + 1);
+                    return;
+                  }
+                }
+              }
+
+              // Smart Enter: accept navigated/% autocomplete OR auto-indent + auto-close {}
+              if (e.key === 'Enter' && !hasSelection) {
+                if (
+                  suggestionContext &&
+                  suggestionContext.items.length > 0 &&
+                  !popupDismissed &&
+                  (popupNavigatedRef.current || suggestionContext.triggerLabel.includes("'%'"))
+                ) {
+                  e.preventDefault();
+                  const picked =
+                    suggestionContext.items[selectedSuggestionIdx] ??
+                    suggestionContext.items[0];
+                  if (picked) {
+                    applySuggestionItem(picked);
+                    return;
+                  }
+                }
+
                 e.preventDefault();
                 const lineStart = code.lastIndexOf('\n', start - 1) + 1;
                 const currentLineText = code.slice(lineStart, start);
@@ -2342,14 +3268,26 @@ export const CodeEditorPane: React.FC = () => {
                 const baseIndent = indentMatch ? indentMatch[1] : '';
                 const trimmedLine = currentLineText.trimEnd();
                 const prevNonSpace = trimmedLine.slice(-1);
-                const nextChar = code.slice(start).trimStart()[0];
+                const afterWsMatch = code.slice(start).match(/^[ \t]*(?=\})/);
+                const nextNonWsChar = code.slice(start).trimStart()[0];
 
-                if (prevNonSpace === '{' && nextChar === '}') {
+                if (prevNonSpace === '{' && nextNonWsChar === '}') {
+                  const rightConsume = afterWsMatch ? afterWsMatch[0].length : 0;
                   const insert = `\n${baseIndent}  \n${baseIndent}`;
+                  const next = `${code.slice(0, start)}${insert}${code.slice(
+                    start + rightConsume
+                  )}`;
+                  applyCodeUpdate(next, start + 1 + baseIndent.length + 2);
+                  return;
+                }
+
+                if (!isPython && prevNonSpace === '{' && countUnclosedBraces(code) > 0) {
+                  const insert = `\n${baseIndent}  \n${baseIndent}}`;
                   const next = `${code.slice(0, start)}${insert}${code.slice(end)}`;
                   applyCodeUpdate(next, start + 1 + baseIndent.length + 2);
                   return;
                 }
+
                 const shouldIncrease =
                   prevNonSpace === '{' ||
                   (isPython && prevNonSpace === ':') ||
@@ -2371,6 +3309,61 @@ export const CodeEditorPane: React.FC = () => {
             }}
           />
 
+          {/* Floating Cursor-Anchored Autocomplete Dropdown (shows on %, #, ., keywords, Serial, etc.) */}
+          {floatingPopupCoords && suggestionContext && (
+            <div
+              style={{
+                left: `${floatingPopupCoords.left}px`,
+                top: `${floatingPopupCoords.top}px`,
+                width: `${floatingPopupCoords.width}px`,
+              }}
+              className="absolute z-30 rounded-lg border border-[#00979D]/45 bg-[var(--ide-panel-surface)]/98 shadow-2xl backdrop-blur-md overflow-hidden text-xs"
+            >
+              <div className="px-2 py-1 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] flex items-center justify-between gap-2 text-[10px] font-mono-code text-slate-400">
+                <span className="truncate font-semibold text-[#00979D]">
+                  {suggestionContext.triggerLabel}
+                </span>
+                <span className="shrink-0">↑↓ / Tab · Esc</span>
+              </div>
+              <div className="max-h-44 overflow-y-auto py-0.5">
+                {suggestionContext.items.slice(0, 8).map((sugg, sIdx) => {
+                  const active = sIdx === selectedSuggestionIdx;
+                  const badge = kindBadgeMeta(sugg.kind);
+                  return (
+                    <button
+                      key={`float_${sugg.label}_${sIdx}`}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onMouseEnter={() => setSelectedSuggestionIdx(sIdx)}
+                      onClick={() => applySuggestionItem(sugg)}
+                      className={`w-full px-2 py-1 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-[#00979D]/25 text-slate-950 dark:text-white'
+                          : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`px-1 py-0.2 rounded text-[9.5px] font-mono-code font-bold shrink-0 ${badge.cls}`}
+                        >
+                          {badge.text}
+                        </span>
+                        <span className="font-mono-code text-[11px] truncate">
+                          {sugg.label}
+                        </span>
+                      </span>
+                      {sugg.detail && (
+                        <span className="text-[10px] text-slate-400 truncate max-w-[125px] shrink-0">
+                          {sugg.detail}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Lightbulb Auto-Fix Suggestion Popover */}
           {activeQuickFixItems.length > 0 && quickFixLine !== null && (
             <div className="absolute right-3 top-2 z-30 w-[min(360px,calc(100%-24px))] rounded-lg border border-amber-500/45 bg-[var(--ide-panel-surface)]/98 shadow-2xl backdrop-blur-md p-2.5 space-y-2 text-xs">
@@ -2390,7 +3383,9 @@ export const CodeEditorPane: React.FC = () => {
                       onClick={handleApplyAllAutoFixes}
                       className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold cursor-pointer"
                     >
-                      {isMs ? `Baiki Semua (${allFileFixes.length})` : `Fix All (${allFileFixes.length})`}
+                      {isMs
+                        ? `Baiki Semua (${allFileFixes.length})`
+                        : `Fix All (${allFileFixes.length})`}
                     </button>
                   )}
                   <button
@@ -2447,9 +3442,17 @@ export const CodeEditorPane: React.FC = () => {
         </div>
       </div>
 
-      {/* Autocomplete Chips Strip (Symbol & Identifier Suggestions) */}
+      {/* Autocomplete Chips Strip (scrollable horizontally for touch & quick access) */}
       {suggestionContext && suggestionContext.items.length > 0 && (
-        <div className="shrink-0 px-2.5 py-1 bg-[var(--ide-panel-surface)] border-t border-[var(--ide-border-subtle)] flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs">
+        <div
+          onWheel={(e) => {
+            const el = e.currentTarget;
+            if (el.scrollWidth <= el.clientWidth + 2) return;
+            const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+            if (delta !== 0) el.scrollLeft += delta;
+          }}
+          className="shrink-0 px-2.5 py-1 bg-[var(--ide-panel-surface)] border-t border-[var(--ide-border-subtle)] flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs"
+        >
           <span className="text-[10.5px] font-mono-code font-semibold px-1.5 py-0.5 rounded bg-slate-500/15 text-slate-500 dark:text-slate-300 shrink-0">
             {suggestionContext.triggerLabel}
           </span>
@@ -2461,6 +3464,7 @@ export const CodeEditorPane: React.FC = () => {
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => applySuggestionItem(sugg)}
+                title={sugg.detail}
                 className={`px-2 py-0.5 rounded font-mono-code shrink-0 cursor-pointer transition-colors ${
                   isSelected
                     ? 'bg-[#00979D] text-white font-semibold'
@@ -2472,14 +3476,28 @@ export const CodeEditorPane: React.FC = () => {
             );
           })}
           <span className="ml-auto text-[10px] font-mono-code text-slate-400 shrink-0 hidden sm:inline">
-            Ctrl+Space / Alt+←→
+            Ctrl+Space / Tab
           </span>
         </div>
       )}
 
+      {/* .EXE-Only Live Offline Ollama 7B Advisor Strip */}
+      <OllamaLiveCopilotStrip
+        code={code}
+        fileName={activeFile?.name ?? 'sketch.ino'}
+        activeFileIndex={state.activeFileIndex}
+        cursorLine={cursorLine}
+        fileErrors={fileDiagnostics
+          .filter((d) => d.severity === 'error')
+          .map((d) => ({ line: d.line, message: d.message }))}
+        onApplyFixedCode={(nextCode) =>
+          applyCodeUpdate(nextCode, Math.min(cursorPos, nextCode.length))
+        }
+      />
+
       {/* Instant Hardware & Wiring Detection Strip */}
       <div className="shrink-0 bg-[var(--ide-panel-surface)] border-t border-[var(--ide-border-subtle)] text-xs">
-        <div className="px-2.5 py-1 flex items-center justify-between gap-2">
+        <div className="px-2.5 py-1 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setShowHardwareInspector((v) => !v)}
@@ -2490,9 +3508,8 @@ export const CodeEditorPane: React.FC = () => {
               {codeAnalysis.recommendedBoard.boardName}
             </span>
             <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-500/15 text-slate-600 dark:text-slate-300 shrink-0">
-              {codeAnalysis.components.length}{' '}
-              {state.lang === 'ms' ? 'komponen' : 'parts'} · {codeAnalysis.wiringSteps.length}{' '}
-              {state.lang === 'ms' ? 'wayar' : 'wires'}
+              {codeAnalysis.components.length} {isMs ? 'komponen' : 'parts'} ·{' '}
+              {codeAnalysis.wiringSteps.length} {isMs ? 'wayar' : 'wires'}
             </span>
             {showHardwareInspector ? (
               <ChevronDown className="w-3 h-3 shrink-0 opacity-70" />
@@ -2506,13 +3523,13 @@ export const CodeEditorPane: React.FC = () => {
             onClick={() => applyDetectedHardware(true)}
             className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#00979D] hover:bg-[#007f85] text-white text-[10px] font-semibold cursor-pointer"
             title={
-              state.lang === 'ms'
+              isMs
                 ? 'Tukar board & bina litar automatik mengikut kod'
                 : 'Switch board & build circuit automatically from code'
             }
           >
             <Wand2 className="w-3 h-3" />
-            <span>{state.lang === 'ms' ? 'Bina Litar' : 'Build Circuit'}</span>
+            <span>{isMs ? 'Bina Litar' : 'Build Circuit'}</span>
           </button>
         </div>
 
@@ -2520,11 +3537,11 @@ export const CodeEditorPane: React.FC = () => {
           <div className="px-3 pb-2 pt-1.5 border-t border-[var(--ide-border-subtle)] max-h-44 overflow-y-auto space-y-2 bg-slate-950/30">
             <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
               <span className="text-slate-500 dark:text-slate-400">
-                {state.lang === 'ms' ? 'Board Dikesan:' : 'Detected Board:'}{' '}
+                {isMs ? 'Board Dikesan:' : 'Detected Board:'}{' '}
                 <strong className="text-[#00979D]">{codeAnalysis.recommendedBoard.boardName}</strong>
               </span>
               <span className="text-[10px] text-slate-400">
-                {state.lang === 'ms'
+                {isMs
                   ? codeAnalysis.recommendedBoard.reasonMs
                   : codeAnalysis.recommendedBoard.reasonEn}
               </span>
@@ -2532,7 +3549,7 @@ export const CodeEditorPane: React.FC = () => {
 
             {codeAnalysis.components.length === 0 ? (
               <div className="text-[11px] text-slate-400">
-                {state.lang === 'ms'
+                {isMs
                   ? 'Taip atau tampal kod baru (contoh: DHT, OLED, TFT, LCD, Servo, LED, tone) untuk mengesan komponen & sambungan secara automatik.'
                   : 'Type or paste code (e.g., DHT, OLED, TFT, LCD, Servo, LED, tone) to detect components and wiring automatically.'}
               </div>
@@ -2552,7 +3569,7 @@ export const CodeEditorPane: React.FC = () => {
                 <div className="space-y-1">
                   <div className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                     <Cable className="w-3 h-3" />
-                    <span>{state.lang === 'ms' ? 'Panduan Sambungan Wayar' : 'Pin Wiring Guide'}</span>
+                    <span>{isMs ? 'Panduan Sambungan Wayar' : 'Pin Wiring Guide'}</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
                     {codeAnalysis.wiringSteps.map((w, idx) => (
@@ -2582,19 +3599,54 @@ export const CodeEditorPane: React.FC = () => {
         )}
       </div>
 
-      {/* Status Footer */}
-      <div className="shrink-0 px-3 py-1 bg-[var(--ide-header-surface)] border-t border-[var(--ide-border-subtle)] flex items-center justify-between text-[11px] font-mono-code text-slate-500">
-        <span>
-          {t.lineLabel} {cursorLine}, {t.colLabel} {cursorCol} · {isPython ? 'MicroPython' : 'Arduino C++'}
-        </span>
+      {/* Status Footer (scrollable horizontally if narrow) */}
+      <div className="shrink-0 px-3 py-1 bg-[var(--ide-header-surface)] border-t border-[var(--ide-border-subtle)] flex items-center justify-between gap-2 text-[11px] font-mono-code text-slate-500 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-2 shrink-0">
+          <span>
+            {t.lineLabel} {cursorLine}, {t.colLabel} {cursorCol} ·{' '}
+            {isPython ? 'MicroPython' : 'Arduino C++'}
+          </span>
+
+          {matchingBracket && (
+            <button
+              type="button"
+              onClick={jumpToMatchingBracket}
+              disabled={!matchingBracket.matched}
+              title={
+                matchingBracket.matched
+                  ? isMs
+                    ? `Pasangan ${matchingBracket.activeChar}${matchingBracket.partnerChar} di Baris ${matchingBracket.partnerLine} · Klik atau Ctrl+\\ untuk lompat`
+                    : `Pair ${matchingBracket.activeChar}${matchingBracket.partnerChar} at Line ${matchingBracket.partnerLine} · Click or Ctrl+\\ to jump`
+                  : isMs
+                  ? `Kurungan '${matchingBracket.activeChar}' tiada penutup/pembuka`
+                  : `Unmatched '${matchingBracket.activeChar}' bracket`
+              }
+              className={`px-1.5 py-0.2 rounded inline-flex items-center gap-1 text-[10px] shrink-0 ${
+                matchingBracket.matched
+                  ? 'bg-teal-500/15 text-teal-400 hover:bg-teal-500/25 cursor-pointer'
+                  : 'bg-rose-500/15 text-rose-400'
+              }`}
+            >
+              <Braces className="w-3 h-3" />
+              <span>
+                {matchingBracket.matched
+                  ? `${matchingBracket.activeChar} B${matchingBracket.activeLine} ↔ ${matchingBracket.partnerChar} B${matchingBracket.partnerLine}`
+                  : isMs
+                  ? `${matchingBracket.activeChar} tiada pasangan`
+                  : `${matchingBracket.activeChar} unmatched`}
+              </span>
+            </button>
+          )}
+        </div>
+
         <span
-          className={
+          className={`shrink-0 ${
             state.hasUnsaved
               ? 'text-amber-500 font-semibold'
               : state.autoSaveEnabled
               ? 'text-emerald-500'
               : 'text-slate-400'
-          }
+          }`}
         >
           {state.hasUnsaved
             ? t.unsaved

@@ -541,7 +541,24 @@ class CppParser {
   private isTypeStart(idx = this.pos): boolean {
     const t = this.tokens[idx];
     if (!t || t.kind !== 'ID') return false;
-    return TYPE_QUALIFIERS.has(t.value) || BASE_TYPES.has(t.value) || this.extraTypes.has(t.value);
+    const nextTok = this.tokens[idx + 1];
+    if (
+      nextTok?.kind === 'PUNC' &&
+      (nextTok.value === '.' || nextTok.value === '->' || nextTok.value === '=')
+    ) {
+      return false;
+    }
+    if (TYPE_QUALIFIERS.has(t.value) || BASE_TYPES.has(t.value)) {
+      return true;
+    }
+    if (this.extraTypes.has(t.value)) {
+      return Boolean(
+        nextTok &&
+          (nextTok.kind === 'ID' ||
+            (nextTok.kind === 'PUNC' && (nextTok.value === '*' || nextTok.value === '&')))
+      );
+    }
+    return false;
   }
 
   private parseTypeName(): string {
