@@ -240,7 +240,7 @@ const ADDITIONAL_BOARD_URLS = [
 ].join(',');
 
 let activeSeedPromise = null;
-const SEED_MARKER_FILE = '.seeded-esp32-v2';
+const SEED_MARKER_FILE = '.seeded-bundled-v3';
 
 let lastWrittenYamlKey = '';
 
@@ -283,24 +283,33 @@ function writeCleanArduinoCliYaml(dataDir, downloadsDir, userDir) {
   }
 }
 
+function hasAllBundledCoresInDir(bundledCores, targetDir) {
+  if (!bundledCores || bundledCores.length === 0) return false;
+  return bundledCores.every((id) => {
+    const [vendor, arch] = String(id).split(':');
+    return vendor && arch && hasCoreInDataDir(targetDir, vendor, arch);
+  });
+}
+
 async function syncBundledDataToManaged(onProgress) {
   if (activeSeedPromise) {
-    onProgress?.('Menyediakan data core ESP32 ke folder cache pantas...');
+    onProgress?.('Menyediakan data core terbina ke folder cache pantas...');
     return activeSeedPromise;
   }
   activeSeedPromise = (async () => {
     const bundled = getBundledArduinoDataDir();
+    const bundledCores = Array.from(scanInstalledCoresFromDisk(bundled));
     const managed = await resolveSpaceFreeDir(getManagedArduinoDataDir(), 'arduino-data');
     const downloadsDir = await resolveSpaceFreeDir(getManagedArduinoDownloadsDir(), 'arduino-downloads');
     const userDir = await resolveSpaceFreeDir(path.join(getManagedRootDir(), 'arduino-user'), 'arduino-user');
 
-    if (!hasCoreInDataDir(bundled, 'esp32', 'esp32')) return false;
-    if (hasCoreInDataDir(managed, 'esp32', 'esp32') && fs.existsSync(path.join(managed, SEED_MARKER_FILE))) {
+    if (bundledCores.length === 0) return false;
+    if (hasAllBundledCoresInDir(bundledCores, managed) && fs.existsSync(path.join(managed, SEED_MARKER_FILE))) {
       writeCleanArduinoCliYaml(managed, downloadsDir, userDir);
       return true;
     }
 
-    onProgress?.('Menyalin core ESP32 ke folder tanpa ruang (sekali sahaja)...');
+    onProgress?.(`Menyalin core terbina (${bundledCores.join(', ')}) ke folder tanpa ruang...`);
     fs.mkdirSync(managed, { recursive: true });
     if (process.platform === 'win32') {
       await new Promise((resolve) => {
@@ -312,10 +321,10 @@ async function syncBundledDataToManaged(onProgress) {
         );
       });
     }
-    if (!hasCoreInDataDir(managed, 'esp32', 'esp32')) {
+    if (!hasAllBundledCoresInDir(bundledCores, managed)) {
       fs.cpSync(bundled, managed, { recursive: true, force: true });
     }
-    if (hasCoreInDataDir(managed, 'esp32', 'esp32')) {
+    if (hasAllBundledCoresInDir(bundledCores, managed)) {
       writeCleanArduinoCliYaml(managed, downloadsDir, userDir);
       try {
         fs.writeFileSync(path.join(managed, SEED_MARKER_FILE), 'ok', 'utf8');
@@ -335,15 +344,16 @@ async function resolveArduinoCliDataDir({ requireWrite = false, onProgress } = {
   const bundled = getBundledArduinoDataDir();
   const managed = await resolveSpaceFreeDir(getManagedArduinoDataDir(), 'arduino-data');
   const systemDir = getSystemArduino15Dir();
-  const bundledHasEsp = hasCoreInDataDir(bundled, 'esp32', 'esp32');
-  const managedReady =
-    hasCoreInDataDir(managed, 'esp32', 'esp32') &&
-    (!bundledHasEsp || fs.existsSync(path.join(managed, SEED_MARKER_FILE)));
+  const bundledCores = Array.from(scanInstalledCoresFromDisk(bundled));
+  const managedHasBundled =
+    bundledCores.length > 0 &&
+    hasAllBundledCoresInDir(bundledCores, managed) &&
+    fs.existsSync(path.join(managed, SEED_MARKER_FILE));
 
-  if (managedReady) {
+  if (managedHasBundled) {
     return managed;
   }
-  if (bundledHasEsp) {
+  if (bundledCores.length > 0) {
     const bundledUnsafeOrReadonly = !isDirWritable(bundled) || /\s/.test(bundled);
     if (requireWrite || bundledUnsafeOrReadonly) {
       const ok = await syncBundledDataToManaged(onProgress);
@@ -351,10 +361,10 @@ async function resolveArduinoCliDataDir({ requireWrite = false, onProgress } = {
     }
     return bundled;
   }
-  if (hasCoreInDataDir(managed, 'esp32', 'esp32') || hasCoreInDataDir(managed, 'arduino', 'avr')) {
+  if (scanInstalledCoresFromDisk(managed).size > 0) {
     return managed;
   }
-  if (hasCoreInDataDir(systemDir, 'esp32', 'esp32')) {
+  if (hasCoreInDataDir(systemDir, 'esp32', 'esp32') || hasCoreInDataDir(systemDir, 'arduino', 'avr')) {
     return resolveSpaceFreeDir(systemDir, null);
   }
   return managed;
@@ -1852,6 +1862,9 @@ function registerIpcHandlers() {
     };
   });
 
+  const activeCoreInstallPromises = new Map();
+  const activeCoreInstallListeners = new Map();
+
   ipcMain.handle('serial:install-core', async (ev, coreId) => {
     const bin = await resolveArduinoCliBinary();
     if (!bin) {
@@ -1870,7 +1883,7 @@ function registerIpcHandlers() {
       };
     }
 
-    const sendProgress = (line) => {
+    const listener = (line) => {
       try {
         if (!ev.sender.isDestroyed()) {
           ev.sender.send('serial:core-progress', { coreId: cleanCore, line });
@@ -1880,38 +1893,70 @@ function registerIpcHandlers() {
       }
     };
 
-    // Pastikan config arduino-cli mempunyai URL board ESP32/ESP8266/RP2040
-    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true, onProgress: sendProgress });
-    const env = await buildArduinoCliEnv(dataDir);
-    await runExecFile(bin, ['config', 'init'], { timeout: 10000, env });
-    await runExecFile(
-      bin,
-      ['config', 'add', 'board_manager.additional_urls', ...ADDITIONAL_BOARD_URLS.split(',')],
-      { timeout: 10000, env }
-    );
+    let listeners = activeCoreInstallListeners.get(cleanCore);
+    if (!listeners) {
+      listeners = new Set();
+      activeCoreInstallListeners.set(cleanCore, listeners);
+    }
+    listeners.add(listener);
 
-    sendProgress(`Mengemas kini indeks board untuk ${cleanCore}...`);
-    await runSpawnStream(
-      bin,
-      ['core', 'update-index', '--additional-urls', ADDITIONAL_BOARD_URLS],
-      { timeout: 240000, env },
-      sendProgress
-    );
+    if (activeCoreInstallPromises.has(cleanCore)) {
+      listener(`Pemasangan core ${cleanCore} sedang berjalan di latar belakang...`);
+      try {
+        return await activeCoreInstallPromises.get(cleanCore);
+      } finally {
+        listeners.delete(listener);
+      }
+    }
 
-    sendProgress(`Memuat turun & memasang core ${cleanCore}...`);
-    const res = await runSpawnStream(
-      bin,
-      ['core', 'install', cleanCore, '--additional-urls', ADDITIONAL_BOARD_URLS],
-      { timeout: 1200000, env },
-      sendProgress
-    );
-    const installedCores = await listInstalledArduinoCores(bin);
-    return {
-      success: res.ok,
-      stdout: res.stdout,
-      stderr: res.stderr,
-      installedCores,
+    const broadcastProgress = (line) => {
+      for (const fn of listeners) fn(line);
     };
+
+    const installTask = (async () => {
+      // Pastikan config arduino-cli mempunyai URL board ESP32/ESP8266/RP2040
+      const dataDir = await resolveArduinoCliDataDir({ requireWrite: true, onProgress: broadcastProgress });
+      const env = await buildArduinoCliEnv(dataDir);
+      await runExecFile(bin, ['config', 'init'], { timeout: 10000, env });
+      await runExecFile(
+        bin,
+        ['config', 'add', 'board_manager.additional_urls', ...ADDITIONAL_BOARD_URLS.split(',')],
+        { timeout: 10000, env }
+      );
+
+      broadcastProgress(`Mengemas kini indeks board untuk ${cleanCore}...`);
+      await runSpawnStream(
+        bin,
+        ['core', 'update-index', '--additional-urls', ADDITIONAL_BOARD_URLS],
+        { timeout: 240000, env },
+        broadcastProgress
+      );
+
+      broadcastProgress(`Memuat turun & memasang core ${cleanCore}...`);
+      const res = await runSpawnStream(
+        bin,
+        ['core', 'install', cleanCore, '--additional-urls', ADDITIONAL_BOARD_URLS],
+        { timeout: 1200000, env },
+        broadcastProgress
+      );
+      const installedCores = await listInstalledArduinoCores(bin);
+      return {
+        success: res.ok,
+        stdout: res.stdout,
+        stderr: res.stderr,
+        installedCores,
+      };
+    })().finally(() => {
+      activeCoreInstallPromises.delete(cleanCore);
+      activeCoreInstallListeners.delete(cleanCore);
+    });
+
+    activeCoreInstallPromises.set(cleanCore, installTask);
+    try {
+      return await installTask;
+    } finally {
+      listeners.delete(listener);
+    }
   });
 
   const makeCompileProgressSender = (ev, fqbn) => (line) => {
@@ -3239,13 +3284,14 @@ function registerOllamaIpcHandlers() {
 app.whenReady().then(() => {
   registerIpcHandlers();
   createWindow();
-  // Seed bundled esp32:esp32 core into space-free writable AppData in background immediately
+  // Seed bundled cores (arduino:avr / esp32:esp32) into space-free writable AppData in background immediately
   setTimeout(() => {
     const bundled = getBundledArduinoDataDir();
     const managed = getManagedArduinoDataDir();
+    const bundledCores = Array.from(scanInstalledCoresFromDisk(bundled));
     const needsSeed =
-      hasCoreInDataDir(bundled, 'esp32', 'esp32') &&
-      (!hasCoreInDataDir(managed, 'esp32', 'esp32') || !fs.existsSync(path.join(managed, SEED_MARKER_FILE))) &&
+      bundledCores.length > 0 &&
+      (!hasAllBundledCoresInDir(bundledCores, managed) || !fs.existsSync(path.join(managed, SEED_MARKER_FILE))) &&
       (!isDirWritable(bundled) || /\s/.test(bundled));
     if (needsSeed) {
       void syncBundledDataToManaged();

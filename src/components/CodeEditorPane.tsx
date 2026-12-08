@@ -28,12 +28,14 @@ import {
   ListOrdered,
   Loader2,
   MessageSquareCode,
+  Palette,
   PanelLeft,
   Pencil,
   Plus,
   Redo2,
   Replace,
   Search,
+  Settings,
   Undo2,
   Usb,
   Wand2,
@@ -47,6 +49,7 @@ import {
 } from '../compiler/arduinoCompiler';
 import { getExpectedMainSketchFileName } from '../hardware/webSerialAndUploader';
 import { useIde } from '../state/useIdeStore';
+import { SYNTAX_THEME_OPTIONS } from '../types/models';
 import { formatArduinoCode } from './arduinoCodeFormatter';
 import {
   highlightCodeLinesWithPrism,
@@ -542,6 +545,8 @@ export const CodeEditorPane: React.FC = () => {
     runVerifyCompileAndUpload,
     setActiveModal,
     setShowHardwareUpload,
+    setSyntaxTheme,
+    setFontSize,
   } = useIde();
 
   const selectedUsbLabel = useMemo(() => {
@@ -589,6 +594,7 @@ export const CodeEditorPane: React.FC = () => {
   const [foldedStarts, setFoldedStarts] = useState<number[]>([]);
   const [showHardwareInspector, setShowHardwareInspector] = useState(false);
   const [showIdeExplorer, setShowIdeExplorer] = useState(false);
+  const [showEditorSettings, setShowEditorSettings] = useState(false);
   const [quickFixLine, setQuickFixLine] = useState<number | null>(null);
   const [formatBadge, setFormatBadge] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState<boolean>(() => {
@@ -625,6 +631,41 @@ export const CodeEditorPane: React.FC = () => {
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
+  const editorSettingsRef = useRef<HTMLDivElement | null>(null);
+  const editorSettingsBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const activeSyntaxThemeMeta = useMemo(
+    () =>
+      SYNTAX_THEME_OPTIONS.find((opt) => opt.id === state.syntaxTheme) ??
+      SYNTAX_THEME_OPTIONS[0],
+    [state.syntaxTheme]
+  );
+
+  useEffect(() => {
+    if (!showEditorSettings) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        editorSettingsRef.current &&
+        !editorSettingsRef.current.contains(target) &&
+        editorSettingsBtnRef.current &&
+        !editorSettingsBtnRef.current.contains(target)
+      ) {
+        setShowEditorSettings(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowEditorSettings(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showEditorSettings]);
 
   useEffect(() => {
     undoStackRef.current = [];
@@ -1845,7 +1886,7 @@ export const CodeEditorPane: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-[var(--syntax-editor-bg)] overflow-hidden">
+    <div className="relative flex-1 min-h-0 flex flex-col bg-[var(--syntax-editor-bg)] overflow-hidden">
       {/* Arduino IDE 2.x Classic Toolbar Strip (horizontally scrollable on narrow panes) */}
       <div
         onWheel={(e) => {
@@ -1943,8 +1984,189 @@ export const CodeEditorPane: React.FC = () => {
             <BookOpen className="w-3.5 h-3.5 text-[#00979D]" />
             <span className="hidden sm:inline">Libraries</span>
           </button>
+
+          <button
+            ref={editorSettingsBtnRef}
+            type="button"
+            onClick={() => setShowEditorSettings((v) => !v)}
+            aria-expanded={showEditorSettings}
+            aria-label={isMs ? 'Tetapan Editor & Tema Sintaks' : 'Editor Settings & Syntax Theme'}
+            title={
+              isMs
+                ? `Tetapan Editor · Tema: ${activeSyntaxThemeMeta.labelMs}`
+                : `Editor Settings · Theme: ${activeSyntaxThemeMeta.labelEn}`
+            }
+            className={`h-7 px-2 rounded border flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+              showEditorSettings
+                ? 'bg-[#00979D] border-[#00979D] text-white'
+                : 'border-[var(--ide-border-subtle)] hover:border-[#00979D]/60 text-slate-600 dark:text-slate-300 hover:text-[#00979D]'
+            }`}
+          >
+            <Palette className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden md:inline truncate max-w-[96px]">
+              {isMs ? activeSyntaxThemeMeta.labelMs : activeSyntaxThemeMeta.labelEn}
+            </span>
+            <Settings className="w-3 h-3 opacity-75 shrink-0" />
+          </button>
         </div>
       </div>
+
+      {/* Editor Settings & Syntax Highlighting Theme Switcher Popover */}
+      {showEditorSettings && (
+        <div
+          ref={editorSettingsRef}
+          role="dialog"
+          aria-label={isMs ? 'Tetapan Editor Kod' : 'Code Editor Settings'}
+          className="absolute top-10 right-2.5 z-40 w-[min(420px,calc(100%-20px))] max-h-[calc(100%-52px)] overflow-y-auto rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-2xl p-3 space-y-3 text-xs"
+        >
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--ide-border-subtle)]">
+            <div className="flex items-center gap-2 min-w-0">
+              <Palette className="w-4 h-4 text-[#00979D] shrink-0" />
+              <div className="min-w-0">
+                <div className="font-bold text-xs leading-tight">
+                  {isMs ? 'Tetapan Editor & Tema Sintaks' : 'Editor Settings & Syntax Theme'}
+                </div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
+                  {isMs ? 'Aktif:' : 'Active:'}{' '}
+                  <span className="font-mono-code font-semibold text-[#00979D]">
+                    {isMs ? activeSyntaxThemeMeta.labelMs : activeSyntaxThemeMeta.labelEn}
+                  </span>
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowEditorSettings(false)}
+              aria-label={t.close}
+              className="h-7 w-7 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800/70 text-slate-500 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+              {isMs ? 'Tema Penyerlahan Sintaks' : 'Syntax Highlighting Theme'}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {SYNTAX_THEME_OPTIONS.map((opt) => {
+                const active = state.syntaxTheme === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSyntaxTheme(opt.id)}
+                    className={`text-left rounded-lg border p-2 transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#00979D] ring-1 ring-[#00979D]/40 bg-[#00979D]/10'
+                        : 'border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-[#00979D]/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5 mb-1">
+                      <span className="text-[11px] font-semibold truncate">
+                        {isMs ? opt.labelMs : opt.labelEn}
+                      </span>
+                      {active ? (
+                        <span className="w-4 h-4 rounded-full bg-[#00979D] text-white flex items-center justify-center shrink-0">
+                          <Check className="w-2.5 h-2.5" />
+                        </span>
+                      ) : (
+                        <span className="flex items-center gap-0.5 shrink-0">
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: opt.keywordHex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: opt.functionHex }}
+                          />
+                          <span
+                            className="w-2 h-2 rounded-full"
+                            style={{ backgroundColor: opt.stringHex }}
+                          />
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      data-syntax-theme={opt.id}
+                      className="rounded border border-slate-500/25 bg-[var(--syntax-editor-bg)] text-[var(--syntax-editor-text)] px-2 py-1 font-mono-code text-[10px] leading-snug overflow-hidden"
+                    >
+                      <div className="truncate">
+                        <span className="text-[var(--prism-keyword)] font-semibold">void </span>
+                        <span className="text-[var(--prism-function)]">loop</span>
+                        <span className="text-[var(--prism-operator)]">() {'{ '}</span>
+                        <span className="text-[var(--prism-function)]">delay</span>
+                        <span className="text-[var(--prism-operator)]">(</span>
+                        <span className="text-[var(--prism-number)]">500</span>
+                        <span className="text-[var(--prism-operator)]">); {'}'}</span>
+                      </div>
+                      <div className="truncate">
+                        <span className="text-[var(--prism-string)]">&quot;Arduino&quot;</span>
+                        <span className="text-[var(--prism-comment)] italic"> // LED</span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-[var(--ide-border-subtle)] flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-500">
+                {isMs ? 'Saiz Fon:' : 'Font Size:'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setFontSize(Math.max(11, state.fontSize - 1))}
+                disabled={state.fontSize <= 11}
+                className="h-6 w-6 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] disabled:opacity-40 font-mono-code font-bold cursor-pointer"
+                aria-label={isMs ? 'Kecilkan fon' : 'Decrease font size'}
+              >
+                -
+              </button>
+              <span className="w-10 text-center font-mono-code text-[11px] font-semibold tabular-nums">
+                {state.fontSize}px
+              </span>
+              <button
+                type="button"
+                onClick={() => setFontSize(Math.min(22, state.fontSize + 1))}
+                disabled={state.fontSize >= 22}
+                className="h-6 w-6 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] disabled:opacity-40 font-mono-code font-bold cursor-pointer"
+                aria-label={isMs ? 'Besarkan fon' : 'Increase font size'}
+              >
+                +
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowLineNumbers((prev) => {
+                  const next = !prev;
+                  try {
+                    localStorage.setItem('arduinosim_line_numbers', String(next));
+                  } catch {
+                    // ignore storage errors
+                  }
+                  return next;
+                });
+              }}
+              aria-pressed={showLineNumbers}
+              className={`h-7 px-2.5 rounded-lg border flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                showLineNumbers
+                  ? 'border-[#00979D] bg-[#00979D]/15 text-[#00979D]'
+                  : 'border-[var(--ide-border-subtle)] text-slate-500 hover:border-[#00979D]/60'
+              }`}
+            >
+              <ListOrdered className="w-3.5 h-3.5" />
+              <span>{isMs ? 'Nombor Baris' : 'Line Numbers'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* File Tabs + Undo/Redo/Comment/Refactor/Tab/Format/Lines/Find (scrollable horizontally) */}
       <div className="shrink-0 flex items-center gap-1 px-2 py-0.5 bg-[var(--ide-panel-surface)] border-b border-[var(--ide-border-subtle)]">

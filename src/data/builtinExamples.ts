@@ -31,7 +31,7 @@ export const BUILTIN_EXAMPLES: BuiltInExample[] = [
   {
     id: 'blink',
     titleMs: 'Blink (LED Berkelip)',
-    titleEn: 'Blink (LED Flash)',
+    titleEn: 'Blink',
     descriptionMs: 'Mengkelipkan LED terbina dan LED merah pada pin 13 setiap 500ms.',
     descriptionEn: 'Blinks the built-in LED and external red LED on pin 13 every 500ms.',
     boardId: 'uno',
@@ -86,6 +86,90 @@ void loop() {
         { id: 'w1', fromRef: 'board:13', toRef: 'bb:I_8', color: '#ef4444' },
         { id: 'w2', fromRef: 'bb:I_12', toRef: 'bb:BN_12', color: '#1e293b' },
         { id: 'w3', fromRef: 'bb:BN_2', toRef: 'board:GND', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'button_debounce',
+    titleMs: 'Button Debounce (Nyah-lantun)',
+    titleEn: 'Button Debounce',
+    descriptionMs: 'Menukar LED pada pin 13 dengan stabil menggunakan nyah-lantun millis() pada butang pin 2.',
+    descriptionEn: 'Cleanly toggles an LED on pin 13 using millis() software debounce for a pin 2 pushbutton.',
+    boardId: 'uno',
+    boardIds: [...ARDUINO_AVR_COMMON, 'due'],
+    family: 'arduino',
+    files: [
+      {
+        name: 'ButtonDebounce.ino',
+        content: `// Starter Arduino: Button Debounce dengan millis()
+const int BTN_PIN = 2;
+const int LED_PIN = 13;
+const unsigned long DEBOUNCE_MS = 50;
+
+int ledState = LOW;
+int buttonState = HIGH;
+int lastButtonState = HIGH;
+unsigned long lastDebounceTime = 0;
+
+void setup() {
+  pinMode(BTN_PIN, INPUT_PULLUP);
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, ledState);
+  Serial.begin(9600);
+  Serial.println("Button Debounce ready!");
+}
+
+void loop() {
+  int reading = digitalRead(BTN_PIN);
+
+  if (reading != lastButtonState) {
+    lastDebounceTime = millis();
+  }
+
+  if ((millis() - lastDebounceTime) > DEBOUNCE_MS) {
+    if (reading != buttonState) {
+      buttonState = reading;
+      if (buttonState == LOW) {
+        ledState = !ledState;
+        digitalWrite(LED_PIN, ledState);
+        Serial.println(ledState == HIGH ? "LED: ON" : "LED: OFF");
+      }
+    }
+  }
+
+  lastButtonState = reading;
+  delay(10);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        {
+          instanceId: 'comp_btn_debounce',
+          defId: 'pushbutton',
+          x: 366,
+          y: 436,
+          rotation: 0,
+          params: { activeLow: true },
+          runtimeState: defaultRuntimeState({ activeLow: true }),
+        },
+        {
+          instanceId: 'comp_led_debounce',
+          defId: 'led_green',
+          x: 522,
+          y: 426,
+          rotation: 0,
+          params: { color: '#22c55e', forwardVoltage: 2.1 },
+          runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }),
+        },
+      ],
+      wires: [
+        { id: 'wdb1', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wdb2', fromRef: 'board:2', toRef: 'bb:C_6', color: '#3b82f6' },
+        { id: 'wdb3', fromRef: 'bb:I_6', toRef: 'bb:BN_6', color: '#1e293b' },
+        { id: 'wdb4', fromRef: 'board:13', toRef: 'bb:I_16', color: '#22c55e' },
+        { id: 'wdb5', fromRef: 'bb:I_17', toRef: 'bb:BN_17', color: '#1e293b' },
       ],
     },
   },
@@ -208,8 +292,8 @@ void loop() {
   },
   {
     id: 'read_analog',
-    titleMs: 'ReadAnalog (Potensiometer)',
-    titleEn: 'ReadAnalog (Potentiometer)',
+    titleMs: 'Analog Read (Potensiometer)',
+    titleEn: 'Analog Read',
     descriptionMs: 'Membaca nilai analog A0 daripada potensiometer dan memaparkan ke Serial Plotter.',
     descriptionEn: 'Reads A0 analog value from potentiometer and streams to Serial Plotter.',
     boardId: 'uno',

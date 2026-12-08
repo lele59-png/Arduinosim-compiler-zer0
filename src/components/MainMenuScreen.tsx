@@ -59,6 +59,7 @@ import { EditorAndAutoSaveSettings } from './EditorAndAutoSaveSettings';
 
 const POPULAR_TEMPLATE_IDS = [
   'blink',
+  'button_debounce',
   'read_analog',
   'fade',
   'button_pullup',
@@ -67,6 +68,8 @@ const POPULAR_TEMPLATE_IDS = [
   'ultrasonic_distance',
   'esp32_devkit_pwm_blink',
 ];
+
+const BEGINNER_STARTER_IDS = new Set(['blink', 'button_debounce', 'read_analog']);
 
 const DEFAULT_PLUGIN_JSON = `{
   "id": "custom_uv_sensor",
@@ -161,12 +164,31 @@ export const MainMenuScreen: React.FC = () => {
     []
   );
 
+  const selectedTemplate = useMemo(
+    () =>
+      selectedTemplateId === 'BLANK'
+        ? null
+        : popularTemplates.find((ex) => ex.id === selectedTemplateId) ?? null,
+    [popularTemplates, selectedTemplateId]
+  );
+
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const listMenuContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setNewBoardId(state.selectedBoardId);
   }, [state.selectedBoardId]);
+
+  useEffect(() => {
+    if (!createModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCreateModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [createModalOpen]);
 
   useEffect(() => {
     if (!openRowMenuId) return;
@@ -899,9 +921,19 @@ export const MainMenuScreen: React.FC = () => {
                     </p>
                     <p className="text-xs text-slate-500">
                       {isMs
-                        ? 'Tekan + Create di bawah kanan untuk mencipta fail simulator baharu atau buka daripada Example.'
-                        : 'Tap + Create at the bottom right to create a new simulator file or start from Examples.'}
+                        ? 'Tekan Projek Baharu untuk mencipta projek Arduino daripada templat permulaan atau buka Example.'
+                        : 'Tap New Project to start from a beginner Arduino template or open Examples.'}
                     </p>
+                    <div className="pt-2 flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => setCreateModalOpen(true)}
+                        className="h-9 px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>{isMs ? 'Projek Baharu' : 'New Project'}</span>
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -2285,7 +2317,7 @@ export const MainMenuScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* Floating "+ Create" Button (VoltSim style, visible on FILES view) */}
+      {/* Floating "+ New Project" Button (visible on FILES view) */}
       {state.mainMenuSection === 'FILES' && (
         <button
           type="button"
@@ -2293,7 +2325,7 @@ export const MainMenuScreen: React.FC = () => {
           className="fixed right-4 bottom-[calc(4.25rem+env(safe-area-inset-bottom,0px))] z-20 h-11 px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-semibold shadow-xl flex items-center gap-2 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          <span>{isMs ? 'Create' : 'Create'}</span>
+          <span>{isMs ? 'Projek Baharu' : 'New Project'}</span>
         </button>
       )}
 
@@ -2341,27 +2373,39 @@ export const MainMenuScreen: React.FC = () => {
         })}
       </nav>
 
-      {/* "+ Create" Modal: New Simulator Project / Choose Board / Import File */}
+      {/* "New Project" Modal: Starter Templates, Board Selection & Import */}
       {createModalOpen && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-project-dialog-title"
           className="fixed inset-0 z-50 bg-slate-950/65 flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setCreateModalOpen(false)}
         >
           <div
-            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] p-5 shadow-2xl space-y-4"
+            className="w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] p-5 shadow-2xl space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Cpu className="w-5 h-5 text-[var(--ide-accent)]" />
-                <h2 className="font-bold text-base">
-                  {isMs ? 'Cipta Simulator Baharu' : 'Create New Simulator'}
-                </h2>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-teal-500/15 text-[var(--ide-accent)] flex items-center justify-center shrink-0">
+                  <Cpu className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2 id="new-project-dialog-title" className="font-bold text-base leading-tight">
+                    {isMs ? 'Projek Baharu' : 'New Project'}
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {isMs
+                      ? 'Pilih templat permulaan Arduino atau mulakan projek kosong'
+                      : 'Choose an Arduino starter template or begin with a blank sketch'}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setCreateModalOpen(false)}
-                className="h-8 w-8 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800/70 flex items-center justify-center cursor-pointer"
+                className="h-8 w-8 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800/70 flex items-center justify-center cursor-pointer shrink-0"
                 aria-label={t.close}
               >
                 <X className="w-4 h-4" />
@@ -2369,89 +2413,155 @@ export const MainMenuScreen: React.FC = () => {
             </div>
 
             <div className="space-y-3">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold">
-                  {isMs ? 'Nama Fail Simulator' : 'Simulator Project Name'}
-                </label>
-                <input
-                  type="text"
-                  autoFocus
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleCreateSimulator();
-                  }}
-                  placeholder={isMs ? 'cth: Projek_Sensor_LCD' : 'e.g. Sensor_LCD_Lab'}
-                  className="w-full h-10 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs"
-                />
-              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label htmlFor="new-project-name" className="text-xs font-semibold">
+                    {isMs ? 'Nama Projek' : 'Project Name'}
+                  </label>
+                  <input
+                    id="new-project-name"
+                    type="text"
+                    autoFocus
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleCreateSimulator();
+                    }}
+                    placeholder={
+                      selectedTemplate
+                        ? selectedTemplate.files[0]?.name.replace(/\.ino$/i, '') || 'Arduino_Starter'
+                        : isMs
+                        ? 'cth: Projek_Arduino_Saya'
+                        : 'e.g. My_Arduino_Project'
+                    }
+                    className="w-full h-10 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs"
+                  />
+                </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-semibold">
-                  {isMs ? 'Pilih Board Mikropengawal' : 'Select Microcontroller Board'}
-                </label>
-                <select
-                  value={newBoardId}
-                  onChange={(e) => setNewBoardId(e.target.value)}
-                  className="w-full h-10 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
-                >
-                  {state.boards.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name} ({b.mcu})
-                    </option>
-                  ))}
-                </select>
+                <div className="space-y-1">
+                  <label htmlFor="new-project-board" className="text-xs font-semibold">
+                    {isMs ? 'Board Mikropengawal' : 'Target Board'}
+                  </label>
+                  <select
+                    id="new-project-board"
+                    value={newBoardId}
+                    onChange={(e) => setNewBoardId(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
+                  >
+                    {state.boards.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.mcu})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold">
-                  {isMs ? 'Templat Permulaan' : 'Project Template'}
-                </label>
-                <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold">
+                    {isMs ? 'Templat Permulaan' : 'Starter Templates'}
+                  </label>
+                  <span className="text-[11px] font-mono-code text-slate-500">
+                    {popularTemplates.length + 1} {isMs ? 'pilihan' : 'templates'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-0.5">
                   <button
                     type="button"
                     onClick={() => setSelectedTemplateId('BLANK')}
-                    className={`p-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                    className={`p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
                       selectedTemplateId === 'BLANK'
-                        ? 'border-teal-500 bg-teal-500/15'
+                        ? 'border-teal-500 bg-teal-500/15 ring-1 ring-teal-500/30'
                         : 'border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-slate-400'
                     }`}
                   >
-                    <div className="text-[11px] font-bold">
-                      {isMs ? 'Projek Kosong' : 'Blank Sketch'}
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-bold">
+                        {isMs ? 'Projek Kosong' : 'Blank Sketch'}
+                      </span>
+                      <span className="text-[10px] font-mono-code text-slate-500">
+                        .ino
+                      </span>
                     </div>
-                    <div className="text-[10px] text-slate-500 truncate">
-                      {isMs ? 'setup() & loop() asas' : 'Minimal setup() & loop()'}
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5 leading-snug">
+                      {isMs
+                        ? 'Struktur asas setup() & loop() tanpa litar pra-pasang.'
+                        : 'Minimal setup() & loop() boilerplate with empty breadboard.'}
                     </div>
                   </button>
 
                   {popularTemplates.map((tpl) => {
                     const active = selectedTemplateId === tpl.id;
+                    const isBeginnerStarter = BEGINNER_STARTER_IDS.has(tpl.id);
                     return (
                       <button
                         key={tpl.id}
                         type="button"
                         onClick={() => {
                           setSelectedTemplateId(tpl.id);
-                          setNewBoardId(tpl.boardId);
+                          const supportsCurrentBoard =
+                            tpl.boardId === newBoardId || tpl.boardIds.includes(newBoardId);
+                          if (!supportsCurrentBoard) {
+                            setNewBoardId(tpl.boardId);
+                          }
                         }}
-                        className={`p-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                        className={`p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
                           active
-                            ? 'border-teal-500 bg-teal-500/15'
+                            ? 'border-teal-500 bg-teal-500/15 ring-1 ring-teal-500/30'
                             : 'border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-slate-400'
                         }`}
                       >
-                        <div className="text-[11px] font-bold truncate">
-                          {isMs ? tpl.titleMs : tpl.titleEn}
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-xs font-bold truncate">
+                            {isMs ? tpl.titleMs : tpl.titleEn}
+                          </span>
+                          {isBeginnerStarter && (
+                            <span className="px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-600 dark:text-teal-300 text-[9.5px] font-semibold shrink-0">
+                              {isMs ? 'Asas' : 'Starter'}
+                            </span>
+                          )}
                         </div>
-                        <div className="text-[10px] text-slate-500 truncate font-mono-code">
-                          {tpl.circuit.components.length} {isMs ? 'komponen' : 'parts'}
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-0.5 leading-snug">
+                          {isMs ? tpl.descriptionMs : tpl.descriptionEn}
+                        </div>
+                        <div className="mt-1.5 text-[10px] text-slate-500 font-mono-code flex items-center justify-between">
+                          <span>
+                            {tpl.circuit.components.length} {isMs ? 'komponen' : 'parts'} ·{' '}
+                            {tpl.circuit.wires.length} {isMs ? 'wayar' : 'wires'}
+                          </span>
+                          <span>{tpl.files[0]?.name}</span>
                         </div>
                       </button>
                     );
                   })}
                 </div>
               </div>
+
+              {selectedTemplate && (
+                <div className="rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] p-2.5 flex items-center gap-3">
+                  <div className="w-20 h-14 rounded-lg overflow-hidden border border-[var(--ide-border-subtle)] bg-slate-900 shrink-0">
+                    <CircuitThumbnailSvg
+                      boardId={newBoardId}
+                      components={selectedTemplate.circuit.components}
+                      wires={selectedTemplate.circuit.wires}
+                      sketchName={isMs ? selectedTemplate.titleMs : selectedTemplate.titleEn}
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="text-xs font-bold truncate">
+                      {isMs ? selectedTemplate.titleMs : selectedTemplate.titleEn} ·{' '}
+                      <span className="font-mono-code font-normal text-slate-500">
+                        {resolveBoardName(newBoardId)}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-snug">
+                      {isMs ? selectedTemplate.descriptionMs : selectedTemplate.descriptionEn}
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="space-y-2 pt-1">
@@ -2461,7 +2571,7 @@ export const MainMenuScreen: React.FC = () => {
                 className="w-full h-10 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>{isMs ? 'Cipta & Buka Simulator' : 'Create & Open Simulator'}</span>
+                <span>{isMs ? 'Cipta & Buka Projek' : 'Create Project'}</span>
               </button>
 
               <div className="grid grid-cols-2 gap-2">
@@ -2483,7 +2593,7 @@ export const MainMenuScreen: React.FC = () => {
                   className="h-9 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <BookOpen className="w-3.5 h-3.5" />
-                  <span>{isMs ? 'Pilih Example' : 'Pick Example'}</span>
+                  <span>{isMs ? 'Semua Contoh' : 'All Examples'}</span>
                 </button>
               </div>
             </div>

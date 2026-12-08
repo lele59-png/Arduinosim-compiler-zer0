@@ -3,6 +3,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root,
+:root[data-syntax-theme="DEFAULT"],
 [data-syntax-theme="DEFAULT"] {
   --ide-app-bg: #f1f5f9;
   --ide-panel-surface: #ffffff;
@@ -31,6 +32,7 @@
 }
 
 :root.dark,
+:root.dark[data-syntax-theme="DEFAULT"],
 .dark [data-syntax-theme="DEFAULT"] {
   --ide-app-bg: #0b111c;
   --ide-panel-surface: #111927;
@@ -58,6 +60,7 @@
 }
 
 :root.theme-black-red,
+:root.theme-black-red[data-syntax-theme="DEFAULT"],
 .theme-black-red [data-syntax-theme="DEFAULT"] {
   --ide-app-bg: #09090b;
   --ide-panel-surface: #121216;
@@ -84,6 +87,9 @@
   --prism-operator: #a1a1aa;
 }
 
+:root[data-syntax-theme="MONOKAI"],
+:root.dark[data-syntax-theme="MONOKAI"],
+:root.theme-black-red[data-syntax-theme="MONOKAI"],
 [data-syntax-theme="MONOKAI"] {
   --syntax-editor-bg: #272822;
   --syntax-editor-text: #f8f8f2;
@@ -100,6 +106,9 @@
   --prism-operator: #f92672;
 }
 
+:root[data-syntax-theme="DRACULA"],
+:root.dark[data-syntax-theme="DRACULA"],
+:root.theme-black-red[data-syntax-theme="DRACULA"],
 [data-syntax-theme="DRACULA"] {
   --syntax-editor-bg: #282a36;
   --syntax-editor-text: #f8f8f2;
@@ -116,6 +125,9 @@
   --prism-operator: #ff79c6;
 }
 
+:root[data-syntax-theme="SOLARIZED_DARK"],
+:root.dark[data-syntax-theme="SOLARIZED_DARK"],
+:root.theme-black-red[data-syntax-theme="SOLARIZED_DARK"],
 [data-syntax-theme="SOLARIZED_DARK"] {
   --syntax-editor-bg: #002b36;
   --syntax-editor-text: #93a1a1;
@@ -132,6 +144,9 @@
   --prism-operator: #93a1a1;
 }
 
+:root[data-syntax-theme="SOLARIZED_LIGHT"],
+:root.dark[data-syntax-theme="SOLARIZED_LIGHT"],
+:root.theme-black-red[data-syntax-theme="SOLARIZED_LIGHT"],
 [data-syntax-theme="SOLARIZED_LIGHT"] {
   --syntax-editor-bg: #fdf6e3;
   --syntax-editor-text: #586e75;
@@ -148,6 +163,9 @@
   --prism-operator: #657b83;
 }
 
+:root[data-syntax-theme="NORD"],
+:root.dark[data-syntax-theme="NORD"],
+:root.theme-black-red[data-syntax-theme="NORD"],
 [data-syntax-theme="NORD"] {
   --syntax-editor-bg: #2e3440;
   --syntax-editor-text: #eceff4;
@@ -164,6 +182,9 @@
   --prism-operator: #81a1c1;
 }
 
+:root[data-syntax-theme="ONE_DARK"],
+:root.dark[data-syntax-theme="ONE_DARK"],
+:root.theme-black-red[data-syntax-theme="ONE_DARK"],
 [data-syntax-theme="ONE_DARK"] {
   --syntax-editor-bg: #282c34;
   --syntax-editor-text: #abb2bf;

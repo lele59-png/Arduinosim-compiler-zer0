@@ -380,7 +380,7 @@ jobs:
           rm -f arduino-cli.zip build/bin/LICENSE.txt
           ls -lh build/bin/arduino-cli.exe
 
-      - name: Pasang sedia core ESP32 & AVR dalam installer Windows
+      - name: Pasang sedia core AVR dalam installer Windows (kekal saiz selamat NSIS)
         run: |
           WIN_ROOT="$(pwd -W)"
           export ARDUINO_DIRECTORIES_DATA="${WIN_ROOT}/build/bin/arduino-data"
@@ -395,24 +395,25 @@ jobs:
             "https://arduino.esp8266.com/stable/package_esp8266com_index.json" \
             "https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json"
 
+          # Nota: Jangan bundel esp32:esp32 (>3 GB) dalam installer NSIS kerana NSIS mempunyai had 2 GB
+          # yang menyebabkan ralat "Installer integrity check has failed". ESP32 dipasang automatik pada pelancaran pertama.
           OK=0
           for i in 1 2 3; do
-            if ./build/bin/arduino-cli.exe core update-index --additional-urls "$URLS" \
-              && ./build/bin/arduino-cli.exe core install arduino:avr \
-              && ./build/bin/arduino-cli.exe core install esp32:esp32 --additional-urls "$URLS"; then
+            if ./build/bin/arduino-cli.exe core update-index \
+              && ./build/bin/arduino-cli.exe core install arduino:avr; then
               OK=1
               break
             fi
-            echo "Percubaan $i memasang core esp32:esp32 gagal. Cuba semula dalam 15 saat..."
+            echo "Percubaan $i memasang core arduino:avr gagal. Cuba semula dalam 15 saat..."
             sleep 15
           done
-          [ "$OK" = "1" ] || { echo "GAGAL memasang core esp32:esp32 ke dalam bundel Windows."; exit 1; }
+          [ "$OK" = "1" ] || { echo "GAGAL memasang core arduino:avr ke dalam bundel Windows."; exit 1; }
 
           ./build/bin/arduino-cli.exe core list
-          ./build/bin/arduino-cli.exe core list | grep -q "esp32:esp32"
+          ./build/bin/arduino-cli.exe core list | grep -q "arduino:avr"
 
-          # Buang fail arkib muat turun sementara supaya saiz .exe kekal optimum
-          rm -rf build/tmp-arduino-downloads build/tmp-arduino-user build/bin/arduino-data/staging
+          # Buang fail arkib muat turun sementara supaya saiz .exe kekal optimum & selamat untuk NSIS
+          rm -rf build/tmp-arduino-downloads build/tmp-arduino-user build/bin/arduino-data/staging build/bin/arduino-data/tmp
           du -sh build/bin/arduino-data
 
       - name: Build Windows installer (.exe)
@@ -420,9 +421,27 @@ jobs:
 
       - name: Namakan semula installer & semak integriti
         run: |
-          SRC=$(ls release/*.exe | head -1)
+          SRC=$(find release -maxdepth 1 -type f -name "*.exe" | head -1)
+          [ -n "$SRC" ] || { echo "GAGAL: Tiada fail .exe ditemui dalam release/."; exit 1; }
           cp "$SRC" "$EXE_NAME"
           ls -lh "$EXE_NAME"
+          node -e '
+          const fs = require("fs");
+          const file = process.env.EXE_NAME;
+          const st = fs.statSync(file);
+          const fd = fs.openSync(file, "r");
+          const hdr = Buffer.alloc(2);
+          fs.readSync(fd, hdr, 0, 2, 0);
+          fs.closeSync(fd);
+          if (hdr.toString("ascii") !== "MZ") {
+            throw new Error("Header PE tidak sah pada " + file);
+          }
+          const mb = st.size / (1024 * 1024);
+          console.log("Saiz installer Windows:", mb.toFixed(1), "MB");
+          if (st.size < 30 * 1024 * 1024 || st.size > 800 * 1024 * 1024) {
+            throw new Error("Saiz installer di luar julat selamat NSIS: " + mb.toFixed(1) + " MB");
+          }
+          '
           sha256sum "$EXE_NAME" || certutil -hashfile "$EXE_NAME" SHA256
 
       - name: Upload artifact EXE
