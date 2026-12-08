@@ -25,6 +25,24 @@ contextBridge.exposeInMainWorld('electronSerial', {
   selectPortPreference: (portId) => ipcRenderer.invoke('serial:select-port-preference', portId),
   clearBuildCache: () => ipcRenderer.invoke('serial:clear-build-cache'),
   installUsbDriver: (payload) => ipcRenderer.invoke('serial:install-usb-driver', payload),
+  monitorOpen: (payload) => ipcRenderer.invoke('serial:monitor-open', payload),
+  monitorWrite: (payload) => ipcRenderer.invoke('serial:monitor-write', payload),
+  monitorReset: () => ipcRenderer.invoke('serial:monitor-reset'),
+  monitorClose: () => ipcRenderer.invoke('serial:monitor-close'),
+  onMonitorData: (cb) => {
+    const listener = (_ev, data) => {
+      if (typeof cb === 'function') cb(data);
+    };
+    ipcRenderer.on('serial:monitor-data', listener);
+    return () => ipcRenderer.removeListener('serial:monitor-data', listener);
+  },
+  onMonitorStatus: (cb) => {
+    const listener = (_ev, data) => {
+      if (typeof cb === 'function') cb(data);
+    };
+    ipcRenderer.on('serial:monitor-status', listener);
+    return () => ipcRenderer.removeListener('serial:monitor-status', listener);
+  },
   onCoreInstallProgress: (cb) => {
     const listener = (_ev, data) => {
       if (typeof cb === 'function') cb(data);
@@ -38,5 +56,38 @@ contextBridge.exposeInMainWorld('electronSerial', {
     };
     ipcRenderer.on('serial:compile-progress', listener);
     return () => ipcRenderer.removeListener('serial:compile-progress', listener);
+  },
+});
+
+contextBridge.exposeInMainWorld('electronOllama', {
+  isElectron: true,
+  getStatus: () => ipcRenderer.invoke('ollama:get-status'),
+  startServer: () => ipcRenderer.invoke('ollama:start-server'),
+  install: () => ipcRenderer.invoke('ollama:install'),
+  pullModel: (payload) => ipcRenderer.invoke('ollama:pull-model', payload),
+  ensureReady: (payload) => ipcRenderer.invoke('ollama:ensure-ready', payload),
+  deleteModel: (payload) => ipcRenderer.invoke('ollama:delete-model', payload),
+  chat: (payload) => ipcRenderer.invoke('ollama:chat', payload),
+  stopChat: (requestId) => ipcRenderer.invoke('ollama:stop-chat', requestId),
+  onInstallProgress: (cb) => {
+    const listener = (_ev, data) => {
+      if (typeof cb === 'function') cb(data);
+    };
+    ipcRenderer.on('ollama:install-progress', listener);
+    return () => ipcRenderer.removeListener('ollama:install-progress', listener);
+  },
+  onPullProgress: (cb) => {
+    const listener = (_ev, data) => {
+      if (typeof cb === 'function') cb(data);
+    };
+    ipcRenderer.on('ollama:pull-progress', listener);
+    return () => ipcRenderer.removeListener('ollama:pull-progress', listener);
+  },
+  onChatChunk: (cb) => {
+    const listener = (_ev, data) => {
+      if (typeof cb === 'function') cb(data);
+    };
+    ipcRenderer.on('ollama:chat-chunk', listener);
+    return () => ipcRenderer.removeListener('ollama:chat-chunk', listener);
   },
 });

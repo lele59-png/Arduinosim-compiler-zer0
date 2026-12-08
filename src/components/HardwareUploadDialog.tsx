@@ -124,7 +124,7 @@ export const HardwareUploadDialog: React.FC = () => {
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3.5 text-xs">
+        <div className="flex-1 overflow-auto p-3.5 sm:p-4 space-y-3.5 text-xs">
           {/* STEP 1: Pilih Jenis Board */}
           <section className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -626,10 +626,12 @@ export const HardwareUploadDialog: React.FC = () => {
             {hw.logs.length > 0 && (
               <div
                 ref={logsContainerRef}
-                className="p-2.5 rounded-xl bg-slate-950 text-slate-200 font-mono-code text-[11px] max-h-32 overflow-y-auto space-y-0.5"
+                className="p-2.5 rounded-xl bg-slate-950 text-slate-200 font-mono-code text-[11px] max-h-36 overflow-auto space-y-0.5 select-text"
               >
                 {hw.logs.map((line, i) => (
-                  <div key={i}>{line}</div>
+                  <div key={i} className="whitespace-pre">
+                    {line}
+                  </div>
                 ))}
               </div>
             )}
@@ -845,7 +847,7 @@ export const HardwareUploadDialog: React.FC = () => {
                 </div>
 
                 {hw.memoryReport && (
-                  <div className="p-2.5 rounded-lg bg-slate-950 text-emerald-300 font-mono-code text-[11px] space-y-1">
+                  <div className="p-2.5 rounded-lg bg-slate-950 text-emerald-300 font-mono-code text-[11px] space-y-1 overflow-x-auto select-text">
                     <div>
                       Chip: {hw.memoryReport.chipName} · {hw.memoryReport.signatureHex}
                     </div>

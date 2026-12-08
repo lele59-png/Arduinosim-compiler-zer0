@@ -11,6 +11,8 @@ import { Simulator3DCanvas } from './components/Simulator3DCanvas';
 import { SimulatorMoreMenu } from './components/SimulatorMoreMenu';
 import { KeyboardShortcutsDialog } from './components/KeyboardShortcutsDialog';
 import { TeachingDialog } from './components/TeachingDialog';
+import { OllamaAssistantModal } from './components/OllamaAssistantModal';
+import { getElectronOllama } from './hardware/ollamaClient';
 import { useIde } from './state/useIdeStore';
 
 export const App: React.FC = () => {
@@ -320,6 +322,7 @@ export const App: React.FC = () => {
       <TeachingDialog />
       <KeyboardShortcutsDialog />
       <HardwareUploadDialog />
+      {Boolean(getElectronOllama()) && <OllamaAssistantModal />}
 
       {/* Unsaved Changes Prompt */}
       {state.pendingUnsavedAction && (

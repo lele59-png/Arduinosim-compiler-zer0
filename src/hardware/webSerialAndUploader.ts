@@ -100,6 +100,23 @@ export interface ElectronSerialBridge {
     portsFound?: number;
     message?: string;
   }>;
+  monitorOpen?: (payload: {
+    port: string;
+    baudRate: number;
+  }) => Promise<{ ok: boolean; port?: string; baudRate?: number; error?: string }>;
+  monitorWrite?: (payload: { text: string }) => Promise<{ ok: boolean; error?: string }>;
+  monitorReset?: () => Promise<{ ok: boolean; error?: string }>;
+  monitorClose?: () => Promise<{ ok: boolean }>;
+  onMonitorData?: (cb: (data: { port: string; text: string }) => void) => () => void;
+  onMonitorStatus?: (
+    cb: (data: {
+      connected: boolean;
+      port?: string;
+      baudRate?: number;
+      reason?: string;
+      error?: string;
+    }) => void
+  ) => () => void;
   onCoreInstallProgress?: (cb: (data: { coreId: string; line: string }) => void) => () => void;
   onCompileProgress?: (cb: (data: { fqbn: string; line: string }) => void) => () => void;
 }

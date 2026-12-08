@@ -286,6 +286,10 @@ export class ArduinoVM {
     this.globalEnv.set('INPUT', 0);
     this.globalEnv.set('OUTPUT', 1);
     this.globalEnv.set('INPUT_PULLUP', 2);
+    this.globalEnv.set('DEC', 10);
+    this.globalEnv.set('HEX', 16);
+    this.globalEnv.set('OCT', 8);
+    this.globalEnv.set('BIN', 2);
     const lbNum = Number(this.bridge.board.ledBuiltin);
     this.globalEnv.set(
       'LED_BUILTIN',
@@ -767,8 +771,23 @@ export class ArduinoVM {
           }
           return this.asNumber(l) + this.asNumber(r);
         }
-        const nl = this.asNumber(l);
-        const nr = this.asNumber(r);
+        let nl = this.asNumber(l);
+        let nr = this.asNumber(r);
+        if (
+          node.operator === '<' ||
+          node.operator === '<=' ||
+          node.operator === '>' ||
+          node.operator === '>='
+        ) {
+          if (typeof l === 'string' && l.length === 1 && typeof r === 'string' && r.length === 1) {
+            nl = l.charCodeAt(0);
+            nr = r.charCodeAt(0);
+          } else if (typeof l === 'string' && l.length === 1 && typeof r === 'number') {
+            nl = l.charCodeAt(0);
+          } else if (typeof l === 'number' && typeof r === 'string' && r.length === 1) {
+            nr = r.charCodeAt(0);
+          }
+        }
         switch (node.operator) {
           case '-':
             return nl - nr;
@@ -895,6 +914,25 @@ export class ArduinoVM {
         if (method === 'toInt') return parseInt(rawObj.trim(), 10) || 0;
         if (method === 'toFloat') return parseFloat(rawObj.trim()) || 0;
         if (method === 'trim') return rawObj.trim();
+        if (method === 'c_str') return rawObj;
+        if (method === 'equals') return rawObj === this.asArduinoString(args[0]);
+        if (method === 'equalsIgnoreCase') {
+          return rawObj.toLowerCase() === this.asArduinoString(args[0]).toLowerCase();
+        }
+        if (method === 'startsWith') return rawObj.startsWith(this.asArduinoString(args[0]));
+        if (method === 'endsWith') return rawObj.endsWith(this.asArduinoString(args[0]));
+        if (method === 'indexOf') {
+          const needle = this.asArduinoString(args[0]);
+          const from = args.length >= 2 ? Math.trunc(this.asNumber(args[1])) : 0;
+          return rawObj.indexOf(needle, from);
+        }
+        if (method === 'substring') {
+          const from = Math.max(0, Math.trunc(this.asNumber(args[0])));
+          const to = args.length >= 2 ? Math.trunc(this.asNumber(args[1])) : rawObj.length;
+          return rawObj.substring(from, to);
+        }
+        if (method === 'toLowerCase') return rawObj.toLowerCase();
+        if (method === 'toUpperCase') return rawObj.toUpperCase();
         return 0;
       }
       if (isArduinoObject(rawObj)) {
@@ -1192,6 +1230,32 @@ export class ArduinoVM {
           return Math.trunc(this.asNumber(args[0]));
         case 'float':
           return this.asNumber(args[0]);
+        case 'printf': {
+          const fmt = this.asArduinoString(args[0]);
+          const formatted = this.formatPrintf(fmt, args.slice(1));
+          this.emitSerialChunk(formatted);
+          return formatted.length;
+        }
+        case 'sprintf': {
+          const fmt = this.asArduinoString(args[1]);
+          const formatted = this.formatPrintf(fmt, args.slice(2));
+          if (node.args[0]?.kind === 'Identifier') {
+            this.assignVar(node.args[0].name, formatted, scopes);
+          }
+          return formatted.length;
+        }
+        case 'snprintf': {
+          const maxLen = Math.max(0, Math.trunc(this.asNumber(args[1])));
+          const fmt = this.asArduinoString(args[2]);
+          let formatted = this.formatPrintf(fmt, args.slice(3));
+          if (maxLen > 0 && formatted.length >= maxLen) {
+            formatted = formatted.slice(0, maxLen - 1);
+          }
+          if (node.args[0]?.kind === 'Identifier') {
+            this.assignVar(node.args[0].name, formatted, scopes);
+          }
+          return formatted.length;
+        }
         default: {
           const userFn = this.functions.get(fn);
           if (userFn) {
@@ -1214,27 +1278,163 @@ export class ArduinoVM {
     return 0;
   }
 
+  private formatSerialValue(val: unknown, fmtArg?: unknown): string {
+    if (val === undefined || val === null) return '';
+    if (fmtArg !== undefined && typeof val === 'number') {
+      const fmt = Math.trunc(this.asNumber(fmtArg));
+      if (Number.isInteger(val)) {
+        if (fmt === 16) return (val >>> 0).toString(16).toUpperCase();
+        if (fmt === 2) return (val >>> 0).toString(2);
+        if (fmt === 8) return (val >>> 0).toString(8);
+        if (fmt === 10) return String(val);
+      }
+      if (!Number.isInteger(val) && fmt >= 0 && fmt <= 10) {
+        return val.toFixed(fmt);
+      }
+    }
+    return this.asArduinoString(val);
+  }
+
+  private formatPrintf(fmt: string, args: unknown[]): string {
+    let argIdx = 0;
+    return fmt.replace(
+      /%([-+ 0#]*)(\d*|\*)(?:\.(\d+|\*))?(?:ll|hh|l|h|z)?([%diuoxXfFeEgGcsSp])/g,
+      (_match, flags: string, rawW: string, rawP: string, spec: string) => {
+        if (spec === '%') return '%';
+        let width = 0;
+        if (rawW === '*') {
+          width = Math.max(0, Math.trunc(this.asNumber(args[argIdx++])));
+        } else if (rawW) {
+          width = parseInt(rawW, 10) || 0;
+        }
+        let prec: number | null = null;
+        if (rawP === '*') {
+          prec = Math.max(0, Math.trunc(this.asNumber(args[argIdx++])));
+        } else if (rawP !== undefined && rawP !== '') {
+          prec = parseInt(rawP, 10);
+        }
+
+        const val = args[argIdx++];
+        const leftAlign = flags.includes('-');
+        const zeroPad = !leftAlign && flags.includes('0');
+        const forcePlus = flags.includes('+');
+        const spaceSign = flags.includes(' ');
+        const altForm = flags.includes('#');
+
+        let core = '';
+        switch (spec) {
+          case 'd':
+          case 'i': {
+            const n = Math.trunc(this.asNumber(val));
+            const sign = n < 0 ? '-' : forcePlus ? '+' : spaceSign ? ' ' : '';
+            const digits = Math.abs(n).toString(10);
+            if (zeroPad && width > sign.length + digits.length) {
+              core = sign + digits.padStart(width - sign.length, '0');
+            } else {
+              core = sign + digits;
+            }
+            break;
+          }
+          case 'u': {
+            const n = Math.trunc(this.asNumber(val)) >>> 0;
+            core = n.toString(10);
+            break;
+          }
+          case 'x':
+          case 'X': {
+            const n = Math.trunc(this.asNumber(val)) >>> 0;
+            let hex = n.toString(16);
+            if (spec === 'X') hex = hex.toUpperCase();
+            const prefix = altForm && n !== 0 ? (spec === 'X' ? '0X' : '0x') : '';
+            if (zeroPad && width > prefix.length + hex.length) {
+              core = prefix + hex.padStart(width - prefix.length, '0');
+            } else {
+              core = prefix + hex;
+            }
+            break;
+          }
+          case 'o': {
+            const n = Math.trunc(this.asNumber(val)) >>> 0;
+            core = (altForm && n !== 0 ? '0' : '') + n.toString(8);
+            break;
+          }
+          case 'f':
+          case 'F': {
+            const n = this.asNumber(val);
+            const p = prec !== null ? Math.min(12, Math.max(0, prec)) : 6;
+            const sign = n < 0 ? '-' : forcePlus ? '+' : spaceSign ? ' ' : '';
+            const body = Math.abs(n).toFixed(p);
+            if (zeroPad && width > sign.length + body.length) {
+              core = sign + body.padStart(width - sign.length, '0');
+            } else {
+              core = sign + body;
+            }
+            break;
+          }
+          case 'e':
+          case 'E':
+          case 'g':
+          case 'G': {
+            const n = this.asNumber(val);
+            const p = prec !== null ? Math.min(12, Math.max(0, prec)) : 6;
+            const str = spec === 'e' || spec === 'E' ? n.toExponential(p) : n.toPrecision(Math.max(1, p));
+            core = spec === 'E' || spec === 'G' ? str.toUpperCase() : str;
+            break;
+          }
+          case 'c': {
+            if (typeof val === 'string' && val.length > 0) core = val[0];
+            else core = String.fromCharCode(Math.trunc(this.asNumber(val)) & 0xff);
+            break;
+          }
+          case 's':
+          case 'S': {
+            let s = this.asArduinoString(val);
+            if (prec !== null) s = s.slice(0, prec);
+            core = s;
+            break;
+          }
+          case 'p': {
+            const n = Math.trunc(this.asNumber(val)) >>> 0;
+            core = `0x${n.toString(16)}`;
+            break;
+          }
+        }
+
+        if (width > core.length) {
+          const padChar = zeroPad && ['u', 'o'].includes(spec) ? '0' : ' ';
+          core = leftAlign ? core.padEnd(width, ' ') : core.padStart(width, padChar);
+        }
+        return core;
+      }
+    );
+  }
+
+  private emitSerialChunk(text: string): void {
+    this.serialLineBuffer += text;
+    if (this.serialLineBuffer.includes('\n')) {
+      const parts = this.serialLineBuffer.split('\n');
+      this.serialLineBuffer = parts.pop() ?? '';
+      for (const completeLine of parts) {
+        this.bridge.onSerialPrint(completeLine.replace(/\r$/, ''), true);
+      }
+    }
+    if (this.serialLineBuffer.length > 0) {
+      this.bridge.onSerialPrint(this.serialLineBuffer, false);
+    }
+  }
+
   private handleSerialCall(method: string, args: unknown[]): unknown {
     switch (method) {
       case 'begin':
+      case 'flush':
         return 0;
       case 'print': {
-        const text = args.length > 0 ? this.asArduinoString(args[0]) : '';
-        this.serialLineBuffer += text;
-        if (this.serialLineBuffer.includes('\n')) {
-          const parts = this.serialLineBuffer.split('\n');
-          this.serialLineBuffer = parts.pop() ?? '';
-          for (const completeLine of parts) {
-            this.bridge.onSerialPrint(completeLine.replace(/\r$/, ''), true);
-          }
-        }
-        if (this.serialLineBuffer.length > 0) {
-          this.bridge.onSerialPrint(this.serialLineBuffer, false);
-        }
+        const text = args.length > 0 ? this.formatSerialValue(args[0], args[1]) : '';
+        this.emitSerialChunk(text);
         return text.length;
       }
       case 'println': {
-        const text = args.length > 0 ? this.asArduinoString(args[0]) : '';
+        const text = args.length > 0 ? this.formatSerialValue(args[0], args[1]) : '';
         const combined = this.serialLineBuffer + text;
         this.serialLineBuffer = '';
         const lines = combined.split('\n');
@@ -1242,6 +1442,22 @@ export class ArduinoVM {
           this.bridge.onSerialPrint(ln.replace(/\r$/, ''), true);
         }
         return text.length + 2;
+      }
+      case 'printf': {
+        const fmt = args.length > 0 ? this.asArduinoString(args[0]) : '';
+        const text = this.formatPrintf(fmt, args.slice(1));
+        this.emitSerialChunk(text);
+        return text.length;
+      }
+      case 'write': {
+        let text = '';
+        if (typeof args[0] === 'number') {
+          text = String.fromCharCode(Math.trunc(args[0]) & 0xff);
+        } else if (typeof args[0] === 'string') {
+          text = args.length >= 2 ? args[0].slice(0, Math.max(0, Math.trunc(this.asNumber(args[1])))) : args[0];
+        }
+        if (text) this.emitSerialChunk(text);
+        return text.length;
       }
       case 'available':
         return this.bridge.serialAvailable();

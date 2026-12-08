@@ -3532,7 +3532,7 @@ export const Simulator2DCanvas: React.FC = () => {
 
         {/* Selected Sticky Note Quick Bar */}
         {selectedNote && !editingNote && (
-          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] shadow-lg text-xs">
+          <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[94%] overflow-x-auto no-scrollbar flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] shadow-lg text-xs">
             <StickyNote className="w-3.5 h-3.5 text-amber-500 shrink-0" />
             <div className="flex items-center gap-1">
               {STICKY_NOTE_COLOR_OPTIONS.map((opt) => (
@@ -3690,7 +3690,7 @@ export const Simulator2DCanvas: React.FC = () => {
 
       {/* Bottom Component Properties & Live Pin Status Inspector */}
       {selectedComp && selectedDef && (
-        <div className="shrink-0 max-h-48 overflow-y-auto border-t border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] px-3 py-2 space-y-2 text-xs">
+        <div className="shrink-0 max-h-48 overflow-auto border-t border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] px-3 py-2 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <span className="font-bold text-slate-900 dark:text-slate-100">

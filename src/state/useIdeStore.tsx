@@ -239,6 +239,7 @@ export interface IdeState {
   showTeaching: boolean;
   showKeyboardShortcuts: boolean;
   showHardwareUpload: boolean;
+  showOllamaAssistant: boolean;
 
   sketchId: string;
   sketchName: string;
@@ -528,6 +529,7 @@ export interface IdeContextValue {
   setShowTeaching: (show: boolean) => void;
   setShowKeyboardShortcuts: (show: boolean) => void;
   setShowHardwareUpload: (show: boolean) => void;
+  setShowOllamaAssistant: (show: boolean) => void;
   setPaneView: (view: ActivePane) => void;
   setSimViewMode: (mode: SimViewMode) => void;
   toggleFullscreenLandscape: () => void;
@@ -612,6 +614,7 @@ export interface IdeContextValue {
   setSerialHidden: (hidden: boolean) => void;
   setBaudRate: (baud: number) => void;
   toggleUsbSerialMonitor: () => void;
+  resetUsbSerialBoard: () => Promise<void>;
   clearSerial: () => void;
   sendSerialText: (text: string) => void;
 
@@ -800,6 +803,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showTeaching: false,
     showKeyboardShortcuts: false,
     showHardwareUpload: false,
+    showOllamaAssistant: false,
 
     sketchId: initialDraft?.sketchId ?? `sketch_${Date.now()}`,
     sketchName: initialDraft?.sketchName ?? firstExample.titleEn,
@@ -895,7 +899,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastFingerprintRef = useRef<string>('');
   const activeUsbPortRef = useRef<WebSerialPortLike | null>(null);
   const monitorPortRef = useRef<WebSerialPortLike | null>(null);
+  const nativeMonitorPortRef = useRef<string | null>(null);
   const monitorCancelRef = useRef(false);
+  const usbRxPartialRef = useRef<{ lineId: string | null; buf: string }>({
+    lineId: null,
+    buf: '',
+  });
   const lastAutoBoardCodeRef = useRef<string>('');
   const lastAutoPortBoardSwitchRef = useRef<string | null>(null);
   const lastPushedDiagSigRef = useRef<string>('');
@@ -1182,13 +1191,87 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const appendSerialLine = useCallback((text: string, source: SerialLogLine['source'] = 'sim') => {
-    partialSerialLineIdRef.current = null;
+    if (source !== 'usb') {
+      partialSerialLineIdRef.current = null;
+    }
     setState((s) => {
       const next: SerialLogLine[] = [
         ...s.serialLines.slice(-240),
         { id: `ser_${Date.now()}_${Math.random()}`, timestampMs: Date.now(), text, source },
       ];
       return { ...s, serialLines: next };
+    });
+  }, []);
+
+  const appendOrUpdateUsbSerialChunk = useCallback((rawChunk: string) => {
+    if (!rawChunk) return;
+    const normalized = rawChunk.replace(/\r\n/g, '\n');
+    const segments = normalized.split('\n');
+
+    setState((s) => {
+      let lines = [...s.serialLines];
+      const tracker = usbRxPartialRef.current;
+
+      const applyCarriageReturn = (prev: string, nextSeg: string) => {
+        const combined = prev + nextSeg;
+        const lastCr = combined.lastIndexOf('\r');
+        return lastCr >= 0 ? combined.slice(lastCr + 1) : combined;
+      };
+
+      const upsertPartial = (textVal: string, commit: boolean) => {
+        if (tracker.lineId) {
+          const idx = lines.findIndex((ln) => ln.id === tracker.lineId);
+          if (idx >= 0) {
+            lines[idx] = { ...lines[idx], text: textVal, timestampMs: Date.now() };
+            if (commit) {
+              tracker.lineId = null;
+              tracker.buf = '';
+            }
+            return;
+          }
+        }
+        const id = `ser_usb_${Date.now()}_${Math.random()}`;
+        lines = [
+          ...lines.slice(-240),
+          { id, timestampMs: Date.now(), text: textVal, source: 'usb' },
+        ];
+        if (commit) {
+          tracker.lineId = null;
+          tracker.buf = '';
+        } else {
+          tracker.lineId = id;
+          tracker.buf = textVal;
+        }
+      };
+
+      if (segments.length === 1) {
+        const nextText = applyCarriageReturn(tracker.buf, segments[0]);
+        upsertPartial(nextText, false);
+        return { ...s, serialLines: lines };
+      }
+
+      // First segment finishes any partial buffer
+      const firstText = applyCarriageReturn(tracker.buf, segments[0]);
+      upsertPartial(firstText, true);
+
+      // Middle complete lines
+      for (let i = 1; i < segments.length - 1; i++) {
+        const segText = applyCarriageReturn('', segments[i]);
+        const id = `ser_usb_${Date.now()}_${Math.random()}`;
+        lines = [
+          ...lines.slice(-240),
+          { id, timestampMs: Date.now(), text: segText, source: 'usb' },
+        ];
+      }
+
+      // Trailing partial segment (only keep if non-empty)
+      const tail = segments[segments.length - 1];
+      if (tail.length > 0) {
+        const tailText = applyCarriageReturn('', tail);
+        upsertPartial(tailText, false);
+      }
+
+      return { ...s, serialLines: lines };
     });
   }, []);
 
@@ -2062,6 +2145,223 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return detected;
   }, []);
 
+  const closeUsbSerialMonitorConnection = useCallback(async (reason: 'user' | 'upload' | 'reopen' = 'user') => {
+    monitorCancelRef.current = true;
+    usbRxPartialRef.current = { lineId: null, buf: '' };
+    const es = getElectronSerial();
+    if (nativeMonitorPortRef.current || es?.monitorClose) {
+      nativeMonitorPortRef.current = null;
+      await es?.monitorClose?.().catch(() => undefined);
+    }
+    if (monitorPortRef.current) {
+      await monitorPortRef.current.close().catch(() => undefined);
+      monitorPortRef.current = null;
+    }
+    if (reason === 'user') {
+      setState((s) => ({
+        ...s,
+        usbMonitorConnected: false,
+        usbMonitorStatus:
+          s.lang === 'ms' ? 'USB Serial diputuskan.' : 'USB Serial disconnected.',
+      }));
+    } else if (reason === 'upload') {
+      setState((s) => ({
+        ...s,
+        usbMonitorConnected: false,
+        usbMonitorStatus:
+          s.lang === 'ms'
+            ? 'Port bersiri dilepaskan sementara untuk muat naik...'
+            : 'Serial port temporarily released for upload...',
+      }));
+    }
+  }, []);
+
+  const openUsbSerialMonitorConnection = useCallback(
+    async (baudOverride?: number, portIdOverride?: string | null) => {
+      await closeUsbSerialMonitorConnection('reopen');
+      const baud = baudOverride ?? stateRef.current.baudRate;
+      let cur = stateRef.current;
+      let devices = cur.hardware.usbDevices;
+      if (devices.length === 0) {
+        devices = await scanUsbPorts(true);
+        cur = stateRef.current;
+      }
+
+      const preferredId = portIdOverride ?? cur.hardware.selectedUsbPortId;
+      const targetBrief =
+        devices.find((d) => d.id === preferredId) ?? devices[0] ?? null;
+
+      const es = getElectronSerial();
+      const comCandidate =
+        targetBrief?.portPath ||
+        (/^COM\d+$/i.test(cur.hardware.bridgePort) ? cur.hardware.bridgePort : '');
+
+      if (es?.monitorOpen) {
+        if (!comCandidate) {
+          throw new Error(
+            cur.lang === 'ms'
+              ? 'Tiada port COM USB dikesan. Sambungkan kabel board dan tekan Imbas.'
+              : 'No USB COM port detected. Plug in your board and press Scan.'
+          );
+        }
+        const res = await es.monitorOpen({ port: comCandidate, baudRate: baud });
+        if (!res.ok) {
+          throw new Error(
+            res.error ||
+              (cur.lang === 'ms'
+                ? `Gagal membuka ${comCandidate}.`
+                : `Failed to open ${comCandidate}.`)
+          );
+        }
+        nativeMonitorPortRef.current = res.port || comCandidate;
+        setState((s) => ({
+          ...s,
+          usbMonitorConnected: true,
+          usbMonitorStatus: `${t.usbConnected} · ${res.port || comCandidate} (${baud} baud)`,
+          hardware: targetBrief
+            ? {
+                ...s.hardware,
+                selectedUsbPortId: targetBrief.id,
+                connectedPortLabel: targetBrief.label,
+                bridgePort: targetBrief.portPath || s.hardware.bridgePort,
+              }
+            : s.hardware,
+        }));
+        return;
+      }
+
+      // Web Serial API path (Chrome / Edge desktop & Android WebUSB)
+      let port = getWebSerialPortById(targetBrief?.id);
+      let chosenBrief = targetBrief;
+      if (!port) {
+        const registered = await requestAndRegisterUsbSerialPort(
+          targetBrief?.portPath || cur.hardware.bridgePort || cur.hardware.connectedPortLabel || undefined
+        );
+        port = registered.port;
+        chosenBrief = registered.brief;
+        const refreshed = await listAllDetectedUsbPorts();
+        setState((s) => ({
+          ...s,
+          hardware: {
+            ...s.hardware,
+            selectedUsbPortId: registered.id,
+            connectedPortLabel: registered.brief.label,
+            usbDevices: refreshed.some((d) => d.id === registered.id)
+              ? refreshed
+              : [registered.brief, ...refreshed],
+          },
+        }));
+      }
+
+      await port.open({ baudRate: baud });
+      await port
+        .setSignals?.({ dataTerminalReady: true, requestToSend: false })
+        .catch(() => undefined);
+
+      monitorPortRef.current = port;
+      activeUsbPortRef.current = port;
+      monitorCancelRef.current = false;
+
+      setState((s) => ({
+        ...s,
+        usbMonitorConnected: true,
+        usbMonitorStatus: `${t.usbConnected}${chosenBrief ? ` · ${chosenBrief.label}` : ''} (${baud} baud)`,
+      }));
+
+      if (port.readable) {
+        const reader = port.readable.getReader();
+        const decoder = new TextDecoder();
+        void (async () => {
+          try {
+            while (!monitorCancelRef.current) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              if (value) {
+                const decoded = decoder.decode(value, { stream: true });
+                if (decoded) appendOrUpdateUsbSerialChunk(decoded);
+              }
+            }
+          } catch {
+            if (!monitorCancelRef.current) {
+              setState((s) => ({
+                ...s,
+                usbMonitorConnected: false,
+                usbMonitorStatus:
+                  s.lang === 'ms' ? 'Sambungan USB Serial terputus.' : 'USB Serial connection lost.',
+              }));
+            }
+          } finally {
+            reader.releaseLock();
+          }
+        })();
+      }
+    },
+    [appendOrUpdateUsbSerialChunk, closeUsbSerialMonitorConnection, scanUsbPorts, t.usbConnected]
+  );
+
+  const disconnectMonitorForUpload = useCallback(async () => {
+    const cur = stateRef.current;
+    const wasConnected =
+      cur.usbMonitorConnected ||
+      Boolean(monitorPortRef.current) ||
+      Boolean(nativeMonitorPortRef.current);
+    const baud = cur.baudRate;
+    const portId = cur.hardware.selectedUsbPortId;
+    if (wasConnected) {
+      await closeUsbSerialMonitorConnection('upload');
+      await new Promise((r) => window.setTimeout(r, 140));
+    }
+    return { wasConnected, baud, portId };
+  }, [closeUsbSerialMonitorConnection]);
+
+  const reconnectMonitorAfterUpload = useCallback(
+    (info: { wasConnected: boolean; baud: number; portId: string | null }) => {
+      if (!info.wasConnected) return;
+      window.setTimeout(() => {
+        void openUsbSerialMonitorConnection(info.baud, info.portId).catch(() => undefined);
+      }, 450);
+    },
+    [openUsbSerialMonitorConnection]
+  );
+
+  useEffect(() => {
+    const es = getElectronSerial();
+    if (!es) return;
+    const unsubData = es.onMonitorData?.((data) => {
+      if (data?.text) {
+        appendOrUpdateUsbSerialChunk(data.text);
+      }
+    });
+    const unsubStatus = es.onMonitorStatus?.((st) => {
+      if (st.connected) {
+        nativeMonitorPortRef.current = st.port || null;
+        setState((s) => ({
+          ...s,
+          usbMonitorConnected: true,
+          usbMonitorStatus: `${t.usbConnected} · ${st.port || 'COM'} (${st.baudRate ?? s.baudRate} baud)`,
+        }));
+      } else {
+        if (st.reason === 'reopen' || st.reason === 'upload') return;
+        if (!st.port || nativeMonitorPortRef.current === st.port || nativeMonitorPortRef.current === null) {
+          nativeMonitorPortRef.current = null;
+          setState((s) => ({
+            ...s,
+            usbMonitorConnected: false,
+            usbMonitorStatus: st.error
+              ? `Ralat ${st.port || 'COM'}: ${st.error}`
+              : s.lang === 'ms'
+              ? 'USB Serial diputuskan.'
+              : 'USB Serial disconnected.',
+          }));
+        }
+      }
+    });
+    return () => {
+      unsubData?.();
+      unsubStatus?.();
+    };
+  }, [appendOrUpdateUsbSerialChunk, t.usbConnected]);
+
   const refreshHardwareDiagnostics = useCallback(async () => {
     const bridgeUrl = stateRef.current.hardware.bridgeUrl;
     const [diag, bridgeOk] = await Promise.all([
@@ -2297,6 +2597,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setShowKeyboardShortcuts: (show) =>
         setState((s) => ({ ...s, showKeyboardShortcuts: show })),
       setShowHardwareUpload: (show) => setState((s) => ({ ...s, showHardwareUpload: show })),
+      setShowOllamaAssistant: (show) => setState((s) => ({ ...s, showOllamaAssistant: show })),
       setPaneView: (view) => setState((s) => ({ ...s, paneView: view })),
       setSimViewMode: (mode) => setState((s) => ({ ...s, simViewMode: mode })),
       toggleFullscreenLandscape: () =>
@@ -3293,66 +3594,71 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       toggleSerialCollapsed: () => setState((s) => ({ ...s, serialCollapsed: !s.serialCollapsed })),
       toggleSerialHidden: () => setState((s) => ({ ...s, serialHidden: !s.serialHidden })),
       setSerialHidden: (hidden) => setState((s) => ({ ...s, serialHidden: hidden })),
-      setBaudRate: (baud) => setState((s) => ({ ...s, baudRate: baud })),
+      setBaudRate: (baud) => {
+        setState((s) => ({ ...s, baudRate: baud }));
+        if (stateRef.current.usbMonitorConnected) {
+          void openUsbSerialMonitorConnection(baud).catch((err) => {
+            showToast(err instanceof Error ? err.message : String(err));
+          });
+        }
+      },
       toggleUsbSerialMonitor: async () => {
         if (stateRef.current.usbMonitorConnected) {
-          monitorCancelRef.current = true;
-          await monitorPortRef.current?.close().catch(() => undefined);
-          monitorPortRef.current = null;
-          setState((s) => ({
-            ...s,
-            usbMonitorConnected: false,
-            usbMonitorStatus:
-              s.lang === 'ms' ? 'USB Serial diputuskan.' : 'USB Serial disconnected.',
-          }));
+          await closeUsbSerialMonitorConnection('user');
           return;
         }
         try {
-          const port = await requestUsbSerialPort(
-            stateRef.current.hardware.bridgePort || stateRef.current.hardware.connectedPortLabel || undefined
-          );
-          await port.open({ baudRate: stateRef.current.baudRate });
-          monitorPortRef.current = port;
-          activeUsbPortRef.current = port;
-          monitorCancelRef.current = false;
-          setState((s) => ({
-            ...s,
-            usbMonitorConnected: true,
-            usbMonitorStatus: `${t.usbConnected} (${s.baudRate} baud)`,
-          }));
-          if (port.readable) {
-            const reader = port.readable.getReader();
-            const decoder = new TextDecoder();
-            let lineBuf = '';
-            void (async () => {
-              try {
-                while (!monitorCancelRef.current) {
-                  const { value, done } = await reader.read();
-                  if (done) break;
-                  if (value) {
-                    lineBuf += decoder.decode(value, { stream: true });
-                    const parts = lineBuf.split(/\r?\n/);
-                    lineBuf = parts.pop() ?? '';
-                    for (const p of parts) appendSerialLine(p, 'usb');
-                  }
-                }
-              } catch {
-                // ignore
-              } finally {
-                reader.releaseLock();
-              }
-            })();
-          }
+          await openUsbSerialMonitorConnection();
+          setState((s) => ({ ...s, serialTab: 'MONITOR', serialCollapsed: false, serialHidden: false }));
         } catch (err) {
           showToast(err instanceof Error ? err.message : t.usbNotSupported);
         }
       },
-      clearSerial: () => setState((s) => ({ ...s, serialLines: [] })),
+      resetUsbSerialBoard: async () => {
+        const es = getElectronSerial();
+        if (nativeMonitorPortRef.current && es?.monitorReset) {
+          const res = await es.monitorReset();
+          if (!res.ok) {
+            showToast(res.error || 'Gagal reset board.');
+            return;
+          }
+          showToast(
+            stateRef.current.lang === 'ms'
+              ? 'Isyarat DTR/RTS dihantar — board dimulakan semula.'
+              : 'DTR/RTS reset pulse sent to board.'
+          );
+          return;
+        }
+        if (monitorPortRef.current?.setSignals) {
+          try {
+            await monitorPortRef.current.setSignals({ dataTerminalReady: false, requestToSend: true });
+            await new Promise((r) => window.setTimeout(r, 120));
+            await monitorPortRef.current.setSignals({ dataTerminalReady: true, requestToSend: false });
+            showToast(
+              stateRef.current.lang === 'ms'
+                ? 'Isyarat DTR/RTS dihantar — board dimulakan semula.'
+                : 'DTR/RTS reset pulse sent to board.'
+            );
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'Gagal reset board.');
+          }
+        }
+      },
+      clearSerial: () => {
+        usbRxPartialRef.current = { lineId: null, buf: '' };
+        partialSerialLineIdRef.current = null;
+        setState((s) => ({ ...s, serialLines: [] }));
+      },
       sendSerialText: (text) => {
         for (let i = 0; i < text.length; i++) {
           serialRxQueueRef.current.push(text.charCodeAt(i));
         }
         appendSerialLine(`> ${text.replace(/\r?\n$/, '')}`, 'rx');
+        const es = getElectronSerial();
+        if (nativeMonitorPortRef.current && es?.monitorWrite) {
+          void es.monitorWrite({ text });
+          return;
+        }
         if (monitorPortRef.current?.writable) {
           const writer = monitorPortRef.current.writable.getWriter();
           void writer.write(new TextEncoder().encode(text)).finally(() => writer.releaseLock());
@@ -4616,6 +4922,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             logs: [...s.hardware.logs, `Port dipilih: ${match.label}`],
           },
         }));
+        if (cur.usbMonitorConnected) {
+          void openUsbSerialMonitorConnection(cur.baudRate, portId).catch((err) => {
+            showToast(err instanceof Error ? err.message : String(err));
+          });
+        }
       },
       refreshUsbDevices: async () => {
         try {
@@ -4658,6 +4969,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setFirmwareSource: (firmwareSource) =>
         setState((s) => ({ ...s, hardware: { ...s.hardware, firmwareSource } })),
       readBoardMemoryOtg: async () => {
+        const prevMonitor = await disconnectMonitorForUpload();
+        let readOk = false;
         try {
           let port =
             activeUsbPortRef.current ??
@@ -4685,6 +4998,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               logs: [...s.hardware.logs, `Dibaca: ${report.chipName} (${report.flashUsedBytes} B)`],
             },
           }));
+          readOk = true;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           setState((s) => ({
@@ -4696,6 +5010,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               logs: [...s.hardware.logs, `ERR: ${msg}`],
             },
           }));
+        } finally {
+          if (readOk && prevMonitor.wasConnected) {
+            reconnectMonitorAfterUpload(prevMonitor);
+          }
         }
       },
       runHardwareVerifyOnly: () => {
@@ -4884,6 +5202,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       runHardwareUpload: async (mode) => {
         const cur = stateRef.current;
         setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: true, missingCore: null } }));
+        const prevMonitor = await disconnectMonitorForUpload();
+        let uploadOk = false;
         try {
           const selectedBrief = cur.hardware.usbDevices.find((d) => d.id === cur.hardware.selectedUsbPortId);
 
@@ -4898,6 +5218,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               setState((s) => ({ ...s, hardware: { ...s.hardware, progress } }))
             );
             setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: false } }));
+            uploadOk = true;
             return;
           }
 
@@ -4911,6 +5232,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               setState((s) => ({ ...s, hardware: { ...s.hardware, progress } }))
             );
             setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: false } }));
+            uploadOk = true;
             return;
           }
 
@@ -5015,6 +5337,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               },
             }));
             void refreshHardwareDiagnostics();
+            uploadOk = true;
             return;
           }
 
@@ -5092,6 +5415,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             throw new Error('Tiada firmware .hex atau .bin. Tekan Compile dahulu atau muatkan fail .hex/.bin.');
           }
           setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: false } }));
+          uploadOk = true;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           setState((s) => ({
@@ -5103,6 +5427,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               logs: [...s.hardware.logs, `ERR: ${msg}`],
             },
           }));
+        } finally {
+          if (uploadOk && prevMonitor.wasConnected) {
+            reconnectMonitorAfterUpload(prevMonitor);
+          }
         }
       },
       runVerifyCompileAndUpload: async () => {
@@ -5133,6 +5461,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
 
+        const prevMonitor = await disconnectMonitorForUpload();
+        let uploadOk = false;
         const cur = stateRef.current;
         const selectedBrief = cur.hardware.usbDevices.find((d) => d.id === cur.hardware.selectedUsbPortId);
         const nativeCliReady = await hasNativeElectronCli();
@@ -5238,6 +5568,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               },
             }));
             void refreshHardwareDiagnostics();
+            uploadOk = true;
             return;
           }
 
@@ -5333,6 +5664,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 logs: [...s.hardware.logs, resp.stdout || `Upload OK -> ${targetPortPath}`],
               },
             }));
+            uploadOk = true;
             return;
           }
 
@@ -5359,6 +5691,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: false } }));
+          uploadOk = true;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           setState((s) => ({
@@ -5370,6 +5703,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               logs: [...s.hardware.logs, `ERR: ${msg}`],
             },
           }));
+        } finally {
+          if (uploadOk && prevMonitor.wasConnected) {
+            reconnectMonitorAfterUpload(prevMonitor);
+          }
         }
       },
       clearBuildCache: async () => {
@@ -5484,6 +5821,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       refreshHardwareDiagnostics,
       showToast,
       appendSerialLine,
+      openUsbSerialMonitorConnection,
+      closeUsbSerialMonitorConnection,
+      disconnectMonitorForUpload,
+      reconnectMonitorAfterUpload,
       handleWirelessEvent,
       recomputeStaticNetlist,
     ]

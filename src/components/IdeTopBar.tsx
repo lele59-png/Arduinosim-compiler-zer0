@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BarChart3,
   BookOpen,
+  Bot,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -29,6 +30,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { getElectronOllama } from '../hardware/ollamaClient';
 import { useIde } from '../state/useIdeStore';
 import { SimulatorMoreMenu } from './SimulatorMoreMenu';
 
@@ -53,6 +55,7 @@ export const IdeTopBar: React.FC = () => {
     setShowTeaching,
     setShowKeyboardShortcuts,
     setShowHardwareUpload,
+    setShowOllamaAssistant,
     setPaneView,
     selectFileTab,
     jumpToCodeLine,
@@ -65,6 +68,8 @@ export const IdeTopBar: React.FC = () => {
     saveSimulatorToApk,
     clearBuildCache,
   } = useIde();
+
+  const isElectronExe = Boolean(getElectronOllama());
 
   const isActivelyRunning = state.simRunning && !state.simPaused;
   const isMs = state.lang === 'ms';
@@ -1068,6 +1073,26 @@ export const IdeTopBar: React.FC = () => {
         >
           <Puzzle className="w-4 h-4" />
         </button>
+
+        {isElectronExe && (
+          <button
+            type="button"
+            onClick={() => setShowOllamaAssistant(true)}
+            title={
+              isMs
+                ? 'Pembantu AI Koding Offline Ollama (.exe)'
+                : 'Offline Ollama Coding Assistant (.exe)'
+            }
+            aria-label="Ollama AI"
+            className={`h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer ${
+              state.showOllamaAssistant
+                ? 'text-violet-400 bg-violet-500/15'
+                : 'text-violet-400/80 hover:bg-violet-500/15'
+            }`}
+          >
+            <Bot className="w-4 h-4" />
+          </button>
+        )}
 
         <button
           type="button"

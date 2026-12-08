@@ -110,14 +110,29 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     titleMs: 'Editor Kod',
     items: [
       {
+        keys: ['Ctrl', '/'],
+        labelEn: 'Toggle line comment (selected lines or current line)',
+        labelMs: 'Komen / nyahkomen baris yang dipilih atau baris semasa',
+      },
+      {
+        keys: ['F2'],
+        labelEn: 'Refactor: Rename symbol across files, extract function & wrap code',
+        labelMs: 'Refactor: Tukar nama simbol serentak, ekstrak fungsi & bungkus kod',
+      },
+      {
+        keys: ['Ctrl', 'Shift', '\\'],
+        labelEn: 'Jump between matching brackets ( ), { }, [ ]',
+        labelMs: 'Lompat antara kurungan pembuka dan penutup ( ), { }, [ ]',
+      },
+      {
         keys: ['Shift', 'Alt', 'F'],
         labelEn: 'Format Arduino C++ / MicroPython code',
         labelMs: 'Format kod Arduino C++ / MicroPython',
       },
       {
         keys: ['Tab'],
-        labelEn: 'Insert 2-space indentation',
-        labelMs: 'Masukkan inden 2 ruang',
+        labelEn: 'Accept autocomplete suggestion or insert 2-space indentation',
+        labelMs: 'Terima cadangan autolengkap atau masukkan inden 2 ruang',
       },
     ],
   },

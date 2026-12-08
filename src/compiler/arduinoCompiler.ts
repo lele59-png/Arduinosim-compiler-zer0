@@ -193,10 +193,69 @@ const MULTI_CHAR_OPS = [
   '::',
 ];
 
+function evalPreprocExpr(expr: string, defines: Record<string, string>): boolean {
+  const clean = expr.trim();
+  if (!clean) return false;
+
+  const evalSingle = (part: string): boolean => {
+    const s = part.trim();
+    if (!s) return false;
+    if (s.startsWith('!')) return !evalSingle(s.slice(1));
+    const defParen = s.match(/^defined\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$/);
+    if (defParen) return Object.prototype.hasOwnProperty.call(defines, defParen[1]);
+    const defBare = s.match(/^defined\s+([A-Za-z_][A-Za-z0-9_]*)$/);
+    if (defBare) return Object.prototype.hasOwnProperty.call(defines, defBare[1]);
+
+    const cmp = s.match(/^(.+?)\s*(==|!=|>=|<=|>|<)\s*(.+)$/);
+    if (cmp) {
+      const resolveAtom = (raw: string): number => {
+        const t = raw.trim();
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(t)) {
+          const val = defines[t];
+          if (val === undefined) return 0;
+          const n = Number(val);
+          return Number.isNaN(n) ? 1 : n;
+        }
+        const n = Number(t);
+        return Number.isNaN(n) ? 0 : n;
+      };
+      const l = resolveAtom(cmp[1]);
+      const r = resolveAtom(cmp[3]);
+      switch (cmp[2]) {
+        case '==':
+          return l === r;
+        case '!=':
+          return l !== r;
+        case '>=':
+          return l >= r;
+        case '<=':
+          return l <= r;
+        case '>':
+          return l > r;
+        case '<':
+          return l < r;
+      }
+    }
+
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(s)) {
+      const val = defines[s];
+      if (val === undefined) return false;
+      const n = Number(val);
+      return Number.isNaN(n) ? true : n !== 0;
+    }
+    const n = Number(s);
+    return !Number.isNaN(n) ? n !== 0 : false;
+  };
+
+  const orParts = clean.split('||');
+  return orParts.some((orPart) => orPart.split('&&').every((andPart) => evalSingle(andPart)));
+}
+
 function tokenizeCpp(
   source: string,
   fileName: string,
-  errors: CompileDiagnostic[]
+  errors: CompileDiagnostic[],
+  presetDefines: Record<string, string> = {}
 ): {
   tokens: Token[];
   includes: IncludeDirective[];
@@ -204,14 +263,21 @@ function tokenizeCpp(
 } {
   const tokens: Token[] = [];
   const includes: IncludeDirective[] = [];
-  const defines: Record<string, string> = {};
+  const defines: Record<string, string> = { ...presetDefines };
 
   const lines = source.split(/\r?\n/);
   const cleanedLines: string[] = [];
   let inBlockComment = false;
+  const ppStack: Array<{ parentActive: boolean; branchTaken: boolean; curActive: boolean }> = [];
+  const isCodeActive = () => (ppStack.length === 0 ? true : ppStack[ppStack.length - 1].curActive);
 
   const incRegex = /^#\s*include\s*[<"]([^>"]+)[>"]/;
   const defRegex = /^#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s*(.*)$/;
+  const undefRegex = /^#\s*undef\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  const ifdefRegex = /^#\s*ifdef\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  const ifndefRegex = /^#\s*ifndef\s+([A-Za-z_][A-Za-z0-9_]*)/;
+  const ifRegex = /^#\s*if\s+(.+)$/;
+  const elifRegex = /^#\s*elif\s+(.+)$/;
 
   for (const raw of lines) {
     let out = '';
@@ -255,18 +321,61 @@ function tokenizeCpp(
     const trimmed = out.trim();
     const lineNum = cleanedLines.length + 1;
     if (trimmed.startsWith('#')) {
-      const incMatch = trimmed.match(incRegex);
-      if (incMatch) {
-        includes.push({ header: incMatch[1].trim(), line: lineNum });
-      } else {
-        const defMatch = trimmed.match(defRegex);
-        if (defMatch) {
-          defines[defMatch[1]] = defMatch[2].trim() || '1';
+      const ifdefMatch = trimmed.match(ifdefRegex);
+      const ifndefMatch = trimmed.match(ifndefRegex);
+      const ifMatch = trimmed.match(ifRegex);
+      const elifMatch = trimmed.match(elifRegex);
+
+      if (ifdefMatch) {
+        const parentActive = isCodeActive();
+        const cond = Object.prototype.hasOwnProperty.call(defines, ifdefMatch[1]);
+        ppStack.push({ parentActive, branchTaken: cond, curActive: parentActive && cond });
+      } else if (ifndefMatch) {
+        const parentActive = isCodeActive();
+        const cond = !Object.prototype.hasOwnProperty.call(defines, ifndefMatch[1]);
+        ppStack.push({ parentActive, branchTaken: cond, curActive: parentActive && cond });
+      } else if (ifMatch) {
+        const parentActive = isCodeActive();
+        const cond = evalPreprocExpr(ifMatch[1], defines);
+        ppStack.push({ parentActive, branchTaken: cond, curActive: parentActive && cond });
+      } else if (elifMatch) {
+        const top = ppStack[ppStack.length - 1];
+        if (top) {
+          if (top.branchTaken) {
+            top.curActive = false;
+          } else {
+            const cond = evalPreprocExpr(elifMatch[1], defines);
+            top.branchTaken = cond;
+            top.curActive = top.parentActive && cond;
+          }
+        }
+      } else if (/^#\s*else\b/.test(trimmed)) {
+        const top = ppStack[ppStack.length - 1];
+        if (top) {
+          top.curActive = top.parentActive && !top.branchTaken;
+          top.branchTaken = true;
+        }
+      } else if (/^#\s*endif\b/.test(trimmed)) {
+        if (ppStack.length > 0) ppStack.pop();
+      } else if (isCodeActive()) {
+        const incMatch = trimmed.match(incRegex);
+        if (incMatch) {
+          includes.push({ header: incMatch[1].trim(), line: lineNum });
+        } else {
+          const defMatch = trimmed.match(defRegex);
+          if (defMatch) {
+            defines[defMatch[1]] = defMatch[2].trim() || '1';
+          } else {
+            const undefMatch = trimmed.match(undefRegex);
+            if (undefMatch) {
+              delete defines[undefMatch[1]];
+            }
+          }
         }
       }
       cleanedLines.push('');
     } else {
-      cleanedLines.push(out);
+      cleanedLines.push(isCodeActive() ? out : '');
     }
   }
 
@@ -862,13 +971,35 @@ class CppParser {
     }
     if (this.matchId('if')) {
       this.expectPunc('(');
-      const test = this.parseExpr();
+      let test: ASTNode;
+      if (this.cur().kind === 'PUNC' && this.cur().value === ')') {
+        this.errors.push({
+          severity: 'error',
+          file: this.fileName,
+          line: this.cur().line,
+          column: this.cur().col,
+          message: "Dijangka ungkapan syarat di dalam 'if (...)'.",
+        });
+        test = { kind: 'Literal', value: false, line };
+      } else {
+        test = this.parseExpr();
+      }
       this.expectPunc(')');
       const consequent = this.parseStatement() ?? { kind: 'Block', statements: [], line };
       const alternate = this.matchId('else')
         ? this.parseStatement() ?? { kind: 'Block', statements: [], line }
         : null;
       return { kind: 'If', test, consequent, alternate, line };
+    }
+    if (this.matchId('else')) {
+      this.errors.push({
+        severity: 'error',
+        file: this.fileName,
+        line,
+        column: this.cur().col,
+        message: "Ralat: 'else' tanpa penyataan 'if' yang sepadan.",
+      });
+      return this.parseStatement();
     }
     if (this.matchId('for')) {
       this.expectPunc('(');
@@ -1385,36 +1516,54 @@ function parseMicroPythonFile(
         const test = parsePythonExprStr(txt.slice(3, -1), ln, fileName, errors);
         const nextIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
         const conStmts = nextIndent > cur.indent ? parseSuite(nextIndent) : [];
-        let alternate: ASTNode | null = null;
-        if (idx < pyLines.length && pyLines[idx].indent === cur.indent) {
+        const rootIf: Extract<ASTNode, { kind: 'If' }> = {
+          kind: 'If',
+          test,
+          consequent: { kind: 'Block', statements: conStmts, line: ln },
+          alternate: null,
+          line: ln,
+        };
+        let tailIf = rootIf;
+        while (idx < pyLines.length && pyLines[idx].indent === cur.indent) {
           if (pyLines[idx].text.startsWith('elif ') && pyLines[idx].text.endsWith(':')) {
             const elifLn = pyLines[idx].lineNum;
             const elifTest = parsePythonExprStr(pyLines[idx].text.slice(5, -1), elifLn, fileName, errors);
             idx++;
             const elifIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
             const elifBody = elifIndent > cur.indent ? parseSuite(elifIndent) : [];
-            alternate = {
+            const nextIf: Extract<ASTNode, { kind: 'If' }> = {
               kind: 'If',
               test: elifTest,
               consequent: { kind: 'Block', statements: elifBody, line: elifLn },
               alternate: null,
               line: elifLn,
             };
+            tailIf.alternate = nextIf;
+            tailIf = nextIf;
           } else if (pyLines[idx].text === 'else:') {
             const elseLn = pyLines[idx].lineNum;
             idx++;
             const elseIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
             const elseBody = elseIndent > cur.indent ? parseSuite(elseIndent) : [];
-            alternate = { kind: 'Block', statements: elseBody, line: elseLn };
+            tailIf.alternate = { kind: 'Block', statements: elseBody, line: elseLn };
+            break;
+          } else {
+            break;
           }
         }
-        stmts.push({
-          kind: 'If',
-          test,
-          consequent: { kind: 'Block', statements: conStmts, line: ln },
-          alternate,
+        stmts.push(rootIf);
+        continue;
+      }
+      if ((txt.startsWith('elif ') && txt.endsWith(':')) || txt === 'else:') {
+        errors.push({
+          severity: 'error',
+          file: fileName,
           line: ln,
+          column: 1,
+          message: `Ralat Python: '${txt.startsWith('elif') ? 'elif' : 'else'}' tanpa 'if' yang sepadan.`,
         });
+        const badIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
+        if (badIndent > cur.indent) parseSuite(badIndent);
         continue;
       }
       if (txt.startsWith('for ') && txt.endsWith(':')) {
@@ -1595,10 +1744,25 @@ export function compileArduinoSketch(
     const includedCustomLibs: ArduinoLibrary[] = [];
     const seenLibIds = new Set<string>();
 
+    // Seed board macros for #ifdef / #if preprocessor blocks
+    const boardMacros: Record<string, string> = {
+      ARDUINO: '10819',
+      ...(board.family === 'esp32'
+        ? { ESP32: '1', ARDUINO_ARCH_ESP32: '1' }
+        : board.family === 'esp8266'
+        ? { ESP8266: '1', ARDUINO_ARCH_ESP8266: '1' }
+        : board.family === 'avr'
+        ? { ARDUINO_ARCH_AVR: '1', ...(board.id === 'uno' ? { ARDUINO_AVR_UNO: '1' } : {}) }
+        : board.family === 'rp2040'
+        ? { ARDUINO_ARCH_RP2040: '1' }
+        : {}),
+    };
+    Object.assign(defines, boardMacros);
+
     // First pass: tokenize sketch files, gather includes, and collect library files from shared folder
     const sketchTokens: Array<{ file: SketchFileTab; tokens: Token[] }> = [];
     for (const file of files) {
-      const tokRes = tokenizeCpp(file.content, file.name, errors);
+      const tokRes = tokenizeCpp(file.content, file.name, errors, defines);
       Object.assign(defines, tokRes.defines);
 
       for (const inc of tokRes.includes) {
@@ -1662,7 +1826,7 @@ export function compileArduinoSketch(
       for (const lf of orderedFiles) {
         const lowerName = lf.name.toLowerCase();
         if (!/\.(h|hpp|cpp|c)$/.test(lowerName)) continue;
-        const libTok = tokenizeCpp(lf.content, `${lib.name}/${lf.name}`, libErrors);
+        const libTok = tokenizeCpp(lf.content, `${lib.name}/${lf.name}`, libErrors, defines);
         Object.assign(defines, libTok.defines);
         const libParser = new CppParser(
           libTok.tokens,
@@ -1717,28 +1881,35 @@ export function compileArduinoSketch(
       });
     }
 
-    if (board.family === 'esp32') {
-      const inputOnly = new Set(['34', '35', '36', '39']);
-      const combinedProgram: ASTNode = { kind: 'Program', body: programBodies, line: 1 };
-      walkAst(combinedProgram, (node) => {
-        if (node.kind === 'Call' && node.callee.kind === 'Identifier') {
-          const fn = node.callee.name;
-          const arg0 = node.args[0];
-          if ((fn === 'digitalWrite' || fn === 'analogWrite') && arg0?.kind === 'Literal') {
-            const pinNum = String(arg0.value);
-            if (inputOnly.has(pinNum)) {
-              warnings.push({
-                severity: 'warning',
-                file: mainFile,
-                line: node.line,
-                column: 1,
-                message: `ESP32 GPIO${pinNum} ialah pin Input Sahaja (ADC) — tidak menyokong output.`,
-              });
-            }
+    const combinedProgram: ASTNode = { kind: 'Program', body: programBodies, line: 1 };
+    const inputOnly = new Set(['34', '35', '36', '39']);
+    walkAst(combinedProgram, (node) => {
+      if ((node.kind === 'If' || node.kind === 'While') && node.test.kind === 'Assign' && node.test.operator === '=') {
+        warnings.push({
+          severity: 'warning',
+          file: mainFile,
+          line: node.test.line,
+          column: 1,
+          message: `Amaran: '=' (tetapan nilai) digunakan dalam syarat '${node.kind === 'If' ? 'if' : 'while'}' — adakah anda maksudkan '=='?`,
+        });
+      }
+      if (board.family === 'esp32' && node.kind === 'Call' && node.callee.kind === 'Identifier') {
+        const fn = node.callee.name;
+        const arg0 = node.args[0];
+        if ((fn === 'digitalWrite' || fn === 'analogWrite') && arg0?.kind === 'Literal') {
+          const pinNum = String(arg0.value);
+          if (inputOnly.has(pinNum)) {
+            warnings.push({
+              severity: 'warning',
+              file: mainFile,
+              line: node.line,
+              column: 1,
+              message: `ESP32 GPIO${pinNum} ialah pin Input Sahaja (ADC) — tidak menyokong output.`,
+            });
           }
         }
-      });
-    }
+      }
+    });
   }
 
   const combinedAst: Extract<ASTNode, { kind: 'Program' }> = {

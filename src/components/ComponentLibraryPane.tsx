@@ -396,7 +396,7 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({
       )}
 
       {/* Component List with Thumbnails or Empty State */}
-      <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
+      <div className="flex-1 min-h-0 overflow-auto p-1.5 space-y-1">
         {filteredDefs.length === 0 ? (
           <div className="h-full min-h-36 flex flex-col items-center justify-center text-center px-4 py-6 gap-2">
             <Search className="w-6 h-6 text-slate-400" />

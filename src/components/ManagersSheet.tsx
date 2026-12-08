@@ -169,26 +169,63 @@ export const ManagersSheet: React.FC = () => {
     <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-2 sm:p-4">
       <div className="w-full max-w-4xl max-h-[90dvh] rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-2xl flex flex-col overflow-hidden">
         {/* Modal Header */}
-        <div className="shrink-0 px-4 py-3 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            {state.activeModal === 'BOARDS' && <Cpu className="w-5 h-5 text-teal-500 shrink-0" />}
-            {state.activeModal === 'LIBRARIES' && <BookOpen className="w-5 h-5 text-teal-500 shrink-0" />}
-            {state.activeModal === 'SKETCHES' && <FolderOpen className="w-5 h-5 text-teal-500 shrink-0" />}
-            {state.activeModal === 'PLUGINS' && <Puzzle className="w-5 h-5 text-teal-500 shrink-0" />}
-            {state.activeModal === 'SETTINGS' && <Settings className="w-5 h-5 text-teal-500 shrink-0" />}
-            <h2 className="font-bold text-base truncate">{modalTitle}</h2>
+        <div className="shrink-0 px-4 py-2.5 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {state.activeModal === 'BOARDS' && <Cpu className="w-5 h-5 text-teal-500 shrink-0" />}
+              {state.activeModal === 'LIBRARIES' && <BookOpen className="w-5 h-5 text-teal-500 shrink-0" />}
+              {state.activeModal === 'SKETCHES' && <FolderOpen className="w-5 h-5 text-teal-500 shrink-0" />}
+              {state.activeModal === 'PLUGINS' && <Puzzle className="w-5 h-5 text-teal-500 shrink-0" />}
+              {state.activeModal === 'SETTINGS' && <Settings className="w-5 h-5 text-teal-500 shrink-0" />}
+              <h2 className="font-bold text-base truncate">{modalTitle}</h2>
+            </div>
+
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div className="hidden md:flex items-center gap-1 overflow-x-auto no-scrollbar">
+                {(['BOARDS', 'LIBRARIES', 'SKETCHES', 'PLUGINS', 'SETTINGS'] as const).map((tab) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    onClick={() => setActiveModal(tab)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium shrink-0 cursor-pointer ${
+                      state.activeModal === tab
+                        ? 'bg-teal-600 text-white'
+                        : 'text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+                    }`}
+                  >
+                    {tab === 'BOARDS'
+                      ? t.navBoards
+                      : tab === 'LIBRARIES'
+                      ? t.navLibraries
+                      : tab === 'SKETCHES'
+                      ? t.navSketches
+                      : tab === 'PLUGINS'
+                      ? t.navPlugins
+                      : t.navSettings}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveModal(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800/70 cursor-pointer shrink-0"
+                aria-label={t.close}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <div className="flex md:hidden items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
             {(['BOARDS', 'LIBRARIES', 'SKETCHES', 'PLUGINS', 'SETTINGS'] as const).map((tab) => (
               <button
-                key={tab}
+                key={`mob_${tab}`}
                 type="button"
                 onClick={() => setActiveModal(tab)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer hidden md:inline-flex ${
+                className={`px-2.5 py-1 rounded-md text-xs font-medium shrink-0 cursor-pointer ${
                   state.activeModal === tab
                     ? 'bg-teal-600 text-white'
-                    : 'text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+                    : 'bg-slate-200/50 dark:bg-slate-800/50 text-slate-600 dark:text-slate-300'
                 }`}
               >
                 {tab === 'BOARDS'
@@ -202,19 +239,11 @@ export const ManagersSheet: React.FC = () => {
                   : t.navSettings}
               </button>
             ))}
-            <button
-              type="button"
-              onClick={() => setActiveModal(null)}
-              className="p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800/70 cursor-pointer"
-              aria-label={t.close}
-            >
-              <X className="w-4 h-4" />
-            </button>
           </div>
         </div>
 
         {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-sm">
+        <div className="flex-1 overflow-auto p-4 space-y-4 text-sm">
           {/* ================= BOARDS ================= */}
           {state.activeModal === 'BOARDS' && (
             <>
