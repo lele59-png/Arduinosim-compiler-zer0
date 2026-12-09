@@ -22,15 +22,20 @@ import {
   Search,
   Settings,
   Smartphone,
+  Sparkles,
   Trash2,
   Upload,
   Wifi,
   X,
 } from 'lucide-react';
 import {
+  extractWhatNewBullets,
+} from '../data/appUpdateChecker';
+import {
   buildCustomLibraryTemplate,
   detectIncludesInCode,
   exportLibraryAsZip,
+  matchesLibraryHeader,
   sanitizeLibraryIdentifier,
 } from '../data/defaultLibraries';
 import { ANDROID_LIBRARIES_PATH } from '../data/deviceStorageFolder';
@@ -79,9 +84,12 @@ export const ManagersSheet: React.FC = () => {
     toggleInstallLibrary,
     updateLibrary,
     importLibraryZip,
+    importLibraryFiles,
+    loadLibraryExample,
     createOrUpdateCustomLibrary,
     deleteCustomLibrary,
     openLibraryInEditor,
+    openMainMenuSection,
     registerCustomPlugin,
     deleteCustomPlugin,
     setLang,
@@ -110,6 +118,7 @@ export const ManagersSheet: React.FC = () => {
   const [customLibHeaderCode, setCustomLibHeaderCode] = useState(initialTpl.headerCode);
   const [customLibCppCode, setCustomLibCppCode] = useState(initialTpl.cppCode);
   const zipInputRef = useRef<HTMLInputElement | null>(null);
+  const libFilesInputRef = useRef<HTMLInputElement | null>(null);
   const sketchZipInputRef = useRef<HTMLInputElement | null>(null);
 
   const [newProjectName, setNewProjectName] = useState('');
@@ -259,7 +268,7 @@ export const ManagersSheet: React.FC = () => {
                     className="w-full h-9 pl-9 pr-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
                   />
                 </div>
-                {['ALL', 'avr', 'esp32', 'esp8266', 'arm', 'rp2040'].map((fam) => (
+                {['ALL', 'arduino', 'esp32', 'esp8266', 'rp2040', 'arm'].map((fam) => (
                   <button
                     key={fam}
                     type="button"
@@ -278,7 +287,23 @@ export const ManagersSheet: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {state.boards
                   .filter((b) => {
-                    if (boardFamily !== 'ALL' && b.family !== boardFamily && b.id !== boardFamily) {
+                    if (boardFamily === 'arduino' && b.family !== 'arduino') return false;
+                    if (boardFamily === 'esp32' && b.family !== 'esp32') return false;
+                    if (boardFamily === 'esp8266' && b.id !== 'esp8266') return false;
+                    if (
+                      boardFamily === 'rp2040' &&
+                      !b.id.startsWith('pico') &&
+                      !b.fqbn.startsWith('rp2040:')
+                    ) {
+                      return false;
+                    }
+                    if (
+                      boardFamily === 'arm' &&
+                      b.id !== 'bluepill' &&
+                      !b.id.startsWith('teensy') &&
+                      b.id !== 'due' &&
+                      b.id !== 'giga_r1_wifi'
+                    ) {
                       return false;
                     }
                     const q = boardSearch.trim().toLowerCase();
@@ -387,7 +412,7 @@ export const ManagersSheet: React.FC = () => {
                 <input
                   ref={zipInputRef}
                   type="file"
-                  accept=".zip"
+                  accept=".zip,application/zip,application/x-zip-compressed"
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
@@ -395,7 +420,29 @@ export const ManagersSheet: React.FC = () => {
                     const res = await importLibraryZip(file);
                     setLibMessage(
                       res.ok
-                        ? `${t.zipInstalled} (${res.lib.name} → ${res.lib.folderPath ?? ANDROID_LIBRARIES_PATH})`
+                        ? `${t.zipInstalled} (${res.lib.name}${
+                            res.lib.examples?.length
+                              ? ` · ${res.lib.examples.length} ${isMs ? 'contoh' : 'examples'}`
+                              : ''
+                          } → ${res.lib.folderPath ?? ANDROID_LIBRARIES_PATH})`
+                        : `${t.zipInvalid} ${res.error}`
+                    );
+                    e.target.value = '';
+                  }}
+                />
+                <input
+                  ref={libFilesInputRef}
+                  type="file"
+                  accept=".h,.hpp,.cpp,.c,.ino,.properties"
+                  multiple
+                  className="hidden"
+                  onChange={async (e) => {
+                    const files = Array.from(e.target.files ?? []);
+                    if (files.length === 0) return;
+                    const res = await importLibraryFiles(files);
+                    setLibMessage(
+                      res.ok
+                        ? `${t.zipInstalled} (${res.lib.name} · ${res.lib.headers.slice(0, 3).join(', ')} → ${res.lib.folderPath ?? ANDROID_LIBRARIES_PATH})`
                         : `${t.zipInvalid} ${res.error}`
                     );
                     e.target.value = '';
@@ -408,6 +455,14 @@ export const ManagersSheet: React.FC = () => {
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>{t.uploadZip}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => libFilesInputRef.current?.click()}
+                  className="h-9 px-3 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Code2 className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Import .h / .cpp' : 'Import .h / .cpp'}</span>
                 </button>
                 <button
                   type="button"
@@ -731,7 +786,7 @@ export const ManagersSheet: React.FC = () => {
                   })
                   .map((lib) => {
                     const inUse = lib.headers.some((h) =>
-                      detectedHeaders.some((dh) => dh.toLowerCase() === h.toLowerCase())
+                      detectedHeaders.some((dh) => matchesLibraryHeader([h], dh))
                     );
                     const hasUpdate = Boolean(lib.availableVersion && lib.availableVersion !== lib.version);
                     const isCustom = Boolean(lib.isCustomZip || lib.isCustomCreated || (lib.files && lib.files.length > 0));
@@ -777,6 +832,27 @@ export const ManagersSheet: React.FC = () => {
                             {lib.headers.join(', ')} · {lib.author}
                             {lib.folderPath ? ` · ${lib.folderPath}` : ''}
                           </div>
+                          {lib.examples && lib.examples.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              <span className="text-[10px] font-semibold text-teal-600 dark:text-teal-400">
+                                {isMs ? 'Contoh (.ino):' : 'Examples (.ino):'}
+                              </span>
+                              {lib.examples.map((ex) => (
+                                <button
+                                  key={ex.id}
+                                  type="button"
+                                  onClick={() => {
+                                    loadLibraryExample(lib.id, ex.id);
+                                    setActiveModal(null);
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-teal-500/15 hover:bg-teal-500/25 text-teal-600 dark:text-teal-300 font-mono-code text-[10.5px] flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Play className="w-2.5 h-2.5 fill-current" />
+                                  <span>{isMs ? ex.titleMs : ex.titleEn}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           {lib.files && lib.files.length > 0 && (
@@ -1360,12 +1436,70 @@ export const ManagersSheet: React.FC = () => {
                 )}
 
                 {state.updateInfo && (
-                  <div className="p-2.5 rounded-lg bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] space-y-1.5 text-xs">
-                    <div className="font-semibold">
-                      {state.updateInfo.hasUpdate
-                        ? `${isMs ? 'Versi baharu tersedia' : 'Update available'}: ${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''}`
-                        : `${isMs ? 'Anda menggunakan versi terkini' : 'You are on the latest version'} (${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''})`}
+                  <div className="p-2.5 rounded-lg bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] space-y-2 text-xs">
+                    <div className="font-semibold flex items-center justify-between gap-2">
+                      <span>
+                        {state.updateInfo.hasUpdate
+                          ? `${isMs ? 'Versi baharu tersedia' : 'Update available'}: ${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''}`
+                          : `${isMs ? 'Anda menggunakan versi terkini' : 'You are on the latest version'} (${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''})`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveModal(null);
+                          openMainMenuSection('UPDATES');
+                        }}
+                        className="text-[11px] text-teal-500 hover:underline font-semibold shrink-0 cursor-pointer"
+                      >
+                        {isMs ? 'Lihat Apa Yang Baharu →' : "View What's New →"}
+                      </button>
                     </div>
+
+                    {(() => {
+                      const relBullets =
+                        state.updateInfo.newerReleases && state.updateInfo.newerReleases.length > 0
+                          ? state.updateInfo.newerReleases.flatMap((rel) =>
+                              extractWhatNewBullets(rel.notes).map((line) => `${rel.tag}: ${line}`)
+                            )
+                          : extractWhatNewBullets(state.updateInfo.releaseNotes);
+                      const commits = state.updateInfo.recentCommits ?? [];
+                      if (relBullets.length === 0 && commits.length === 0) return null;
+                      return (
+                        <div className="p-2 rounded bg-[var(--ide-editor-bg)] border border-[var(--ide-border-subtle)] space-y-1.5">
+                          <div className="font-semibold text-[11px] text-emerald-500 flex items-center gap-1">
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>
+                              {isMs
+                                ? 'Apa Yang Baharu dalam Kemaskini Terbaru:'
+                                : "What's New in the Latest Update:"}
+                            </span>
+                          </div>
+                          {relBullets.length > 0 && (
+                            <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                              {relBullets.slice(0, 6).map((b, i) => (
+                                <li key={i}>{b}</li>
+                              ))}
+                            </ul>
+                          )}
+                          {commits.length > 0 && (
+                            <div className="space-y-0.5 pt-1 border-t border-[var(--ide-border-subtle)]">
+                              <div className="text-[10.5px] font-semibold text-slate-500">
+                                {isMs ? 'Perubahan Komit Terbaru:' : 'Latest Commits:'}
+                              </div>
+                              {commits.slice(0, 5).map((c) => (
+                                <div
+                                  key={c.sha}
+                                  className="text-[10.5px] font-mono-code text-slate-500 dark:text-slate-300 truncate"
+                                >
+                                  <span className="text-teal-500">{c.sha}</span> · {c.message}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     <div className="flex flex-wrap gap-2">
                       <a
                         href={state.updateInfo.releaseUrl}

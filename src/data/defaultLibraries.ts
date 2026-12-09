@@ -329,71 +329,192 @@ export function detectIncludesInCode(code: string): string[] {
   return found;
 }
 
+export function normalizeHeaderPath(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\/+/, '')
+    .replace(/^src\//i, '')
+    .toLowerCase();
+}
+
+export function matchesLibraryHeader(libHeaders: string[], incHeader: string): boolean {
+  const cleanInc = normalizeHeaderPath(incHeader);
+  if (!cleanInc) return false;
+  const incBase = cleanInc.split('/').pop() ?? cleanInc;
+  return libHeaders.some((h) => {
+    const cleanH = normalizeHeaderPath(h);
+    if (!cleanH) return false;
+    const hBase = cleanH.split('/').pop() ?? cleanH;
+    return cleanH === cleanInc || hBase === incBase;
+  });
+}
+
 export function findLibraryForHeader(
   header: string,
   libraries: ArduinoLibrary[]
 ): ArduinoLibrary | undefined {
-  const lower = header.toLowerCase();
-  return libraries.find((lib) => lib.headers.some((h) => h.toLowerCase() === lower));
+  const cleanInc = normalizeHeaderPath(header);
+  const exact = libraries.find((lib) =>
+    lib.headers.some((h) => normalizeHeaderPath(h) === cleanInc)
+  );
+  if (exact) return exact;
+  return libraries.find((lib) => matchesLibraryHeader(lib.headers, header));
+}
+
+function stripTopLevelFolder(entries: Array<{ path: string; contentPromise: () => Promise<string> }>) {
+  const firstSegments = new Set<string>();
+  let allHaveSlash = true;
+  for (const e of entries) {
+    const parts = e.path.split('/').filter(Boolean);
+    if (parts.length < 2) {
+      allHaveSlash = false;
+      break;
+    }
+    firstSegments.add(parts[0]);
+  }
+  const shouldStrip = allHaveSlash && firstSegments.size === 1;
+  return entries.map((e) => {
+    const parts = e.path.split('/').filter(Boolean);
+    const rel = shouldStrip ? parts.slice(1).join('/') : parts.join('/');
+    return { ...e, rel };
+  });
 }
 
 export async function parseLibraryZip(file: File): Promise<ArduinoLibrary> {
   const zip = await JSZip.loadAsync(file);
-  const headerFiles: string[] = [];
+  const rawEntries: Array<{ path: string; contentPromise: () => Promise<string> }> = [];
+
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir) continue;
+    const norm = entry.name.replace(/\\/g, '/').replace(/^\/+/, '');
+    const base = norm.split('/').pop() ?? norm;
+    if (!norm || /(^|\/)__MACOSX(\/|$)/i.test(norm) || base.startsWith('._')) continue;
+    rawEntries.push({
+      path: norm,
+      contentPromise: () => entry.async('string'),
+    });
+  }
+
+  const normalized = stripTopLevelFolder(rawEntries);
+  const headerCandidates: string[] = [];
   const extractedFiles: SketchFileTab[] = [];
+  const seenFilePaths = new Set<string>();
+  const exampleGroups = new Map<string, SketchFileTab[]>();
   let propsText: string | null = null;
 
-  const entries = Object.values(zip.files);
-  for (const entry of entries) {
-    if (entry.dir) continue;
-    const name = entry.name;
-    if (/\/examples\//i.test(name) || /\/test\//i.test(name)) continue;
-    const base = name.split('/').pop() ?? name;
+  for (const item of normalized) {
+    const rel = item.rel;
+    if (!rel) continue;
+    const lowerRel = rel.toLowerCase();
+
+    if (/^(?:test|tests|extras|docs|ci|\.github)\//i.test(lowerRel)) continue;
+
+    // Collect bundled example sketches inside examples/...
+    if (/^examples\//i.test(lowerRel)) {
+      const base = rel.split('/').pop() ?? rel;
+      if (/\.(ino|pde|h|hpp|cpp|c)$/i.test(base)) {
+        const parts = rel.split('/');
+        const groupKey = parts.length >= 3 ? parts.slice(1, -1).join('/') : parts[1] || base;
+        const content = await item.contentPromise();
+        const arr = exampleGroups.get(groupKey) ?? [];
+        arr.push({ name: base, content });
+        exampleGroups.set(groupKey, arr);
+      }
+      continue;
+    }
+
+    const base = rel.split('/').pop() ?? rel;
     if (/\.(h|hpp|cpp|c)$/i.test(base)) {
-      const content = await entry.async('string');
-      if (!extractedFiles.some((f) => f.name.toLowerCase() === base.toLowerCase())) {
-        extractedFiles.push({ name: base, content });
+      const content = await item.contentPromise();
+      const cleanedRel = rel.replace(/^src\//i, '');
+      const key = cleanedRel.toLowerCase();
+      if (!seenFilePaths.has(key)) {
+        seenFilePaths.add(key);
+        extractedFiles.push({ name: cleanedRel, content });
       }
       if (/\.(h|hpp)$/i.test(base)) {
-        headerFiles.push(base);
+        headerCandidates.push(cleanedRel);
       }
-    } else if (/library\.properties$/i.test(name)) {
-      propsText = await entry.async('string');
-      if (!extractedFiles.some((f) => f.name.toLowerCase() === 'library.properties')) {
+    } else if (/^library\.properties$/i.test(base)) {
+      propsText = (await item.contentPromise()).replace(/\r\n/g, '\n');
+      if (!seenFilePaths.has('library.properties')) {
+        seenFilePaths.add('library.properties');
         extractedFiles.push({ name: 'library.properties', content: propsText });
       }
     }
   }
 
-  const uniqueHeaders = Array.from(new Set(headerFiles.filter(Boolean))).slice(0, 12);
-  if (uniqueHeaders.length === 0) {
-    throw new Error('NO_HEADERS');
-  }
-
-  let libName = file.name.replace(/\.zip$/i, '').replace(/-[\d.]+$/, '');
+  let libName = file.name.replace(/\.zip$/i, '').replace(/-[\d.]+(?:-[a-z0-9]+)?$/i, '').replace(/-(master|main)$/i, '');
   let version = '1.0.0';
   let author = 'Custom (.zip)';
-  let description = 'Library dipasang daripada arkib .zip dan disimpan dalam folder yang sama.';
+  let category = 'Custom';
+  let description = 'Library dipasang daripada arkib .zip dan disimpan dalam folder bersama.';
+  let propsIncludes: string[] = [];
 
   if (propsText) {
     const getProp = (key: string): string | null => {
-      const m = new RegExp(`^${key}\\s*=\\s*(.+)$`, 'm').exec(propsText!);
+      const m = new RegExp(`^${key}\\s*=\\s*(.+)$`, 'mi').exec(propsText!);
       return m ? m[1].trim() : null;
     };
     libName = getProp('name') ?? libName;
     version = getProp('version') ?? version;
-    author = getProp('author') ?? author;
+    author = getProp('author') ?? getProp('maintainer') ?? author;
+    category = getProp('category') ?? category;
     description = getProp('sentence') ?? getProp('paragraph') ?? description;
+    const rawIncludes = getProp('includes');
+    if (rawIncludes) {
+      propsIncludes = rawIncludes
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    }
   }
 
-  const safeId = libName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  // Prioritize primary headers (from library.properties `includes=`, or matching libName, or top-level)
+  const slugLower = libName.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const scoreHeader = (hdr: string): number => {
+    const norm = normalizeHeaderPath(hdr);
+    const base = (norm.split('/').pop() ?? norm).replace(/\.(h|hpp)$/i, '').replace(/[^a-z0-9]/g, '');
+    if (propsIncludes.some((p) => normalizeHeaderPath(p) === norm)) return 0;
+    if (slugLower && base === slugLower) return 1;
+    if (!hdr.includes('/')) return 2;
+    return 3;
+  };
+
+  const uniqueHeaders = Array.from(new Set([...propsIncludes, ...headerCandidates].filter(Boolean))).sort(
+    (a, b) => scoreHeader(a) - scoreHeader(b) || a.length - b.length
+  );
+
+  if (uniqueHeaders.length === 0) {
+    throw new Error('NO_HEADERS');
+  }
+
+  const examples = Array.from(exampleGroups.entries())
+    .map(([exName, exFiles]) => {
+      const sorted = [...exFiles].sort((a, b) => {
+        const aIno = /\.(ino|pde)$/i.test(a.name) ? 0 : 1;
+        const bIno = /\.(ino|pde)$/i.test(b.name) ? 0 : 1;
+        return aIno - bIno;
+      });
+      if (!sorted.some((f) => /\.(ino|pde)$/i.test(f.name))) return null;
+      return {
+        id: `${libName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${exName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+        titleMs: exName,
+        titleEn: exName,
+        files: sorted,
+      };
+    })
+    .filter((ex): ex is NonNullable<typeof ex> => Boolean(ex));
+
+  const safeId = libName.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'custom_zip';
   const mainHeader = uniqueHeaders[0];
   return {
     id: `zip_${safeId}_${Date.now()}`,
     name: libName,
     version,
     author,
-    category: 'Custom',
+    category,
     headers: uniqueHeaders,
     simStatus: extractedFiles.length > 0 ? 'SIMULATED' : 'STUB',
     descriptionMs: description,
@@ -402,7 +523,69 @@ export async function parseLibraryZip(file: File): Promise<ArduinoLibrary> {
     availableVersion: version,
     isCustomZip: true,
     files: extractedFiles,
+    ...(examples.length > 0 ? { examples } : {}),
     sampleSnippet: `#include <${mainHeader}>`,
+  };
+}
+
+export async function parseUploadedLibraryFiles(files: File[]): Promise<ArduinoLibrary> {
+  const extractedFiles: SketchFileTab[] = [];
+  const headerFiles: string[] = [];
+  let propsText: string | null = null;
+
+  for (const file of files) {
+    const base = file.name.split('/').pop() ?? file.name;
+    if (/\.(h|hpp|cpp|c)$/i.test(base)) {
+      const content = await file.text();
+      if (!extractedFiles.some((f) => f.name.toLowerCase() === base.toLowerCase())) {
+        extractedFiles.push({ name: base, content });
+      }
+      if (/\.(h|hpp)$/i.test(base)) {
+        headerFiles.push(base);
+      }
+    } else if (/^library\.properties$/i.test(base)) {
+      propsText = (await file.text()).replace(/\r\n/g, '\n');
+      extractedFiles.push({ name: 'library.properties', content: propsText });
+    }
+  }
+
+  const uniqueHeaders = Array.from(new Set(headerFiles));
+  if (uniqueHeaders.length === 0) {
+    throw new Error('NO_HEADERS');
+  }
+
+  let libName = uniqueHeaders[0].replace(/\.(h|hpp)$/i, '');
+  let version = '1.0.0';
+  let author = 'Pengguna ArduinoSim';
+  let description = `Library tersuai daripada fail ${uniqueHeaders.join(', ')}.`;
+
+  if (propsText) {
+    const getProp = (key: string): string | null => {
+      const m = new RegExp(`^${key}\\s*=\\s*(.+)$`, 'mi').exec(propsText!);
+      return m ? m[1].trim() : null;
+    };
+    libName = getProp('name') ?? libName;
+    version = getProp('version') ?? version;
+    author = getProp('author') ?? author;
+    description = getProp('sentence') ?? getProp('paragraph') ?? description;
+  }
+
+  const safeId = libName.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'custom_lib';
+  return {
+    id: `files_${safeId}_${Date.now()}`,
+    name: libName,
+    version,
+    author,
+    category: 'Custom',
+    headers: uniqueHeaders,
+    simStatus: 'SIMULATED',
+    descriptionMs: description,
+    descriptionEn: description,
+    installed: true,
+    availableVersion: version,
+    isCustomCreated: true,
+    files: extractedFiles,
+    sampleSnippet: `#include <${uniqueHeaders[0]}>`,
   };
 }
 

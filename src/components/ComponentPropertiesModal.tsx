@@ -120,6 +120,7 @@ const KNOWN_HANDLED_KEYS: Record<string, string[]> = {
   wifi_esp01: ['baudRate'],
   pir: ['motionDetected'],
   touch_ttp223: ['activeHigh'],
+  mic_sound: ['soundLevelPct', 'soundThresholdPct'],
 };
 
 export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> = ({
@@ -1316,6 +1317,105 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                   className="w-full accent-emerald-500"
                 />
               </label>
+            </div>
+          )}
+
+          {model === 'mic_sound' && (
+            <div className="space-y-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {isMs ? 'Sensor Mikrofon / Bunyi (KY-037)' : 'Microphone Sound Sensor (KY-037)'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded font-mono-code text-[10px] font-semibold ${
+                    (comp.runtimeState.soundLevelPct ?? 25) >=
+                    (comp.runtimeState.soundThresholdPct ?? 55)
+                      ? 'bg-emerald-500/20 text-emerald-500'
+                      : 'bg-slate-500/15 text-slate-500'
+                  }`}
+                >
+                  DO:{' '}
+                  {(comp.runtimeState.soundLevelPct ?? 25) >=
+                  (comp.runtimeState.soundThresholdPct ?? 55)
+                    ? 'HIGH'
+                    : 'LOW'}
+                </span>
+              </div>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-700 dark:text-slate-300">
+                    {isMs ? 'Paras Bunyi Semasa (AO)' : 'Live Sound Level (AO)'}
+                  </span>
+                  <span className="font-mono-code font-semibold">
+                    {Math.round(comp.runtimeState.soundLevelPct ?? 25)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(comp.runtimeState.soundLevelPct ?? 25)}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      soundLevelPct: val,
+                    }));
+                    updateComponentParams(comp.instanceId, { soundLevelPct: val });
+                  }}
+                  className="w-full accent-rose-500"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-700 dark:text-slate-300">
+                    {isMs ? 'Ambang Potensiometer DO' : 'DO Trigger Threshold'}
+                  </span>
+                  <span className="font-mono-code font-semibold">
+                    {Math.round(comp.runtimeState.soundThresholdPct ?? 55)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={10}
+                  max={95}
+                  value={Math.round(comp.runtimeState.soundThresholdPct ?? 55)}
+                  onChange={(e) => {
+                    const thr = Number(e.target.value);
+                    updateComponentParams(comp.instanceId, { soundThresholdPct: thr });
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      soundThresholdPct: thr,
+                    }));
+                  }}
+                  className="w-full accent-amber-500"
+                />
+              </label>
+
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {[
+                  { label: isMs ? 'Tenang (20%)' : 'Quiet (20%)', val: 20 },
+                  { label: isMs ? 'Bercakap (50%)' : 'Voice (50%)', val: 50 },
+                  { label: isMs ? 'Tepuk (90%)' : 'Clap (90%)', val: 90 },
+                ].map((preset) => (
+                  <button
+                    key={preset.val}
+                    type="button"
+                    onClick={() => {
+                      updateComponentRuntime(comp.instanceId, (rt) => ({
+                        ...rt,
+                        soundLevelPct: preset.val,
+                      }));
+                      updateComponentParams(comp.instanceId, { soundLevelPct: preset.val });
+                    }}
+                    className="px-2 py-1 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-rose-500 text-[11px] font-semibold cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 

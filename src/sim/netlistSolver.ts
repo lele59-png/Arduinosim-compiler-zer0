@@ -346,6 +346,23 @@ export function solveCircuitNetlist(
         const moisture = Math.max(0, Math.min(100, comp.runtimeState.moisturePct ?? 45)) / 100;
         rawVoltage.set(aoNet, gnd + moisture * (vcc - gnd));
       }
+    } else if (def.model === 'mic_sound') {
+      const vccNet = refToRawNet.get(`${comp.instanceId}:VCC`);
+      const gndNet = refToRawNet.get(`${comp.instanceId}:GND`);
+      const aoNet = refToRawNet.get(`${comp.instanceId}:AO`);
+      const doNet = refToRawNet.get(`${comp.instanceId}:DO`);
+      const vcc = vccNet ? rawVoltage.get(vccNet) ?? null : null;
+      const gnd = gndNet ? rawVoltage.get(gndNet) ?? null : null;
+      if (vcc !== null && vcc >= 2.4 && gnd !== null && gnd < 1) {
+        const levelPct = Math.max(0, Math.min(100, comp.runtimeState.soundLevelPct ?? Number(comp.params.soundLevelPct ?? 25)));
+        const threshPct = Math.max(0, Math.min(100, Number(comp.params.soundThresholdPct ?? def.params.soundThresholdPct ?? 55)));
+        if (aoNet) {
+          rawVoltage.set(aoNet, gnd + (levelPct / 100) * (vcc - gnd));
+        }
+        if (doNet) {
+          rawVoltage.set(doNet, levelPct >= threshPct ? Math.min(vcc, 3.3) : 0);
+        }
+      }
     }
   }
 

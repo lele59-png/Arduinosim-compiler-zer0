@@ -1,3 +1,7 @@
+import {
+  matchesLibraryHeader,
+  normalizeHeaderPath,
+} from '../data/defaultLibraries';
 import type {
   ArduinoLibrary,
   BoardDefinition,
@@ -625,6 +629,79 @@ class CppParser {
     return params;
   }
 
+  private parseCtorInitializerList(): ASTNode[] {
+    const inits: ASTNode[] = [];
+    if (!this.matchPunc(':')) return inits;
+    while (
+      this.cur().kind !== 'EOF' &&
+      !(this.cur().kind === 'PUNC' && (this.cur().value === '{' || this.cur().value === ';'))
+    ) {
+      if (this.cur().kind === 'ID') {
+        const ln = this.cur().line;
+        const fieldName = this.next().value;
+        if (this.matchPunc('(')) {
+          let arg: ASTNode | null = null;
+          if (!(this.cur().kind === 'PUNC' && this.cur().value === ')')) {
+            arg = this.parseExpr();
+            while (this.matchPunc(',')) {
+              this.parseExpr();
+            }
+          }
+          this.matchPunc(')');
+          if (arg) {
+            inits.push({
+              kind: 'ExprStmt',
+              expression: {
+                kind: 'Assign',
+                operator: '=',
+                left: { kind: 'Identifier', name: fieldName, line: ln },
+                right: arg,
+                line: ln,
+              },
+              line: ln,
+            });
+          }
+        } else if (this.matchPunc('{')) {
+          let arg: ASTNode | null = null;
+          if (!(this.cur().kind === 'PUNC' && this.cur().value === '}')) {
+            arg = this.parseExpr();
+          }
+          this.matchPunc('}');
+          if (arg) {
+            inits.push({
+              kind: 'ExprStmt',
+              expression: {
+                kind: 'Assign',
+                operator: '=',
+                left: { kind: 'Identifier', name: fieldName, line: ln },
+                right: arg,
+                line: ln,
+              },
+              line: ln,
+            });
+          }
+        }
+      } else {
+        this.next();
+      }
+      this.matchPunc(',');
+    }
+    return inits;
+  }
+
+  private skipAngleTemplate(): void {
+    if (this.cur().kind !== 'PUNC' || this.cur().value !== '<') return;
+    let depth = 0;
+    while (this.cur().kind !== 'EOF') {
+      const t = this.next();
+      if (t.kind === 'PUNC' && t.value === '<') depth++;
+      else if (t.kind === 'PUNC' && t.value === '>') {
+        depth--;
+        if (depth <= 0) break;
+      }
+    }
+  }
+
   private parseClassDecl(): void {
     const clsName = this.cur().kind === 'ID' ? this.next().value : '';
     if (!clsName) {
@@ -651,6 +728,10 @@ class CppParser {
         this.matchPunc(':');
         continue;
       }
+      if (this.matchId('friend') || this.matchId('using') || this.matchId('typedef')) {
+        this.skipToSemi();
+        continue;
+      }
       // Inline constructor: ClassName(...) { ... } or ClassName(...);
       if (
         this.cur().kind === 'ID' &&
@@ -660,17 +741,10 @@ class CppParser {
       ) {
         this.next();
         const params = this.parseParamList();
-        if (this.matchPunc(':')) {
-          while (
-            this.cur().kind !== 'EOF' &&
-            !(this.cur().kind === 'PUNC' && (this.cur().value === '{' || this.cur().value === ';'))
-          ) {
-            this.next();
-          }
-        }
+        const initStmts = this.parseCtorInitializerList();
         if (this.cur().kind === 'PUNC' && this.cur().value === '{') {
           const blk = this.parseBlock();
-          clsDef.constructors.push({ params, body: blk.statements });
+          clsDef.constructors.push({ params, body: [...initStmts, ...blk.statements] });
         } else {
           this.matchPunc(';');
         }
@@ -696,8 +770,10 @@ class CppParser {
         const mName = this.next().value;
         if (this.cur().kind === 'PUNC' && this.cur().value === '(') {
           const params = this.parseParamList();
-          // optional trailing `const`
-          this.matchId('const');
+          // optional trailing `const` / `override`
+          while (this.matchId('const') || this.matchId('override') || this.matchId('noexcept')) {
+            // consume qualifiers
+          }
           if (this.cur().kind === 'PUNC' && this.cur().value === '{') {
             const blk = this.parseBlock();
             clsDef.methods[mName] = {
@@ -725,9 +801,29 @@ class CppParser {
 
   parseProgram(): Extract<ASTNode, { kind: 'Program' }> {
     const body: ASTNode[] = [];
+    let namespaceDepth = 0;
     while (this.cur().kind !== 'EOF') {
       try {
         if (this.matchPunc(';')) continue;
+        if (namespaceDepth > 0 && this.matchPunc('}')) {
+          namespaceDepth--;
+          continue;
+        }
+        if (this.matchId('template')) {
+          this.skipAngleTemplate();
+          continue;
+        }
+        if (this.matchId('namespace')) {
+          while (this.cur().kind === 'ID' || this.matchPunc('::')) {
+            if (this.cur().kind === 'ID') this.next();
+          }
+          if (this.matchPunc('{')) {
+            namespaceDepth++;
+          } else {
+            this.matchPunc(';');
+          }
+          continue;
+        }
         if (this.matchId('class') || this.matchId('struct')) {
           this.parseClassDecl();
           continue;
@@ -755,18 +851,11 @@ class CppParser {
           this.next(); // ::
           this.next(); // ClassName
           const params = this.parseParamList();
-          if (this.matchPunc(':')) {
-            while (
-              this.cur().kind !== 'EOF' &&
-              !(this.cur().kind === 'PUNC' && (this.cur().value === '{' || this.cur().value === ';'))
-            ) {
-              this.next();
-            }
-          }
+          const initStmts = this.parseCtorInitializerList();
           const clsDef = this.ensureClassDef(clsName);
           if (this.cur().kind === 'PUNC' && this.cur().value === '{') {
             const blk = this.parseBlock();
-            clsDef.constructors.push({ params, body: blk.statements });
+            clsDef.constructors.push({ params, body: [...initStmts, ...blk.statements] });
           } else {
             this.matchPunc(';');
           }
@@ -837,7 +926,15 @@ class CppParser {
         else if (tok.value === ')') {
           depth--;
           if (depth === 0) {
-            const after = this.tokens[j + 1];
+            let k = j + 1;
+            while (
+              k < this.tokens.length &&
+              this.tokens[k].kind === 'ID' &&
+              ['const', 'override', 'noexcept', 'final'].includes(this.tokens[k].value)
+            ) {
+              k++;
+            }
+            const after = this.tokens[k];
             return Boolean(after && after.kind === 'PUNC' && after.value === '{');
           }
         }
@@ -858,8 +955,27 @@ class CppParser {
         else if (tok.value === ')') {
           depth--;
           if (depth === 0) {
-            const after = this.tokens[j + 1];
-            return Boolean(after && after.kind === 'PUNC' && after.value === ';');
+            let k = j + 1;
+            let hasQual = false;
+            while (
+              k < this.tokens.length &&
+              this.tokens[k].kind === 'ID' &&
+              ['const', 'override', 'noexcept', 'final'].includes(this.tokens[k].value)
+            ) {
+              hasQual = true;
+              k++;
+            }
+            const after = this.tokens[k];
+            if (!after || after.kind !== 'PUNC' || after.value !== ';') return false;
+            if (hasQual || j === this.pos + 1) return true;
+            const firstInner = this.tokens[this.pos + 1];
+            return Boolean(
+              firstInner &&
+                firstInner.kind === 'ID' &&
+                (TYPE_QUALIFIERS.has(firstInner.value) ||
+                  BASE_TYPES.has(firstInner.value) ||
+                  this.extraTypes.has(firstInner.value))
+            );
           }
         }
       }
@@ -878,6 +994,9 @@ class CppParser {
         else if (t.value === ')') depth--;
       }
     }
+    while (this.matchId('const') || this.matchId('override') || this.matchId('noexcept') || this.matchId('final')) {
+      // consume qualifiers
+    }
     this.matchPunc(';');
   }
 
@@ -894,10 +1013,28 @@ class CppParser {
       if (this.matchPunc('[')) {
         while (this.cur().kind !== 'EOF' && !this.matchPunc(']')) this.next();
       }
+      if (this.matchPunc('=')) {
+        let parenDepth = 0;
+        while (
+          this.cur().kind !== 'EOF' &&
+          !(
+            this.cur().kind === 'PUNC' &&
+            parenDepth === 0 &&
+            (this.cur().value === ',' || this.cur().value === ')')
+          )
+        ) {
+          const tk = this.next();
+          if (tk.kind === 'PUNC' && tk.value === '(') parenDepth++;
+          else if (tk.kind === 'PUNC' && tk.value === ')' && parenDepth > 0) parenDepth--;
+        }
+      }
       params.push({ name: pName, dataType: pType });
       if (!this.matchPunc(',')) break;
     }
     this.expectPunc(')');
+    while (this.matchId('const') || this.matchId('override') || this.matchId('noexcept') || this.matchId('final')) {
+      // consume qualifiers
+    }
     const block = this.parseBlock();
     return { kind: 'FuncDecl', name, returnType, params, body: block.statements, line };
   }
@@ -1772,8 +1909,14 @@ export function compileArduinoSketch(
       });
     }
   } else {
-    const localHeaderNames = new Set(files.map((f) => f.name.toLowerCase()));
+    const localHeaderNames = new Set(files.map((f) => normalizeHeaderPath(f.name)));
     const extraTypes = new Set(libraries.map((l) => l.name.replace(/\s+/g, '_')));
+    for (const l of libraries) {
+      for (const h of l.headers) {
+        const sym = h.split('/').pop()?.replace(/\.(h|hpp)$/i, '');
+        if (sym) extraTypes.add(sym);
+      }
+    }
     const includedCustomLibs: ArduinoLibrary[] = [];
     const seenLibIds = new Set<string>();
 
@@ -1782,13 +1925,26 @@ export function compileArduinoSketch(
       ARDUINO: '10819',
       ...(board.family === 'esp32'
         ? { ESP32: '1', ARDUINO_ARCH_ESP32: '1' }
-        : board.family === 'esp8266'
+        : board.id === 'esp8266' || board.family === 'esp8266'
         ? { ESP8266: '1', ARDUINO_ARCH_ESP8266: '1' }
-        : board.family === 'avr'
-        ? { ARDUINO_ARCH_AVR: '1', ...(board.id === 'uno' ? { ARDUINO_AVR_UNO: '1' } : {}) }
-        : board.family === 'rp2040'
-        ? { ARDUINO_ARCH_RP2040: '1' }
-        : {}),
+        : board.id.startsWith('pico') || board.family === 'rp2040'
+        ? { ARDUINO_ARCH_RP2040: '1', ARDUINO_RASPBERRY_PI_PICO: '1' }
+        : board.id === 'bluepill'
+        ? { ARDUINO_ARCH_STM32: '1', STM32F1: '1' }
+        : board.id.startsWith('teensy')
+        ? { ARDUINO_ARCH_TEENSY: '1' }
+        : board.id === 'due'
+        ? { ARDUINO_ARCH_SAM: '1', ARDUINO_SAM_DUE: '1' }
+        : board.id.startsWith('uno_r4')
+        ? { ARDUINO_ARCH_RENESAS: '1', ARDUINO_UNOR4_MINIMA: board.id === 'uno_r4_minima' ? '1' : '0' }
+        : board.id === 'giga_r1_wifi'
+        ? { ARDUINO_ARCH_MBED: '1' }
+        : {
+            ARDUINO_ARCH_AVR: '1',
+            ...(board.id === 'uno' ? { ARDUINO_AVR_UNO: '1' } : {}),
+            ...(board.id === 'mega2560' ? { ARDUINO_AVR_MEGA2560: '1' } : {}),
+            ...(board.id === 'nano' ? { ARDUINO_AVR_NANO: '1' } : {}),
+          }),
     };
     Object.assign(defines, boardMacros);
 
@@ -1802,12 +1958,13 @@ export function compileArduinoSketch(
         if (!allIncludes.includes(inc.header)) {
           allIncludes.push(inc.header);
         }
-        const lower = inc.header.toLowerCase();
-        if (CORE_BUILTIN_HEADERS.has(lower) || localHeaderNames.has(lower)) continue;
+        const normInc = normalizeHeaderPath(inc.header);
+        const incBase = normInc.split('/').pop() ?? normInc;
+        if (CORE_BUILTIN_HEADERS.has(incBase) || CORE_BUILTIN_HEADERS.has(normInc) || localHeaderNames.has(normInc)) {
+          continue;
+        }
 
-        const matchedLib = libraries.find((lib) =>
-          lib.headers.some((h) => h.toLowerCase() === lower)
-        );
+        const matchedLib = libraries.find((lib) => matchesLibraryHeader(lib.headers, inc.header));
         if (matchedLib) {
           if (!matchedLib.installed && !missingLibraries.includes(inc.header)) {
             missingLibraries.push(inc.header);
@@ -1848,12 +2005,14 @@ export function compileArduinoSketch(
       sketchTokens.push({ file, tokens: tokRes.tokens });
     }
 
-    // Compile custom / .zip library .h and .cpp sources BEFORE sketch files so their classes & functions exist!
-    for (const lib of includedCustomLibs) {
+    // Compile custom / .zip library .h and .cpp sources BEFORE sketch files so their classes & functions exist,
+    // including transitive dependencies between installed libraries!
+    for (let li = 0; li < includedCustomLibs.length; li++) {
+      const lib = includedCustomLibs[li];
       const libErrors: CompileDiagnostic[] = [];
       const orderedFiles = [...(lib.files ?? [])].sort((a, b) => {
-        const ah = a.name.toLowerCase().endsWith('.h') || a.name.toLowerCase().endsWith('.hpp') ? 0 : 1;
-        const bh = b.name.toLowerCase().endsWith('.h') || b.name.toLowerCase().endsWith('.hpp') ? 0 : 1;
+        const ah = /\.(h|hpp)$/i.test(a.name) ? 0 : 1;
+        const bh = /\.(h|hpp)$/i.test(b.name) ? 0 : 1;
         return ah - bh;
       });
       for (const lf of orderedFiles) {
@@ -1861,6 +2020,21 @@ export function compileArduinoSketch(
         if (!/\.(h|hpp|cpp|c)$/.test(lowerName)) continue;
         const libTok = tokenizeCpp(lf.content, `${lib.name}/${lf.name}`, libErrors, defines);
         Object.assign(defines, libTok.defines);
+        for (const inc of libTok.includes) {
+          const matchedDep = libraries.find((candidate) =>
+            matchesLibraryHeader(candidate.headers, inc.header)
+          );
+          if (
+            matchedDep &&
+            matchedDep.installed &&
+            matchedDep.files &&
+            matchedDep.files.length > 0 &&
+            !seenLibIds.has(matchedDep.id)
+          ) {
+            seenLibIds.add(matchedDep.id);
+            includedCustomLibs.push(matchedDep);
+          }
+        }
         const libParser = new CppParser(
           libTok.tokens,
           `${lib.name}/${lf.name}`,

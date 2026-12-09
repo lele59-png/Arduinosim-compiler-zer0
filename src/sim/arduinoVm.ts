@@ -221,6 +221,11 @@ export class ArduinoVM {
   private rfidConsumeLatch = false;
   private btRxQueue: number[] = [];
   private ledcChannelPins: Record<number, { pin: string; maxDuty: number }> = {};
+  private activeInstanceStack: Array<{
+    inst: ArduinoObjectInstance;
+    cls: ClassDefPayload;
+    fieldScope: Map<string, unknown>;
+  }> = [];
 
   constructor(payload: CompiledProgramPayload, private bridge: SimulatorHardwareBridge) {
     this.ast = payload.ast;
@@ -233,6 +238,7 @@ export class ArduinoVM {
   reset(): void {
     this.simTimeMs = 0;
     this.waitUntilMs = 0;
+    this.activeInstanceStack = [];
     this.setupDone = false;
     this.currentLine = 1;
     this.serialLineBuffer = '';
@@ -707,7 +713,15 @@ export class ArduinoVM {
       }
       case 'Member': {
         const base = yield* this.evalExpr(node.obj, scopes);
-        if (base && typeof base === 'object' && !isArduinoObject(base)) {
+        if (isArduinoObject(base)) {
+          const active = this.activeInstanceStack.find((e) => e.inst === base);
+          if (active && active.fieldScope.has(node.property)) {
+            return active.fieldScope.get(node.property) ?? 0;
+          }
+          if (node.property in base.meta) return base.meta[node.property];
+          return 0;
+        }
+        if (base && typeof base === 'object') {
           const rec = base as Record<string, unknown>;
           if (node.property in rec) return rec[node.property];
         }
@@ -729,6 +743,29 @@ export class ArduinoVM {
               const cur = this.asNumber(arr[idx]);
               const next = cur + delta;
               arr[idx] = next;
+              return node.prefix ? next : cur;
+            }
+          }
+          if (node.argument.kind === 'Member') {
+            const base = yield* this.evalExpr(node.argument.obj, scopes);
+            const prop = node.argument.property;
+            if (isArduinoObject(base)) {
+              const active = this.activeInstanceStack.find((e) => e.inst === base);
+              const cur = this.asNumber(
+                active && active.fieldScope.has(prop)
+                  ? active.fieldScope.get(prop)
+                  : base.meta[prop]
+              );
+              const next = cur + delta;
+              base.meta[prop] = next;
+              if (active) active.fieldScope.set(prop, next);
+              return node.prefix ? next : cur;
+            }
+            if (base && typeof base === 'object') {
+              const rec = base as Record<string, unknown>;
+              const cur = this.asNumber(rec[prop]);
+              const next = cur + delta;
+              rec[prop] = next;
               return node.prefix ? next : cur;
             }
           }
@@ -865,6 +902,25 @@ export class ArduinoVM {
           if (Array.isArray(arr) && idx >= 0 && idx < arr.length) {
             const next = computeAssign(arr[idx]);
             arr[idx] = next;
+            return next;
+          }
+        }
+        if (node.left.kind === 'Member') {
+          const base = yield* this.evalExpr(node.left.obj, scopes);
+          const prop = node.left.property;
+          if (isArduinoObject(base)) {
+            const active = this.activeInstanceStack.find((e) => e.inst === base);
+            const prev =
+              active && active.fieldScope.has(prop) ? active.fieldScope.get(prop) : base.meta[prop] ?? 0;
+            const next = computeAssign(prev);
+            base.meta[prop] = next;
+            if (active) active.fieldScope.set(prop, next);
+            return next;
+          }
+          if (base && typeof base === 'object') {
+            const rec = base as Record<string, unknown>;
+            const next = computeAssign(rec[prop] ?? 0);
+            rec[prop] = next;
             return next;
           }
         }
@@ -1257,6 +1313,26 @@ export class ArduinoVM {
           return formatted.length;
         }
         default: {
+          const activeCtx = this.activeInstanceStack[this.activeInstanceStack.length - 1];
+          if (activeCtx && activeCtx.cls.methods[fn]) {
+            const methodDecl = activeCtx.cls.methods[fn];
+            const fnScope = new Map<string, unknown>();
+            methodDecl.params.forEach((p, idx) => {
+              fnScope.set(p.name, args[idx] ?? 0);
+            });
+            try {
+              yield* this.execInstanceBlock(
+                methodDecl.body,
+                activeCtx.inst,
+                activeCtx.cls,
+                [this.globalEnv, fnScope]
+              );
+            } catch (sig) {
+              if (sig instanceof ReturnSignal) return sig.value;
+              throw sig;
+            }
+            return 0;
+          }
           const userFn = this.functions.get(fn);
           if (userFn) {
             const fnScope = new Map<string, unknown>();
@@ -2497,16 +2573,22 @@ export class ArduinoVM {
     baseScopes: Map<string, unknown>[]
   ): Generator<void, void, unknown> {
     const fieldScope = new Map<string, unknown>();
+    fieldScope.set('this', inst);
     for (const f of cls.fields) {
       fieldScope.set(f.name, inst.meta[f.name] ?? 0);
     }
+    for (const [k, v] of Object.entries(inst.meta)) {
+      if (!fieldScope.has(k)) fieldScope.set(k, v);
+    }
     const scopes = [...baseScopes, fieldScope];
+    this.activeInstanceStack.push({ inst, cls, fieldScope });
     try {
       yield* this.execBlock(statements, scopes);
     } finally {
-      for (const f of cls.fields) {
-        if (fieldScope.has(f.name)) {
-          inst.meta[f.name] = fieldScope.get(f.name);
+      this.activeInstanceStack.pop();
+      for (const [k, v] of fieldScope.entries()) {
+        if (k !== 'this') {
+          inst.meta[k] = v;
         }
       }
     }

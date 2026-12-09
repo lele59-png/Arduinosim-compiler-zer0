@@ -14,6 +14,7 @@ import {
   Hand,
   LayoutGrid,
   Maximize2,
+  Mic,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -160,6 +161,7 @@ export const Simulator2DCanvas: React.FC = () => {
     rotateComponent,
     transformComponent,
     removeComponent,
+    updateComponentParams,
     updateComponentRuntime,
     updateResistorValue,
     addNote,
@@ -251,6 +253,92 @@ export const Simulator2DCanvas: React.FC = () => {
   const [canScroll2dLeft, setCanScroll2dLeft] = useState(false);
   const [canScroll2dRight, setCanScroll2dRight] = useState(false);
   const toolbar2dRef = useRef<HTMLDivElement | null>(null);
+  const [liveMicCompId, setLiveMicCompId] = useState<string | null>(null);
+  const [liveMicError, setLiveMicError] = useState<string | null>(null);
+  const micPulseTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (micPulseTimeoutRef.current !== null) {
+        window.clearTimeout(micPulseTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!liveMicCompId) return;
+    let cancelled = false;
+    let stream: MediaStream | null = null;
+    let audioCtx: AudioContext | null = null;
+    let timerId: number | null = null;
+
+    const startMic = async () => {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        setLiveMicError(
+          state.lang === 'ms'
+            ? 'Pelayar tidak menyokong akses mikrofon.'
+            : 'Microphone capture is unavailable in this browser.'
+        );
+        setLiveMicCompId(null);
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (cancelled) {
+          stream.getTracks().forEach((tr) => tr.stop());
+          return;
+        }
+        const Ctx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (!Ctx) {
+          setLiveMicError('AudioContext unavailable');
+          setLiveMicCompId(null);
+          return;
+        }
+        audioCtx = new Ctx();
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        const buf = new Uint8Array(analyser.fftSize);
+        setLiveMicError(null);
+
+        timerId = window.setInterval(() => {
+          analyser.getByteTimeDomainData(buf);
+          let sumSq = 0;
+          for (let i = 0; i < buf.length; i++) {
+            const norm = (buf[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / buf.length);
+          const pct = Math.max(5, Math.min(100, Math.round(rms * 280)));
+          updateComponentRuntime(liveMicCompId, (rt) => ({
+            ...rt,
+            soundLevelPct: pct,
+          }));
+        }, 80);
+      } catch {
+        if (!cancelled) {
+          setLiveMicError(
+            state.lang === 'ms'
+              ? 'Kebenaran mikrofon ditolak atau tidak tersedia.'
+              : 'Microphone permission denied or unavailable.'
+          );
+          setLiveMicCompId(null);
+        }
+      }
+    };
+
+    void startMic();
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearInterval(timerId);
+      if (stream) stream.getTracks().forEach((tr) => tr.stop());
+      if (audioCtx) void audioCtx.close().catch(() => undefined);
+    };
+  }, [liveMicCompId, state.lang, updateComponentRuntime]);
 
   const update2dToolbarScroll = useCallback(() => {
     const el = toolbar2dRef.current;
@@ -3950,6 +4038,102 @@ export const Simulator2DCanvas: React.FC = () => {
                 className="flex-1 accent-emerald-500"
               />
             </label>
+          )}
+
+          {selectedDef.model === 'mic_sound' && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 min-w-[170px] flex-1">
+                <span className="shrink-0">
+                  {isMs ? 'Bunyi (AO)' : 'Sound (AO)'}:{' '}
+                  {Math.round(selectedComp.runtimeState.soundLevelPct ?? 25)}%
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(selectedComp.runtimeState.soundLevelPct ?? 25)}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                      ...rt,
+                      soundLevelPct: val,
+                    }));
+                  }}
+                  className="flex-1 accent-rose-500"
+                />
+              </label>
+              <label className="flex items-center gap-2 min-w-[155px]">
+                <span className="shrink-0">
+                  {isMs ? 'Ambang' : 'Threshold'}:{' '}
+                  {Math.round(selectedComp.runtimeState.soundThresholdPct ?? 55)}%
+                </span>
+                <input
+                  type="range"
+                  min={10}
+                  max={95}
+                  value={Math.round(selectedComp.runtimeState.soundThresholdPct ?? 55)}
+                  onChange={(e) => {
+                    const thr = Number(e.target.value);
+                    updateComponentParams(selectedComp.instanceId, { soundThresholdPct: thr });
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                      ...rt,
+                      soundThresholdPct: thr,
+                    }));
+                  }}
+                  className="w-24 accent-amber-500"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  const prev = selectedComp.runtimeState.soundLevelPct ?? 25;
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                    ...rt,
+                    soundLevelPct: 92,
+                  }));
+                  if (micPulseTimeoutRef.current !== null) {
+                    window.clearTimeout(micPulseTimeoutRef.current);
+                  }
+                  micPulseTimeoutRef.current = window.setTimeout(() => {
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                      ...rt,
+                      soundLevelPct: prev >= 85 ? 25 : prev,
+                    }));
+                    micPulseTimeoutRef.current = null;
+                  }, 450);
+                }}
+                className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+              >
+                {isMs ? 'Tepuk / Bunyi Kuat' : 'Clap / Spike'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setLiveMicCompId((cur) =>
+                    cur === selectedComp.instanceId ? null : selectedComp.instanceId
+                  )
+                }
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                  liveMicCompId === selectedComp.instanceId
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-200 dark:bg-slate-800'
+                }`}
+              >
+                <Mic className="w-3.5 h-3.5" />
+                <span>
+                  {liveMicCompId === selectedComp.instanceId
+                    ? isMs
+                      ? 'Henti Mic'
+                      : 'Stop Mic'
+                    : isMs
+                    ? 'Mikrofon Sebenar'
+                    : 'Live Mic'}
+                </span>
+              </button>
+              {liveMicError && (
+                <span className="text-[11px] text-rose-500">{liveMicError}</span>
+              )}
+            </div>
           )}
 
           {selectedDef.model === 'touch_ttp223' && (

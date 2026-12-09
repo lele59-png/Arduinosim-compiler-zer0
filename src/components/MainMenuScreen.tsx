@@ -42,6 +42,8 @@ import { ANDROID_STORAGE_PATH, getElectronFs } from '../data/deviceStorageFolder
 import { getElectronOllama } from '../hardware/ollamaClient';
 import { BUILTIN_EXAMPLES, getExamplesForBoard } from '../data/builtinExamples';
 import {
+  compareSemVer,
+  extractWhatNewBullets,
   INSTALLED_VERSION_CODE,
   VERSION_CHANGELOG,
 } from '../data/appUpdateChecker';
@@ -69,6 +71,7 @@ const POPULAR_TEMPLATE_IDS = [
   'servo_sweep',
   'dht11_reader',
   'ultrasonic_distance',
+  'mic_sound_led_clap',
   'esp32_devkit_pwm_blink',
 ];
 
@@ -181,6 +184,15 @@ export const MainMenuScreen: React.FC = () => {
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const listMenuContainerRef = useRef<HTMLDivElement | null>(null);
+  const autoCheckedUpdatesRef = useRef(false);
+
+  useEffect(() => {
+    if (autoCheckedUpdatesRef.current) return;
+    if (!state.updateInfo && !state.updateChecking && !state.updateError) {
+      autoCheckedUpdatesRef.current = true;
+      void checkForAppUpdates();
+    }
+  }, [state.updateInfo, state.updateChecking, state.updateError, checkForAppUpdates]);
 
   useEffect(() => {
     setNewBoardId(state.selectedBoardId);
@@ -303,19 +315,20 @@ export const MainMenuScreen: React.FC = () => {
   const filteredBoards = useMemo(() => {
     const q = exBoardSearch.trim().toLowerCase();
     return state.boards.filter((b) => {
+      if (exFamilyFilter === 'arduino' && b.family !== 'arduino') {
+        return false;
+      }
+      if (exFamilyFilter === 'esp' && b.family !== 'esp32' && b.id !== 'esp8266') {
+        return false;
+      }
       if (
-        exFamilyFilter === 'arduino' &&
-        b.family !== 'avr' &&
-        !b.id.startsWith('uno') &&
+        exFamilyFilter === 'arm_rp' &&
+        !b.id.startsWith('pico') &&
+        b.id !== 'bluepill' &&
+        !b.id.startsWith('teensy') &&
         b.id !== 'due' &&
         b.id !== 'giga_r1_wifi'
       ) {
-        return false;
-      }
-      if (exFamilyFilter === 'esp' && b.family !== 'esp32' && b.family !== 'esp8266') {
-        return false;
-      }
-      if (exFamilyFilter === 'arm_rp' && b.family !== 'rp2040' && b.family !== 'arm') {
         return false;
       }
       if (!q) return true;
@@ -408,7 +421,9 @@ export const MainMenuScreen: React.FC = () => {
     {
       id: 'UPDATES',
       label: isMs ? 'Maklumat Update' : 'Update Info',
-      detail: `v${state.installedVersionName}`,
+      detail: state.updateInfo?.hasUpdate
+        ? `NEW ${state.updateInfo.latestTag}`
+        : `v${state.installedVersionName}`,
       icon: History,
     },
     {
@@ -824,9 +839,21 @@ export const MainMenuScreen: React.FC = () => {
                     <Sparkles className="w-4 h-4 text-emerald-200 shrink-0" />
                     <span className="text-xs sm:text-sm font-medium truncate">
                       {state.updateInfo?.hasUpdate
-                        ? isMs
-                          ? `Kemas kini baharu ${state.updateInfo.latestTag} tersedia — lihat butiran`
-                          : `New update ${state.updateInfo.latestTag} available — check what's new`
+                        ? (() => {
+                            const topBullet =
+                              extractWhatNewBullets(
+                                state.updateInfo.newerReleases?.[0]?.notes ||
+                                  state.updateInfo.releaseNotes
+                              )[0] ||
+                              state.updateInfo.recentCommits?.[0]?.message;
+                            return isMs
+                              ? `Kemas kini baharu ${state.updateInfo.latestTag} tersedia${
+                                  topBullet ? `: ${topBullet}` : ' — semak apa yang baharu'
+                                }`
+                              : `New update ${state.updateInfo.latestTag} available${
+                                  topBullet ? `: ${topBullet}` : " — check what's new"
+                                }`;
+                          })()
                         : isMs
                         ? `Semak apa yang baharu dalam kemas kini v${state.installedVersionName}`
                         : `Check out what's new in update v${state.installedVersionName}`}
@@ -2012,7 +2039,7 @@ export const MainMenuScreen: React.FC = () => {
                 )}
 
                 {state.updateInfo && (
-                  <div className="p-3.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2 text-xs">
+                  <div className="p-3.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold">
                         {state.updateInfo.hasUpdate
@@ -2025,6 +2052,113 @@ export const MainMenuScreen: React.FC = () => {
                         </span>
                       )}
                     </div>
+
+                    {/* Prominent What's New in This / Latest Update section */}
+                    {(() => {
+                      const newerReleases = state.updateInfo.newerReleases ?? [];
+                      const fallbackBullets = extractWhatNewBullets(state.updateInfo.releaseNotes);
+                      const recentCommits = state.updateInfo.recentCommits ?? [];
+                      const newerChangelogEntries = VERSION_CHANGELOG.filter(
+                        (c) => compareSemVer(c.version, state.installedVersionName) > 0
+                      );
+                      return (
+                        <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/8 p-3 space-y-2.5">
+                          <div className="flex items-center gap-1.5 font-bold text-emerald-600 dark:text-emerald-300">
+                            <Sparkles className="w-4 h-4 shrink-0" />
+                            <span>
+                              {state.updateInfo.hasUpdate
+                                ? isMs
+                                  ? `Apa Yang Baharu Dalam Kemaskini Terbaru (${state.updateInfo.latestTag})`
+                                  : `What's New in the Latest Update (${state.updateInfo.latestTag})`
+                                : isMs
+                                ? `Apa Yang Baharu Dalam Versi Ini (${state.updateInfo.latestTag})`
+                                : `What's New in This Version (${state.updateInfo.latestTag})`}
+                            </span>
+                          </div>
+
+                          {newerReleases.length > 0 ? (
+                            <div className="space-y-2">
+                              {newerReleases.map((rel) => {
+                                const bullets = extractWhatNewBullets(rel.notes);
+                                return (
+                                  <div
+                                    key={rel.tag}
+                                    className="p-2 rounded bg-[var(--ide-editor-bg)] border border-[var(--ide-border-subtle)] space-y-1"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-mono-code font-bold text-teal-500">
+                                        {rel.tag}
+                                        {rel.name && rel.name !== rel.tag ? ` — ${rel.name}` : ''}
+                                      </span>
+                                      {rel.publishedAt && (
+                                        <span className="text-[10.5px] font-mono-code text-slate-500">
+                                          {new Date(rel.publishedAt).toLocaleDateString()}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {bullets.length > 0 ? (
+                                      <ul className="list-disc pl-4 space-y-0.5 text-slate-700 dark:text-slate-200">
+                                        {bullets.map((b, bi) => (
+                                          <li key={bi}>{b}</li>
+                                        ))}
+                                      </ul>
+                                    ) : (
+                                      <p className="text-slate-500">
+                                        {isMs
+                                          ? 'Kemas kini penyelenggaraan dan penambahbaikan aplikasi.'
+                                          : 'Maintenance update and improvements.'}
+                                      </p>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : fallbackBullets.length > 0 ? (
+                            <ul className="list-disc pl-4 space-y-1 text-slate-700 dark:text-slate-200">
+                              {fallbackBullets.map((b, bi) => (
+                                <li key={bi}>{b}</li>
+                              ))}
+                            </ul>
+                          ) : null}
+
+                          {recentCommits.length > 0 && (
+                            <div className="space-y-1 pt-1 border-t border-emerald-500/20">
+                              <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                {isMs
+                                  ? 'Senarai Perubahan & Komit Terbaru:'
+                                  : 'Recent Changes & Commits:'}
+                              </div>
+                              <ul className="space-y-1">
+                                {recentCommits.map((c) => (
+                                  <li
+                                    key={c.sha}
+                                    className="flex items-start gap-2 text-[11px] font-mono-code text-slate-600 dark:text-slate-300"
+                                  >
+                                    <span className="px-1.5 py-0.2 rounded bg-teal-500/15 text-teal-600 dark:text-teal-300 shrink-0">
+                                      {c.sha}
+                                    </span>
+                                    <span className="font-sans leading-snug">{c.message}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          {newerChangelogEntries.length > 0 && (
+                            <div className="space-y-1 pt-1 border-t border-emerald-500/20">
+                              {newerChangelogEntries.map((ce) => (
+                                <div key={ce.version} className="text-[11px]">
+                                  <span className="font-mono-code font-semibold text-teal-500">
+                                    v{ce.version}:
+                                  </span>{' '}
+                                  <span>{(isMs ? ce.highlightsMs : ce.highlightsEn).join(' · ')}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {state.updateInfo.releaseNotes && (
                       <pre className="p-2.5 rounded bg-[var(--ide-editor-bg)] border border-[var(--ide-border-subtle)] font-mono-code text-[11px] whitespace-pre-wrap max-h-48 overflow-y-auto">
@@ -2702,7 +2836,11 @@ export const MainMenuScreen: React.FC = () => {
                     </span>
                     <span
                       className={`text-[11px] font-mono-code tabular-nums shrink-0 ${
-                        active ? 'text-white/90' : 'text-slate-400'
+                        item.id === 'UPDATES' && state.updateInfo?.hasUpdate && !active
+                          ? 'px-1.5 py-0.5 rounded bg-emerald-500 text-white font-semibold'
+                          : active
+                          ? 'text-white/90'
+                          : 'text-slate-400'
                       }`}
                     >
                       {item.detail}

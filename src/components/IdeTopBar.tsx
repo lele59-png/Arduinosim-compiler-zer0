@@ -447,12 +447,26 @@ export const IdeTopBar: React.FC = () => {
       {/* Main Menu Button */}
       <button
         type="button"
-        onClick={() => openMainMenuSection('FILES')}
-        title={isMs ? 'Menu Utama (Fail, Example, GitHub, Settings)' : 'Main Menu'}
-        className="h-8 px-2.5 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-slate-300/70 dark:hover:bg-slate-700/80 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+        onClick={() => openMainMenuSection(state.updateInfo?.hasUpdate ? 'UPDATES' : 'FILES')}
+        title={
+          state.updateInfo?.hasUpdate
+            ? isMs
+              ? `Kemas kini baharu ${state.updateInfo.latestTag} tersedia — klik untuk lihat`
+              : `New update ${state.updateInfo.latestTag} available — click to view`
+            : isMs
+            ? 'Menu Utama (Fail, Example, GitHub, Settings)'
+            : 'Main Menu'
+        }
+        className="relative h-8 px-2.5 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-slate-300/70 dark:hover:bg-slate-700/80 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
       >
         <Home className="w-3.5 h-3.5 text-[var(--ide-accent)]" />
         <span className="hidden lg:inline">{isMs ? 'Menu' : 'Menu'}</span>
+        {state.updateInfo?.hasUpdate && (
+          <span
+            className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"
+            aria-label="Update available"
+          />
+        )}
       </button>
 
       {/* Brand */}
@@ -1164,14 +1178,24 @@ export const IdeTopBar: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveModal('SETTINGS')}
-          title={t.navSettings}
-          className={`h-8 w-8 rounded-lg hidden sm:flex items-center justify-center cursor-pointer ${
+          title={
+            state.updateInfo?.hasUpdate
+              ? `${t.navSettings} (${state.updateInfo.latestTag})`
+              : t.navSettings
+          }
+          className={`relative h-8 w-8 rounded-lg hidden sm:flex items-center justify-center cursor-pointer ${
             state.activeModal === 'SETTINGS'
               ? 'text-teal-500 bg-teal-500/15'
               : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
           }`}
         >
           <Settings className="w-4 h-4" />
+          {state.updateInfo?.hasUpdate && (
+            <span
+              className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-500 animate-pulse"
+              aria-label="Update available"
+            />
+          )}
         </button>
 
         {/* Pinned Top-Right Three-Dot Menu (Save to Storage, Duplicate, Delete) */}

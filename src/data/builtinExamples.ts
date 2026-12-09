@@ -2420,6 +2420,554 @@ void loop() {
       ],
     },
   },
+  {
+    id: 'mic_sound_led_clap',
+    titleMs: 'Mikrofon & LED — Pengesan Tepukan + Meter Bunyi PWM',
+    titleEn: 'Microphone + LED — Clap Toggle & Analog Sound Meter',
+    descriptionMs:
+      'Membaca paras bunyi analog (AO → A0) untuk mengawal kecerahan LED PWM (Pin 9) serta mengesan tepukan pada pin digital (DO → Pin 2) untuk LED status.',
+    descriptionEn:
+      'Reads live analog sound (AO → A0) to modulate Pin 9 PWM LED brightness and detects threshold claps (DO → Pin 2) to toggle status LED.',
+    boardId: 'uno',
+    boardIds: [...ARDUINO_AVR_COMMON, 'due', 'bluepill', 'teensy_40', 'teensy_41'],
+    family: 'arduino',
+    files: [
+      {
+        name: 'Mic_LED_Clap.ino',
+        content: `// Contoh Mikrofon KY-037 / MAX4466 + LED (Tepukan & Meter Bunyi)
+const int MIC_AO_PIN = A0;
+const int MIC_DO_PIN = 2;
+const int PWM_LED_PIN = 9;
+const int STATUS_LED_PIN = 13;
+
+bool clapLatch = false;
+int lastDoState = LOW;
+
+void setup() {
+  pinMode(MIC_DO_PIN, INPUT);
+  pinMode(PWM_LED_PIN, OUTPUT);
+  pinMode(STATUS_LED_PIN, OUTPUT);
+  Serial.begin(9600);
+  Serial.println("Mikrofon + LED sedia! Klik sensor atau guna slider/butang Tepuk.");
+}
+
+void loop() {
+  int soundVal = analogRead(MIC_AO_PIN);
+  int doState = digitalRead(MIC_DO_PIN);
+
+  if (doState == HIGH && lastDoState == LOW) {
+    clapLatch = !clapLatch;
+    Serial.print(">> TEPUKAN DIKESAN! Status LED = ");
+    Serial.println(clapLatch ? "ON" : "OFF");
+  }
+  lastDoState = doState;
+
+  int pwmLevel = map(soundVal, 0, 1023, 0, 255);
+  if (clapLatch && pwmLevel < 180) {
+    pwmLevel = 220;
+  }
+
+  analogWrite(PWM_LED_PIN, pwmLevel);
+  digitalWrite(STATUS_LED_PIN, (clapLatch || doState == HIGH) ? HIGH : LOW);
+
+  Serial.print("SoundAO:");
+  Serial.print(soundVal);
+  Serial.print(" DO:");
+  Serial.print(doState);
+  Serial.print(" PWM:");
+  Serial.println(pwmLevel);
+  delay(80);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        {
+          instanceId: 'comp_mic_1',
+          defId: 'mic_sound',
+          x: 315,
+          y: 420,
+          rotation: 0,
+          params: { soundLevelPct: 25, soundThresholdPct: 55 },
+          runtimeState: defaultRuntimeState({ soundLevelPct: 25, soundThresholdPct: 55 }),
+        },
+        {
+          instanceId: 'comp_mic_res',
+          defId: 'resistor',
+          x: 448,
+          y: 478,
+          rotation: 0,
+          params: { resistanceOhm: 220 },
+          runtimeState: defaultRuntimeState({ resistanceOhm: 220 }),
+        },
+        {
+          instanceId: 'comp_mic_led',
+          defId: 'led_red',
+          x: 490,
+          y: 426,
+          rotation: 0,
+          params: { color: '#ef4444', forwardVoltage: 2.0 },
+          runtimeState: defaultRuntimeState({ color: '#ef4444', forwardVoltage: 2.0 }),
+        },
+      ],
+      wires: [
+        { id: 'wmic1', fromRef: 'board:5V', toRef: 'bb:BP_3', color: '#ef4444' },
+        { id: 'wmic2', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wmic3', fromRef: 'bb:I_3', toRef: 'board:A0', color: '#a855f7' },
+        { id: 'wmic4', fromRef: 'bb:I_4', toRef: 'bb:BN_4', color: '#1e293b' },
+        { id: 'wmic5', fromRef: 'bb:I_5', toRef: 'bb:BP_5', color: '#ef4444' },
+        { id: 'wmic6', fromRef: 'bb:I_6', toRef: 'board:2', color: '#f97316' },
+        { id: 'wmic7', fromRef: 'board:9', toRef: 'bb:I_11', color: '#22c55e' },
+        { id: 'wmic8', fromRef: 'bb:I_15', toRef: 'bb:BN_15', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'esp32_mic_led',
+    titleMs: 'ESP32 — Sensor Mikrofon + LED Amaran Bunyi',
+    titleEn: 'ESP32 — Microphone Sound Sensor + Alert LED',
+    descriptionMs:
+      'Mengukur paras bunyi pada pin analog A0 ESP32 dan menyalakan LED amaran pada GPIO 2 apabila bunyi melepasi ambang (DO → GPIO 4).',
+    descriptionEn:
+      'Samples sound on ESP32 analog pin A0 and lights the alert LED on GPIO 2 when threshold trigger (DO → GPIO 4) fires.',
+    boardId: 'esp32',
+    boardIds: [
+      ...ESP32_ALL_I2C_21_22,
+      'esp32_c3_supermini',
+      'esp32_c6',
+      'esp32_h2',
+    ],
+    family: 'esp32',
+    files: [
+      {
+        name: 'ESP32_Mic_LED.ino',
+        content: `// ESP32 — Pengesan Bunyi Mikrofon KY-037 + LED Amaran
+const int MIC_AO = A0;
+const int MIC_DO = 4;
+const int ALERT_LED = 2;
+
+void setup() {
+  pinMode(MIC_DO, INPUT);
+  pinMode(ALERT_LED, OUTPUT);
+  Serial.begin(115200);
+  Serial.println("ESP32 Mikrofon + LED aktif!");
+}
+
+void loop() {
+  int rawSound = analogRead(MIC_AO);
+  int loud = digitalRead(MIC_DO);
+  int duty = map(rawSound, 0, 4095, 0, 255);
+
+  if (loud == HIGH) {
+    analogWrite(ALERT_LED, 255);
+    Serial.println("AMARAN BUNYI KUAT!");
+  } else {
+    analogWrite(ALERT_LED, duty);
+  }
+
+  Serial.print("ESP32_Sound=");
+  Serial.print(rawSound);
+  Serial.print(" DO=");
+  Serial.println(loud);
+  delay(100);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        {
+          instanceId: 'comp_emic_1',
+          defId: 'mic_sound',
+          x: 315,
+          y: 420,
+          rotation: 0,
+          params: { soundLevelPct: 30, soundThresholdPct: 55 },
+          runtimeState: defaultRuntimeState({ soundLevelPct: 30, soundThresholdPct: 55 }),
+        },
+        {
+          instanceId: 'comp_emic_res',
+          defId: 'resistor',
+          x: 448,
+          y: 478,
+          rotation: 0,
+          params: { resistanceOhm: 220 },
+          runtimeState: defaultRuntimeState({ resistanceOhm: 220 }),
+        },
+        {
+          instanceId: 'comp_emic_led',
+          defId: 'led_green',
+          x: 490,
+          y: 426,
+          rotation: 0,
+          params: { color: '#22c55e', forwardVoltage: 2.1 },
+          runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }),
+        },
+      ],
+      wires: [
+        { id: 'wemic1', fromRef: 'board:3.3V', toRef: 'bb:BP_3', color: '#ef4444' },
+        { id: 'wemic2', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wemic3', fromRef: 'bb:I_3', toRef: 'board:A0', color: '#a855f7' },
+        { id: 'wemic4', fromRef: 'bb:I_4', toRef: 'bb:BN_4', color: '#1e293b' },
+        { id: 'wemic5', fromRef: 'bb:I_5', toRef: 'bb:BP_5', color: '#ef4444' },
+        { id: 'wemic6', fromRef: 'bb:I_6', toRef: 'board:4', color: '#f97316' },
+        { id: 'wemic7', fromRef: 'board:2', toRef: 'bb:I_11', color: '#22c55e' },
+        { id: 'wemic8', fromRef: 'bb:I_15', toRef: 'bb:BN_15', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'keypad_4x4_led_lock',
+    titleMs: 'Keypad 4x4 (Keypad.h) — Kunci PIN + LED Status',
+    titleEn: '4x4 Keypad (Keypad.h) — PIN Lock + Status LEDs',
+    descriptionMs:
+      'Menggunakan library Keypad.h untuk membaca input pad kekunci 4x4 dan menyalakan LED Hijau apabila kod 1234# dimasukkan.',
+    descriptionEn:
+      'Uses Keypad.h to scan the 4x4 matrix keypad and illuminates Green LED when PIN 1234# is entered.',
+    boardId: 'uno',
+    boardIds: [...ARDUINO_AVR_COMMON, 'due'],
+    family: 'arduino',
+    files: [
+      {
+        name: 'Keypad_PIN_Lock.ino',
+        content: `// Contoh Penggunaan Library Keypad.h + LED Status
+#include <Keypad.h>
+
+const byte ROWS = 4;
+const byte COLS = 4;
+const int GREEN_LED = 12;
+const int RED_LED = 13;
+
+char keys[ROWS][COLS] = {
+  {'1', '2', '3', 'A'},
+  {'4', '5', '6', 'B'},
+  {'7', '8', '9', 'C'},
+  {'*', '0', '#', 'D'}
+};
+byte rowPins[ROWS] = {9, 8, 7, 6};
+byte colPins[COLS] = {5, 4, 3, 2};
+
+Keypad keypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);
+String enteredPin = "";
+
+void setup() {
+  pinMode(GREEN_LED, OUTPUT);
+  pinMode(RED_LED, OUTPUT);
+  digitalWrite(RED_LED, HIGH);
+  Serial.begin(9600);
+  Serial.println("Taip PIN 1234 dan tekan # untuk buka kunci.");
+}
+
+void loop() {
+  char key = keypad.getKey();
+  if (key) {
+    Serial.print("Kekunci: ");
+    Serial.println(key);
+    if (key == '*') {
+      enteredPin = "";
+      digitalWrite(GREEN_LED, LOW);
+      digitalWrite(RED_LED, HIGH);
+      Serial.println("PIN dikosongkan.");
+    } else if (key == '#') {
+      if (enteredPin == "1234") {
+        digitalWrite(GREEN_LED, HIGH);
+        digitalWrite(RED_LED, LOW);
+        Serial.println("AKSES DIBENARKAN!");
+      } else {
+        digitalWrite(GREEN_LED, LOW);
+        digitalWrite(RED_LED, HIGH);
+        Serial.println("PIN SALAH!");
+      }
+      enteredPin = "";
+    } else {
+      enteredPin += key;
+    }
+  }
+  delay(60);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        {
+          instanceId: 'comp_kp_1',
+          defId: 'keypad_4x4',
+          x: 284,
+          y: 362,
+          rotation: 0,
+          params: {},
+          runtimeState: defaultRuntimeState(),
+        },
+        {
+          instanceId: 'comp_kp_led_g',
+          defId: 'led_green',
+          x: 474,
+          y: 426,
+          rotation: 0,
+          params: { color: '#22c55e', forwardVoltage: 2.1 },
+          runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }),
+        },
+        {
+          instanceId: 'comp_kp_led_r',
+          defId: 'led_red',
+          x: 538,
+          y: 426,
+          rotation: 0,
+          params: { color: '#ef4444', forwardVoltage: 2.0 },
+          runtimeState: defaultRuntimeState({ color: '#ef4444', forwardVoltage: 2.0 }),
+        },
+      ],
+      wires: [
+        { id: 'wkp1', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wkp2', fromRef: 'board:9', toRef: 'bb:I_1', color: '#ef4444' },
+        { id: 'wkp3', fromRef: 'board:8', toRef: 'bb:I_2', color: '#f97316' },
+        { id: 'wkp4', fromRef: 'board:7', toRef: 'bb:I_3', color: '#eab308' },
+        { id: 'wkp5', fromRef: 'board:6', toRef: 'bb:I_4', color: '#22c55e' },
+        { id: 'wkp6', fromRef: 'board:5', toRef: 'bb:I_5', color: '#3b82f6' },
+        { id: 'wkp7', fromRef: 'board:4', toRef: 'bb:I_6', color: '#a855f7' },
+        { id: 'wkp8', fromRef: 'board:3', toRef: 'bb:I_7', color: '#38bdf8' },
+        { id: 'wkp9', fromRef: 'board:2', toRef: 'bb:I_8', color: '#f43f5e' },
+        { id: 'wkp10', fromRef: 'board:12', toRef: 'bb:I_13', color: '#22c55e' },
+        { id: 'wkp11', fromRef: 'bb:I_14', toRef: 'bb:BN_14', color: '#1e293b' },
+        { id: 'wkp12', fromRef: 'board:13', toRef: 'bb:I_17', color: '#ef4444' },
+        { id: 'wkp13', fromRef: 'bb:I_18', toRef: 'bb:BN_18', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'neopixel_rainbow_button',
+    titleMs: 'NeoPixel WS2812B (Adafruit_NeoPixel.h) + Butang Mod',
+    titleEn: 'WS2812B NeoPixel (Adafruit_NeoPixel.h) + Mode Button',
+    descriptionMs:
+      'Mengawal modul RGB WS2812B menggunakan library Adafruit_NeoPixel.h dan menukar mod warna setiap kali butang ditekan.',
+    descriptionEn:
+      'Drives a WS2812B RGB module with Adafruit_NeoPixel.h and cycles color presets on pushbutton press.',
+    boardId: 'uno',
+    boardIds: [...ARDUINO_AVR_COMMON, 'esp32', 'esp32_wroom_32', 'pico', 'pico_w'],
+    family: 'arduino',
+    files: [
+      {
+        name: 'NeoPixel_Button.ino',
+        content: `// Contoh Library Adafruit_NeoPixel.h — Kawalan LED RGB WS2812B
+#include <Adafruit_NeoPixel.h>
+
+const int PIXEL_PIN = 6;
+const int BTN_PIN = 2;
+const int NUM_PIXELS = 1;
+
+Adafruit_NeoPixel strip(NUM_PIXELS, PIXEL_PIN, NEO_GRB + NEO_KHZ800);
+int colorMode = 0;
+
+void setup() {
+  pinMode(BTN_PIN, INPUT_PULLUP);
+  strip.begin();
+  strip.setBrightness(200);
+  strip.show();
+  Serial.begin(9600);
+  Serial.println("NeoPixel WS2812B sedia! Tekan butang untuk tukar warna.");
+}
+
+void loop() {
+  if (digitalRead(BTN_PIN) == LOW) {
+    colorMode = (colorMode + 1) % 4;
+    delay(220);
+  }
+
+  if (colorMode == 0) {
+    strip.setPixelColor(0, strip.Color(255, 60, 40));
+  } else if (colorMode == 1) {
+    strip.setPixelColor(0, strip.Color(34, 197, 94));
+  } else if (colorMode == 2) {
+    strip.setPixelColor(0, strip.Color(56, 189, 248));
+  } else {
+    strip.setPixelColor(0, strip.Color(192, 132, 252));
+  }
+  strip.show();
+  delay(80);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        {
+          instanceId: 'comp_np_1',
+          defId: 'neopixel_ws2812',
+          x: 344,
+          y: 426,
+          rotation: 0,
+          params: { color: '#38bdf8' },
+          runtimeState: defaultRuntimeState({ color: '#38bdf8' }),
+        },
+        {
+          instanceId: 'comp_np_btn',
+          defId: 'pushbutton',
+          x: 454,
+          y: 356,
+          rotation: 0,
+          params: {},
+          runtimeState: defaultRuntimeState(),
+        },
+      ],
+      wires: [
+        { id: 'wnp1', fromRef: 'board:5V', toRef: 'bb:BP_3', color: '#ef4444' },
+        { id: 'wnp2', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wnp3', fromRef: 'bb:I_4', toRef: 'bb:BP_4', color: '#ef4444' },
+        { id: 'wnp4', fromRef: 'board:6', toRef: 'bb:I_5', color: '#38bdf8' },
+        { id: 'wnp5', fromRef: 'bb:I_6', toRef: 'bb:BN_6', color: '#1e293b' },
+        { id: 'wnp6', fromRef: 'board:2', toRef: 'bb:C_11', color: '#eab308' },
+        { id: 'wnp7', fromRef: 'bb:I_11', toRef: 'bb:BN_11', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'uno_r4_wifi_telemetry',
+    titleMs: 'Uno R4 WiFi / GIGA — Telemetri Wi-Fi (WiFi.h) + DHT11 + LED',
+    titleEn: 'Uno R4 WiFi / GIGA — Wi-Fi Telemetry (WiFi.h) + DHT11 + LED',
+    descriptionMs:
+      'Menyambungkan Arduino Uno R4 WiFi atau GIGA R1 WiFi ke rangkaian Wi-Fi maya menggunakan WiFi.h dan menghantar suhu DHT11.',
+    descriptionEn:
+      'Connects Arduino Uno R4 WiFi or GIGA R1 WiFi to virtual Wi-Fi via WiFi.h and logs DHT11 temperature telemetry.',
+    boardId: 'uno_r4_wifi',
+    boardIds: ['uno_r4_wifi', 'giga_r1_wifi'],
+    family: 'arduino',
+    files: [
+      {
+        name: 'UnoR4_WiFi_DHT.ino',
+        content: `// Arduino Uno R4 WiFi / GIGA R1 WiFi — Telemetri Suhu Wi-Fi
+#include <WiFi.h>
+#include <DHT.h>
+
+const int DHT_PIN = 4;
+const int LED_PIN = 13;
+DHT dht(DHT_PIN, DHT11);
+
+void setup() {
+  pinMode(LED_PIN, OUTPUT);
+  Serial.begin(9600);
+  dht.begin();
+  WiFi.begin("StudioSim_WiFi", "arduino123");
+  Serial.print("IP Wi-Fi: ");
+  Serial.println(WiFi.localIP());
+}
+
+void loop() {
+  float tempC = dht.readTemperature();
+  float humPct = dht.readHumidity();
+  digitalWrite(LED_PIN, HIGH);
+  Serial.print("[WiFi OK] Suhu=");
+  Serial.print(tempC);
+  Serial.print("C | Lembap=");
+  Serial.print(humPct);
+  Serial.println("%");
+  delay(250);
+  digitalWrite(LED_PIN, LOW);
+  delay(550);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        {
+          instanceId: 'comp_r4w_dht',
+          defId: 'dht11',
+          x: 342,
+          y: 414,
+          rotation: 0,
+          params: { temperatureC: 27, humidityPct: 62 },
+          runtimeState: defaultRuntimeState({ temperatureC: 27, humidityPct: 62 }),
+        },
+        {
+          instanceId: 'comp_r4w_led',
+          defId: 'led_green',
+          x: 474,
+          y: 426,
+          rotation: 0,
+          params: { color: '#22c55e', forwardVoltage: 2.1 },
+          runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }),
+        },
+      ],
+      wires: [
+        { id: 'wr4w1', fromRef: 'board:5V', toRef: 'bb:BP_3', color: '#ef4444' },
+        { id: 'wr4w2', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wr4w3', fromRef: 'bb:I_5', toRef: 'bb:BP_5', color: '#ef4444' },
+        { id: 'wr4w4', fromRef: 'board:4', toRef: 'bb:I_6', color: '#0ea5e9' },
+        { id: 'wr4w5', fromRef: 'bb:I_7', toRef: 'bb:BN_7', color: '#1e293b' },
+        { id: 'wr4w6', fromRef: 'board:13', toRef: 'bb:I_13', color: '#22c55e' },
+        { id: 'wr4w7', fromRef: 'bb:I_14', toRef: 'bb:BN_14', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'esp8266_wifi_led_control',
+    titleMs: 'NodeMCU ESP8266 — Sambungan Wi-Fi (ESP8266WiFi.h) + LED',
+    titleEn: 'NodeMCU ESP8266 — Wi-Fi Station (ESP8266WiFi.h) + LED',
+    descriptionMs:
+      'Menyambungkan NodeMCU ESP8266 menggunakan ESP8266WiFi.h dan mengkelipkan LED status sambungan pada GPIO 2.',
+    descriptionEn:
+      'Connects NodeMCU ESP8266 via ESP8266WiFi.h and drives status LED on GPIO 2.',
+    boardId: 'esp8266',
+    boardIds: ['esp8266'],
+    family: 'other',
+    files: [
+      {
+        name: 'ESP8266_WiFi_Status.ino',
+        content: `// NodeMCU ESP8266 — Contoh Library ESP8266WiFi.h
+#include <ESP8266WiFi.h>
+
+const int STATUS_LED = 2;
+
+void setup() {
+  pinMode(STATUS_LED, OUTPUT);
+  Serial.begin(115200);
+  WiFi.begin("StudioSim_WiFi", "esp8266pass");
+  Serial.print("NodeMCU ESP8266 bersambung! IP: ");
+  Serial.println(WiFi.localIP());
+}
+
+void loop() {
+  digitalWrite(STATUS_LED, HIGH);
+  Serial.print("WiFi RSSI: ");
+  Serial.print(WiFi.RSSI());
+  Serial.println(" dBm");
+  delay(400);
+  digitalWrite(STATUS_LED, LOW);
+  delay(400);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        {
+          instanceId: 'comp_8266w_led',
+          defId: 'led_blue',
+          x: 442,
+          y: 426,
+          rotation: 0,
+          params: { color: '#3b82f6', forwardVoltage: 3.0 },
+          runtimeState: defaultRuntimeState({ color: '#3b82f6', forwardVoltage: 3.0 }),
+        },
+        {
+          instanceId: 'comp_8266w_res',
+          defId: 'resistor',
+          x: 400,
+          y: 478,
+          rotation: 0,
+          params: { resistanceOhm: 220 },
+          runtimeState: defaultRuntimeState({ resistanceOhm: 220 }),
+        },
+      ],
+      wires: [
+        { id: 'w82w1', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'w82w2', fromRef: 'board:2', toRef: 'bb:I_8', color: '#3b82f6' },
+        { id: 'w82w3', fromRef: 'bb:I_12', toRef: 'bb:BN_12', color: '#1e293b' },
+      ],
+    },
+  },
 ];
 
 export function getExamplesForBoard(board: BoardDefinition): BuiltInExample[] {

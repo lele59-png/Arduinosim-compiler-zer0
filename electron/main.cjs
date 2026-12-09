@@ -1787,8 +1787,15 @@ function registerIpcHandlers() {
     const lib = payload?.lib || {};
     const files = Array.isArray(lib.files) ? lib.files : [];
     for (const f of files) {
-      const safeName = path.basename(String(f.name || 'lib.h'));
-      fs.writeFileSync(path.join(libDir, safeName), String(f.content ?? ''), 'utf8');
+      const relParts = String(f.name || 'lib.h')
+        .replace(/\\/g, '/')
+        .split('/')
+        .map((p) => p.trim())
+        .filter((p) => p && p !== '.' && p !== '..');
+      if (relParts.length === 0) continue;
+      const destPath = path.join(libDir, ...relParts);
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      fs.writeFileSync(destPath, String(f.content ?? ''), 'utf8');
     }
     const hasProps = files.some((f) => String(f.name).toLowerCase() === 'library.properties');
     if (!hasProps) {

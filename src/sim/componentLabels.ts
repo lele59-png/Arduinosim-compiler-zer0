@@ -38,6 +38,7 @@ const MODEL_PREFIX_MAP: Record<string, string> = {
   bluetooth_hc05: 'BT',
   wifi_esp01: 'WIFI',
   touch_ttp223: 'TCH',
+  mic_sound: 'MIC',
 };
 
 export function getComponentLabelPrefix(def?: ComponentDefinition | null): string {
@@ -55,6 +56,7 @@ export function getComponentLabelPrefix(def?: ComponentDefinition | null): strin
   if (idKey.includes('switch')) return 'SW';
   if (idKey.includes('servo')) return 'SRV';
   if (idKey.includes('motor')) return 'M';
+  if (idKey.includes('mic') || idKey.includes('sound')) return 'MIC';
   return 'U';
 }
 

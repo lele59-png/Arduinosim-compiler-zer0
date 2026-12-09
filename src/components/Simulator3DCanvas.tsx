@@ -601,6 +601,18 @@ export const Simulator3DCanvas: React.FC = () => {
             ...rt,
             knobPct: rt.knobPct + 15 > 100 ? 0 : rt.knobPct + 15,
           }));
+        } else if (hit.kind === 'mic_sound') {
+          let prevLvl = 25;
+          upd(hit.compId, (rt) => {
+            prevLvl = rt.soundLevelPct ?? 25;
+            return { ...rt, soundLevelPct: 92 };
+          });
+          window.setTimeout(() => {
+            latestRef.current.updateComponentRuntime(hit.compId, (rt) => ({
+              ...rt,
+              soundLevelPct: prevLvl >= 85 ? 25 : prevLvl,
+            }));
+          }, 450);
         }
       }
     };
@@ -1096,7 +1108,7 @@ export const Simulator3DCanvas: React.FC = () => {
         .filter(
           (x): x is { comp: typeof x.comp; def: NonNullable<typeof x.def> } =>
             Boolean(x.def) &&
-            ['pushbutton', 'toggleswitch', 'potentiometer', 'ldr', 'ultrasonic', 'pir', 'rfid_rc522'].includes(
+            ['pushbutton', 'toggleswitch', 'potentiometer', 'ldr', 'ultrasonic', 'pir', 'rfid_rc522', 'mic_sound'].includes(
               x.def!.model
             )
         ),
@@ -1398,6 +1410,8 @@ export const Simulator3DCanvas: React.FC = () => {
                 ? ` · ${Math.round(selectedEntry.comp.runtimeState.distanceCm)} cm`
                 : selectedEntry.def.model === 'dht11'
                 ? ` · ${selectedEntry.comp.runtimeState.temperatureC.toFixed(1)}°C`
+                : selectedEntry.def.model === 'mic_sound'
+                ? ` · ${Math.round(selectedEntry.comp.runtimeState.soundLevelPct ?? 25)}%`
                 : ''}
             </span>
             <button
@@ -1550,6 +1564,45 @@ export const Simulator3DCanvas: React.FC = () => {
                 >
                   {comp.runtimeState.rfidPresent ? 'CARD IN' : t.tapRfid}
                 </button>
+              )}
+              {def.model === 'mic_sound' && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(comp.runtimeState.soundLevelPct ?? 25)}
+                    onChange={(e) =>
+                      updateComponentRuntime(comp.instanceId, (rt) => ({
+                        ...rt,
+                        soundLevelPct: Number(e.target.value),
+                      }))
+                    }
+                    className="w-20 accent-rose-500"
+                  />
+                  <span className="font-mono-code text-[10px] w-7 text-right">
+                    {Math.round(comp.runtimeState.soundLevelPct ?? 25)}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prev = comp.runtimeState.soundLevelPct ?? 25;
+                      updateComponentRuntime(comp.instanceId, (rt) => ({
+                        ...rt,
+                        soundLevelPct: 92,
+                      }));
+                      window.setTimeout(() => {
+                        updateComponentRuntime(comp.instanceId, (rt) => ({
+                          ...rt,
+                          soundLevelPct: prev >= 85 ? 25 : prev,
+                        }));
+                      }, 450);
+                    }}
+                    className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px] font-semibold cursor-pointer"
+                  >
+                    {isMs ? 'Tepuk' : 'Clap'}
+                  </button>
+                </div>
               )}
             </div>
           ))}

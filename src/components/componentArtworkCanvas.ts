@@ -1389,6 +1389,120 @@ function drawComponentBody(
         ctx.fillText(k, kx + cw / 2, ky + ch / 2);
       })
     );
+  } else if (model === 'mic_sound') {
+    // KY-037 / MAX4466 Sound Sensor Module (PCB, blue trimpot, comparator IC, LEDs & silver electret capsule)
+    drawBottomLeads(h - 10, 2.2);
+    const soundLevel = Math.max(
+      0,
+      Math.min(100, Number(rt.soundLevelPct ?? comp.params.soundLevelPct ?? def.params.soundLevelPct ?? 25))
+    );
+    const soundThreshold = Math.max(
+      5,
+      Math.min(95, Number(rt.soundThresholdPct ?? comp.params.soundThresholdPct ?? def.params.soundThresholdPct ?? 55))
+    );
+    const triggered = soundLevel >= soundThreshold;
+
+    // Red KY-037 style PCB
+    const pcbGrad = ctx.createLinearGradient(0, 4, 0, h - 10);
+    pcbGrad.addColorStop(0, '#dc2626');
+    pcbGrad.addColorStop(1, '#7f1d1d');
+    ctx.fillStyle = pcbGrad;
+    roundRect(ctx, 2, 4, w - 4, h - 14, 5);
+    ctx.fill();
+    ctx.strokeStyle = '#450a0a';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Blue Bourns-style sensitivity potentiometer + brass adjustment screw
+    ctx.fillStyle = '#2563eb';
+    roundRect(ctx, 38, 12, 18, 18, 2);
+    ctx.fill();
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.arc(47, 21, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#713f12';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(44, 21);
+    ctx.lineTo(50, 21);
+    ctx.stroke();
+
+    // LM393 comparator IC
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 40, 33, 14, 10, 1.5);
+    ctx.fill();
+
+    // Power LED (green) + Digital Out trigger LED (amber/bright green)
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath();
+    ctx.arc(63, 14, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = triggered ? '#34d399' : '#1e293b';
+    ctx.beginPath();
+    ctx.arc(63, 25, 3, 0, Math.PI * 2);
+    ctx.fill();
+    if (triggered) {
+      ctx.fillStyle = 'rgba(52, 211, 153, 0.45)';
+      ctx.beginPath();
+      ctx.arc(63, 25, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Silver cylindrical electret microphone capsule on left
+    const micCx = 19;
+    const micCy = 24;
+    const micGrad = ctx.createRadialGradient(micCx - 3, micCy - 3, 2, micCx, micCy, 13);
+    micGrad.addColorStop(0, '#f8fafc');
+    micGrad.addColorStop(0.7, '#94a3b8');
+    micGrad.addColorStop(1, '#475569');
+    ctx.fillStyle = micGrad;
+    ctx.beginPath();
+    ctx.arc(micCx, micCy, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Dark acoustic grille
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(micCx, micCy, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#475569';
+    for (const [dx, dy] of [
+      [-3, -2],
+      [0, -3],
+      [3, -2],
+      [-2, 1],
+      [2, 1],
+      [0, 3],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(micCx + dx, micCy + dy, 0.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Animated sound wave arcs proportional to live sound level
+    if (soundLevel > 15) {
+      ctx.strokeStyle = triggered ? '#34d399' : '#fbbf24';
+      ctx.lineWidth = 1.3;
+      const waves = soundLevel >= 70 ? 2 : 1;
+      for (let wi = 1; wi <= waves; wi++) {
+        ctx.beginPath();
+        ctx.arc(micCx, micCy, 12 + wi * 3.5, -Math.PI * 0.78, -Math.PI * 0.22);
+        ctx.stroke();
+      }
+    }
+
+    // Compact dB level bar across bottom silkscreen
+    ctx.fillStyle = '#1e293b';
+    roundRect(ctx, 7, 42, 26, 4, 1.5);
+    ctx.fill();
+    ctx.fillStyle = triggered ? '#34d399' : '#f59e0b';
+    roundRect(ctx, 7, 42, Math.max(2, (26 * soundLevel) / 100), 4, 1.5);
+    ctx.fill();
   } else {
     // Generic module box (rfid, ir_receiver, capacitor, transistor, mosfet, battery, power_supply, bt, wifi)
     drawBottomLeads(h - 10, 2.2);
@@ -1455,6 +1569,8 @@ export function drawComponentPreview(
       distanceCm: 25,
       temperatureC: 28,
       humidityPct: 60,
+      soundLevelPct: Number(mergedParams.soundLevelPct ?? 45),
+      soundThresholdPct: Number(mergedParams.soundThresholdPct ?? 55),
       motionDetected: false,
       rfidPresent: false,
       rfidUid: 'A3 B4 19 0F',

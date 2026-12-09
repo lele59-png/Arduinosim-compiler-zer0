@@ -529,7 +529,17 @@ export async function saveLibraryToStorageFolder(
     const libsDir = await baseDir.getDirectoryHandle('libraries', { create: true });
     const libDir = await libsDir.getDirectoryHandle(folderName, { create: true });
     for (const f of files) {
-      const fh = await libDir.getFileHandle(f.name, { create: true });
+      const relParts = String(f.name || 'lib.h')
+        .replace(/\\/g, '/')
+        .split('/')
+        .map((p) => p.trim())
+        .filter((p) => p && p !== '.' && p !== '..');
+      if (relParts.length === 0) continue;
+      let currDir = libDir;
+      for (let i = 0; i < relParts.length - 1; i++) {
+        currDir = await currDir.getDirectoryHandle(relParts[i], { create: true });
+      }
+      const fh = await currDir.getFileHandle(relParts[relParts.length - 1], { create: true });
       const wr = await fh.createWritable();
       await wr.write(f.content);
       await wr.close();

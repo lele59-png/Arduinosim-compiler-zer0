@@ -283,6 +283,8 @@ export interface ComponentParams {
   motionDetected?: boolean | null;
   pressureHpa?: number | null;
   moisturePct?: number | null;
+  soundLevelPct?: number | null;
+  soundThresholdPct?: number | null;
   [key: string]: unknown;
 }
 
@@ -355,6 +357,8 @@ export interface ComponentRuntimeState {
   humidityPct: number;
   pressureHpa?: number;
   moisturePct?: number;
+  soundLevelPct?: number;
+  soundThresholdPct?: number;
   motionDetected: boolean;
   rfidPresent: boolean;
   rfidUid: string;
@@ -492,6 +496,12 @@ export interface ArduinoLibrary {
   isCustomCreated?: boolean;
   folderPath?: string;
   files?: SketchFileTab[];
+  examples?: Array<{
+    id: string;
+    titleMs: string;
+    titleEn: string;
+    files: SketchFileTab[];
+  }>;
   sampleSnippet?: string;
 }
 
@@ -594,6 +604,23 @@ export type PendingUnsavedAction =
   | { type: 'LOAD_RECENT'; sketch: SavedSketch }
   | { type: 'CREATE_NEW'; rawName: string };
 
+export interface ReleaseSummaryEntry {
+  tag: string;
+  name: string;
+  version: string;
+  buildCode?: number | null;
+  publishedAt?: string | null;
+  notes: string;
+  htmlUrl: string;
+}
+
+export interface ReleaseCommitSummary {
+  sha: string;
+  message: string;
+  date?: string | null;
+  url?: string;
+}
+
 export interface ReleaseUpdateInfo {
   repoSlug: string;
   installedVersionName: string;
@@ -607,6 +634,8 @@ export interface ReleaseUpdateInfo {
   exeDownloadUrl?: string | null;
   publishedAt?: string | null;
   releaseNotes: string;
+  newerReleases?: ReleaseSummaryEntry[];
+  recentCommits?: ReleaseCommitSummary[];
 }
 
 export interface BoardMemoryReport {
@@ -692,6 +721,8 @@ export function defaultRuntimeState(params?: ComponentParams): ComponentRuntimeS
     distanceCm: Number(params?.distanceCm ?? 42),
     temperatureC: Number(params?.temperatureC ?? 28),
     humidityPct: Number(params?.humidityPct ?? 65),
+    soundLevelPct: Number(params?.soundLevelPct ?? 25),
+    soundThresholdPct: Number(params?.soundThresholdPct ?? 55),
     motionDetected: Boolean(params?.motionDetected ?? false),
     rfidPresent: false,
     rfidUid: String(params?.uid ?? 'A3 B4 19 0F'),

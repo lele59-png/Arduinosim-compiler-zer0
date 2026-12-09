@@ -2862,6 +2862,86 @@ export function buildComponent3D(
       break;
     }
 
+    case 'mic_sound': {
+      addComponentLeads(group, def, 0.32, 0.032, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.34,
+      });
+      const pcb = new THREE.Mesh(
+        new RoundedBoxGeometry(w3 * 0.92, 0.2, d3 * 0.78, 2, 0.03),
+        new THREE.MeshStandardMaterial({
+          color: 0xb91c1c,
+          roughness: 0.42,
+          metalness: 0.08,
+          normalMap: plasticBump,
+          normalScale: new THREE.Vector2(0.75, 0.75),
+        })
+      );
+      pcb.position.y = 0.36;
+      pcb.castShadow = true;
+
+      const capsule = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.54, 0.54, 0.62, 24),
+        new THREE.MeshStandardMaterial({
+          color: 0xcbd5e1,
+          roughness: 0.24,
+          metalness: 0.85,
+        })
+      );
+      capsule.position.set(-w3 * 0.24, 0.74, -0.15);
+      capsule.castShadow = true;
+
+      const grille = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.4, 0.4, 0.04, 20),
+        blackPlasticMat
+      );
+      grille.position.set(-w3 * 0.24, 1.05, -0.15);
+
+      const trimPot = new THREE.Mesh(
+        new RoundedBoxGeometry(0.68, 0.42, 0.68, 2, 0.02),
+        new THREE.MeshStandardMaterial({ color: 0x2563eb, roughness: 0.38 })
+      );
+      trimPot.position.set(0.28, 0.66, -0.22);
+
+      const trimScrew = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.16, 0.16, 0.06, 16),
+        goldMat
+      );
+      trimScrew.position.set(0.28, 0.88, -0.22);
+
+      const icChip = new THREE.Mesh(
+        new RoundedBoxGeometry(0.52, 0.16, 0.38, 2, 0.02),
+        blackPlasticMat
+      );
+      icChip.position.set(0.28, 0.54, 0.42);
+
+      const pwrLedMat = new THREE.MeshStandardMaterial({
+        color: 0x22c55e,
+        emissive: new THREE.Color(0x22c55e),
+        emissiveIntensity: 1.1,
+      });
+      const pwrLed = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.14), pwrLedMat);
+      pwrLed.position.set(w3 * 0.34, 0.5, -0.35);
+
+      const doLedMat = new THREE.MeshStandardMaterial({
+        color: 0x10b981,
+        emissive: new THREE.Color(0x10b981),
+        emissiveIntensity: 0.1,
+      });
+      const doLed = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.12, 0.16), doLedMat);
+      doLed.position.set(w3 * 0.34, 0.5, 0.1);
+
+      group.add(pcb, capsule, grille, trimPot, trimScrew, icChip, pwrLed, doLed);
+      tagInteractive(group, 'mic_sound');
+      updateFn = (nextComp) => {
+        const lvl = nextComp.runtimeState.soundLevelPct ?? 25;
+        const thr = nextComp.runtimeState.soundThresholdPct ?? 55;
+        doLedMat.emissiveIntensity = lvl >= thr ? 2.1 : 0.12;
+      };
+      break;
+    }
+
     case 'bluetooth_hc05':
     case 'wifi_esp01':
     case 'ir_receiver':

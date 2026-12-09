@@ -670,7 +670,18 @@ function buildPlan(
     assignedPins.add(pin);
     const low = hint.toLowerCase();
     const hints = aliasesForPin(pin, hint);
-    if (low.includes('soil') || low.includes('moist') || low.includes('tanah')) {
+    if (low.includes('mic') || low.includes('sound') || low.includes('bunyi') || low.includes('suara') || low.includes('audio') || low.includes('ky037') || low.includes('max4466')) {
+      parts.push({
+        key: `mic_${pin}`,
+        defId: 'mic_sound',
+        pinBindings: [
+          ['VCC', vccPin],
+          ['GND', 'GND'],
+          ['AO', pin],
+        ],
+        hintNames: uniqueHints([...hints, 'mic', 'sound', 'microphone']),
+      });
+    } else if (low.includes('soil') || low.includes('moist') || low.includes('tanah')) {
       parts.push({
         key: `soil_${pin}`,
         defId: 'soil_moisture',
@@ -730,7 +741,24 @@ function buildPlan(
     assignedPins.add(pin);
     const low = hint.toLowerCase();
     const hints = aliasesForPin(pin, hint);
-    if (low.includes('touch') || low.includes('sentuh') || low.includes('ttp')) {
+    if (low.includes('mic') || low.includes('sound') || low.includes('bunyi') || low.includes('suara') || low.includes('audio') || low.includes('ky037') || low.includes('clap')) {
+      const existingMic = parts.find((pt) => pt.defId === 'mic_sound' && !pt.pinBindings.some(([pName]) => pName === 'DO'));
+      if (existingMic) {
+        existingMic.pinBindings.push(['DO', pin]);
+        existingMic.hintNames = uniqueHints([...existingMic.hintNames, ...hints]);
+      } else {
+        parts.push({
+          key: `mic_do_${pin}`,
+          defId: 'mic_sound',
+          pinBindings: [
+            ['VCC', vccPin],
+            ['GND', 'GND'],
+            ['DO', pin],
+          ],
+          hintNames: uniqueHints([...hints, 'mic', 'sound', 'microphone']),
+        });
+      }
+    } else if (low.includes('touch') || low.includes('sentuh') || low.includes('ttp')) {
       parts.push({
         key: `touch_${pin}`,
         defId: 'touch_ttp223',

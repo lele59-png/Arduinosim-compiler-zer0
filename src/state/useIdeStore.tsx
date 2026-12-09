@@ -45,7 +45,9 @@ import {
   createCustomLibraryObject,
   DEFAULT_LIBRARIES,
   detectIncludesInCode,
+  matchesLibraryHeader,
   parseLibraryZip,
+  parseUploadedLibraryFiles,
 } from '../data/defaultLibraries';
 import { getTranslation, type TranslationDictionary } from '../data/i18n';
 import {
@@ -668,6 +670,10 @@ export interface IdeContextValue {
   importLibraryZip: (
     file: File
   ) => Promise<{ ok: true; lib: ArduinoLibrary } | { ok: false; error: string }>;
+  importLibraryFiles: (
+    files: File[]
+  ) => Promise<{ ok: true; lib: ArduinoLibrary } | { ok: false; error: string }>;
+  loadLibraryExample: (libId: string, exampleId?: string) => boolean;
   createOrUpdateCustomLibrary: (params: {
     id?: string;
     name: string;
@@ -3563,6 +3569,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (typeof patch.moisturePct === 'number') {
               nextRuntime.moisturePct = patch.moisturePct;
             }
+            if (typeof patch.soundLevelPct === 'number') {
+              nextRuntime.soundLevelPct = patch.soundLevelPct;
+            }
             if (typeof patch.toggled === 'boolean') {
               nextRuntime.toggled = patch.toggled;
             }
@@ -4266,6 +4275,36 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         try {
           const buf = await file.arrayBuffer();
           const zip = await JSZip.loadAsync(buf);
+          const entryNames = Object.keys(zip.files).filter((k) => !zip.files[k].dir && !/(^|\/)__MACOSX(\/|$)/i.test(k));
+          const hasProps = entryNames.some((n) => /(^|\/)library\.properties$/i.test(n));
+          const hasSketchEntry =
+            entryNames.some((n) => /\.(ino|pde|py)$/i.test(n) && !/\/examples\//i.test(n)) ||
+            entryNames.some((n) => (n.split('/').pop() ?? n) === 'circuit.json');
+          const hasHeaders = entryNames.some((n) => /\.(h|hpp)$/i.test(n));
+          if (hasProps || (hasHeaders && !hasSketchEntry)) {
+            const lib = await parseLibraryZip(file);
+            const stored = await saveLibraryToStorageFolder(lib);
+            const storedLib: ArduinoLibrary = {
+              ...lib,
+              folderPath: stored.folderPath || ANDROID_LIBRARIES_PATH,
+            };
+            setState((s) => ({
+              ...s,
+              libraries: [
+                storedLib,
+                ...s.libraries.filter(
+                  (l) => l.id !== storedLib.id && l.name.toLowerCase() !== storedLib.name.toLowerCase()
+                ),
+              ],
+            }));
+            showToast(
+              stateRef.current.lang === 'ms'
+                ? `ZIP dikesan sebagai Library '${storedLib.name}' & dipasang!`
+                : `ZIP detected as Library '${storedLib.name}' & installed!`
+            );
+            return;
+          }
+
           const nextFiles: SketchFileTab[] = [];
           let circuitData: { boardId?: string; components?: PlacedComponent[]; wires?: WireConnection[]; notes?: CircuitNote[] } | null = null;
           for (const [path, entry] of Object.entries(zip.files)) {
@@ -4321,6 +4360,40 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (lower.endsWith('.zip')) {
           const buf = await file.arrayBuffer();
           const zip = await JSZip.loadAsync(buf);
+          const entryNames = Object.keys(zip.files).filter((k) => !zip.files[k].dir && !/(^|\/)__MACOSX(\/|$)/i.test(k));
+          const hasProps = entryNames.some((n) => /(^|\/)library\.properties$/i.test(n));
+          const hasSketchEntry =
+            entryNames.some((n) => /\.(ino|pde|py)$/i.test(n) && !/\/examples\//i.test(n)) ||
+            entryNames.some((n) => (n.split('/').pop() ?? n) === 'circuit.json');
+          const hasHeaders = entryNames.some((n) => /\.(h|hpp)$/i.test(n));
+          if (hasProps || (hasHeaders && !hasSketchEntry)) {
+            try {
+              const lib = await parseLibraryZip(file);
+              const stored = await saveLibraryToStorageFolder(lib);
+              const storedLib: ArduinoLibrary = {
+                ...lib,
+                folderPath: stored.folderPath || ANDROID_LIBRARIES_PATH,
+              };
+              setState((s) => ({
+                ...s,
+                libraries: [
+                  storedLib,
+                  ...s.libraries.filter(
+                    (l) => l.id !== storedLib.id && l.name.toLowerCase() !== storedLib.name.toLowerCase()
+                  ),
+                ],
+              }));
+              showToast(
+                stateRef.current.lang === 'ms'
+                  ? `ZIP dikesan sebagai Library '${storedLib.name}' & dipasang!`
+                  : `ZIP detected as Library '${storedLib.name}' & installed!`
+              );
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : t.zipInvalid);
+            }
+            return;
+          }
+
           const nextFiles: SketchFileTab[] = [];
           let circuitData: { boardId?: string; components?: PlacedComponent[]; wires?: WireConnection[]; notes?: CircuitNote[] } | null = null;
           for (const [path, entry] of Object.entries(zip.files)) {
@@ -4573,19 +4646,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })),
       installMissingLibByHeader: (header) =>
         setState((s) => {
-          const lower = header.toLowerCase();
-          const exists = s.libraries.some((l) => l.headers.some((h) => h.toLowerCase() === lower));
+          const exists = s.libraries.some((l) => matchesLibraryHeader(l.headers, header));
           if (exists) {
             return {
               ...s,
               libraries: s.libraries.map((l) =>
-                l.headers.some((h) => h.toLowerCase() === lower) ? { ...l, installed: true } : l
+                matchesLibraryHeader(l.headers, header) ? { ...l, installed: true } : l
               ),
             };
           }
+          const baseName = header.split('/').pop() ?? header;
           const customLib: ArduinoLibrary = {
             id: `lib_${header.replace(/[^a-zA-Z0-9]/g, '_')}`,
-            name: header.replace(/\.h$/i, ''),
+            name: baseName.replace(/\.(h|hpp)$/i, ''),
             version: '1.0.0',
             author: 'Custom Header',
             category: 'Other',
@@ -4626,6 +4699,74 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             error: err instanceof Error ? err.message : t.zipInvalid,
           };
         }
+      },
+      importLibraryFiles: async (files) => {
+        try {
+          const lib = await parseUploadedLibraryFiles(files);
+          const stored = await saveLibraryToStorageFolder(lib);
+          const storedLib: ArduinoLibrary = {
+            ...lib,
+            folderPath: stored.folderPath || ANDROID_LIBRARIES_PATH,
+          };
+          setState((s) => ({
+            ...s,
+            libraries: [
+              storedLib,
+              ...s.libraries.filter(
+                (l) => l.id !== storedLib.id && l.name.toLowerCase() !== storedLib.name.toLowerCase()
+              ),
+            ],
+          }));
+          showToast(
+            stateRef.current.lang === 'ms'
+              ? `Library '${storedLib.name}' (.h/.cpp) disimpan ke folder libraries.`
+              : `Library '${storedLib.name}' (.h/.cpp) saved to libraries folder.`
+          );
+          return { ok: true, lib: storedLib };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Fail .h/.hpp diperlukan.',
+          };
+        }
+      },
+      loadLibraryExample: (libId, exampleId) => {
+        const lib = stateRef.current.libraries.find((l) => l.id === libId);
+        if (!lib || !lib.examples || lib.examples.length === 0) return false;
+        const chosen =
+          (exampleId ? lib.examples.find((ex) => ex.id === exampleId) : lib.examples[0]) ??
+          lib.examples[0];
+        if (!chosen || chosen.files.length === 0) return false;
+        stopSimulation();
+        setState((s) => {
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const synth = synthesizeCircuit(chosen.files, board, s.definitions);
+          const comps = synth?.components ?? [];
+          const wires = synth?.wires ?? [];
+          lastFingerprintRef.current = computeCircuitFingerprint(chosen.files, board);
+          return {
+            ...s,
+            sketchId: `libex_${Date.now()}`,
+            sketchName: `${lib.name}_${chosen.titleEn.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+            files: chosen.files.map((f) => ({ ...f })),
+            activeFileIndex: 0,
+            components: comps,
+            wires,
+            notes: [],
+            circuitUndoStack: [],
+            circuitRedoStack: [],
+            netlist: solveCircuitNetlist(board, comps, s.definitions, wires, {}),
+            pinStates: {},
+            compileResult: null,
+            serialLines: [],
+            oscilloscopeSamples: [],
+            wireless: { ...INITIAL_WIRELESS_STATE },
+            activeScreen: 'IDE',
+            activeModal: null,
+            hasUnsaved: true,
+          };
+        });
+        return true;
       },
       createOrUpdateCustomLibrary: async (params) => {
         const lib = createCustomLibraryObject(params);

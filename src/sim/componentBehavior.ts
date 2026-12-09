@@ -288,6 +288,19 @@ export function evaluateComponentBehavior(
       return { ...prev, currentMa: powered ? (prev.motionDetected ? 8 : 0.8) : 0 };
     }
 
+    case 'mic_sound': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.4 && gnd !== null && gnd < 1;
+      const lvl = prev.soundLevelPct ?? Number(comp.params.soundLevelPct ?? def.params.soundLevelPct ?? 25);
+      const thresh = Number(comp.params.soundThresholdPct ?? def.params.soundThresholdPct ?? 55);
+      return {
+        ...prev,
+        soundLevelPct: lvl,
+        currentMa: powered ? (lvl >= thresh ? 6.5 : 3.2) : 0,
+      };
+    }
+
     case 'lcd_i2c': {
       const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
       const gnd = nl.getPinVoltage(comp.instanceId, 'GND');

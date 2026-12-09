@@ -1,4 +1,8 @@
-import type { ReleaseUpdateInfo } from '../types/models';
+import type {
+  ReleaseCommitSummary,
+  ReleaseSummaryEntry,
+  ReleaseUpdateInfo,
+} from '../types/models';
 
 export const DEFAULT_GITHUB_REPO = 'lele59-png/Arduinosim-compiler-zer0';
 export const INSTALLED_VERSION_NAME = '1.0.38';
@@ -14,6 +18,26 @@ export interface VersionChangelogItem {
 }
 
 export const VERSION_CHANGELOG: VersionChangelogItem[] = [
+  {
+    version: '1.0.38',
+    date: '2026-12-09',
+    titleMs: 'Import Library .ZIP/.h/.cpp, Sensor Mikrofon + LED, Ikon EXE Segerak & Semakan Apa Yang Terbaru',
+    titleEn: 'Enhanced .ZIP/.h/.cpp Library Import, Microphone + LED Examples, Synced EXE Icon & What’s New Checker',
+    highlightsMs: [
+      'Pembaikan import library .zip dan fail .h/.cpp (termasuk sub-folder src/, library.properties, contoh .ino dalam .zip, senarai pemula pembina C++ dan pemboleh ubah ahli this).',
+      'Komponen baharu Sensor Mikrofon / Bunyi (KY-037/MAX4466) bersama kawalan paras bunyi, butang Tepuk (Clap) & contoh litar Mikrofon + LED.',
+      'Pembaikan penapis contoh mengikut keluarga board (Arduino, ESP32/ESP8266, Raspberry Pi Pico / STM32 / Teensy) serta contoh lengkap board & library.',
+      'Ikon pemasang & aplikasi Windows (.exe) kini dijana terus daripada ikon rasmi APK supaya kedua-duanya sepadan.',
+      'Bahagian Semakan Update kini memaparkan ringkasan "Apa Yang Terbaru" daripada keluaran GitHub baharu & senarai perubahan terkini secara automatik.',
+    ],
+    highlightsEn: [
+      'Fixed .zip and .h/.cpp library imports (supporting src/ subfolders, library.properties, bundled .zip examples, C++ constructor initializer lists, and instance member access).',
+      'Added Sound / Microphone Sensor component (KY-037/MAX4466) with live dB/level slider, Clap burst trigger, and Microphone + LED starter example.',
+      'Fixed board family filtering and expanded ready-to-run examples across boards and libraries.',
+      'Windows installer & executable (.exe) icon is now built directly from the official APK icon so both match identically.',
+      'Update Checker now automatically fetches and highlights "What’s New" notes and recent commits whenever a newer release is available.',
+    ],
+  },
   {
     version: '1.0.25',
     date: '2026-12-07',
@@ -155,9 +179,33 @@ function extractBuildCode(dto: GithubReleaseDto): number | null {
   return remoteBuildCode;
 }
 
+function isNewerThanInstalled(version: string, buildCode: number | null): boolean {
+  const cmp = compareSemVer(version, INSTALLED_VERSION_NAME);
+  return cmp > 0 || (cmp === 0 && buildCode !== null && buildCode > INSTALLED_VERSION_CODE);
+}
+
+export function extractWhatNewBullets(rawNotes: string): string[] {
+  if (!rawNotes) return [];
+  const lines = rawNotes
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => {
+      if (!l) return false;
+      if (/^#{1,6}\s*/.test(l)) return false;
+      if (/^Versi v[\d.]+ \(Build #\d+\) dari commit/i.test(l)) return false;
+      if (/^Muat turun (APK untuk Android|installer Windows)/i.test(l)) return false;
+      if (/^Untuk kemas kini Android/i.test(l)) return false;
+      if (/^\*{0,2}Full Changelog\*{0,2}\s*:/i.test(l)) return false;
+      return true;
+    })
+    .map((l) => l.replace(/^[-*•]\s*/, '').trim())
+    .filter(Boolean);
+  return Array.from(new Set(lines));
+}
+
 export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpdateInfo> {
   const repoSlug = normalizeRepoSlug(repoInput);
-  const res = await fetch(`https://api.github.com/repos/${repoSlug}/releases?per_page=10`, {
+  const res = await fetch(`https://api.github.com/repos/${repoSlug}/releases?per_page=15`, {
     cache: 'no-store',
     headers: { Accept: 'application/vnd.github+json' },
   });
@@ -173,14 +221,16 @@ export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpda
   const list = ((await res.json()) as GithubReleaseDto[]).filter((r) => !r.draft);
 
   let dto: GithubReleaseDto | undefined;
+  let sortedList: GithubReleaseDto[] = [];
   if (list.length > 0) {
-    dto = [...list].sort((a, b) => {
+    sortedList = [...list].sort((a, b) => {
       const va = (a.tag_name || a.name || '0.0.0').trim().replace(/^[vV]/, '');
       const vb = (b.tag_name || b.name || '0.0.0').trim().replace(/^[vV]/, '');
       const cmp = compareSemVer(vb, va);
       if (cmp !== 0) return cmp;
       return (extractBuildCode(b) ?? 0) - (extractBuildCode(a) ?? 0);
-    })[0];
+    });
+    dto = sortedList[0];
   } else {
     const tagRes = await fetch(`https://api.github.com/repos/${repoSlug}/tags?per_page=10`, {
       cache: 'no-store',
@@ -201,6 +251,7 @@ export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpda
             body: '',
             assets: [],
           };
+          sortedList = [dto];
         }
       }
     }
@@ -219,10 +270,90 @@ export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpda
   const exeAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
 
   const remoteBuildCode = extractBuildCode(dto);
-  const semverCmp = compareSemVer(remoteVer, INSTALLED_VERSION_NAME);
-  const hasUpdate =
-    semverCmp > 0 ||
-    (semverCmp === 0 && remoteBuildCode !== null && remoteBuildCode > INSTALLED_VERSION_CODE);
+  const hasUpdate = isNewerThanInstalled(remoteVer, remoteBuildCode);
+
+  const newerReleases: ReleaseSummaryEntry[] = sortedList
+    .map((item) => {
+      const tag = (item.tag_name || item.name || '').trim();
+      const ver = tag.replace(/^[vV]/, '') || '0.0.0';
+      const bCode = extractBuildCode(item);
+      return {
+        tag: tag || `v${ver}`,
+        name: (item.name || tag || `v${ver}`).trim(),
+        version: ver,
+        buildCode: bCode,
+        publishedAt: item.published_at || null,
+        notes: (item.body || '').trim(),
+        htmlUrl: item.html_url || `https://github.com/${repoSlug}/releases/tag/${encodeURIComponent(tag)}`,
+      };
+    })
+    .filter((entry) => isNewerThanInstalled(entry.version, entry.buildCode ?? null))
+    .slice(0, 8);
+
+  let recentCommits: ReleaseCommitSummary[] = [];
+  if (hasUpdate) {
+    try {
+      const baseTag = `v${INSTALLED_VERSION_NAME}`;
+      const cmpRes = await fetch(
+        `https://api.github.com/repos/${repoSlug}/compare/${encodeURIComponent(baseTag)}...${encodeURIComponent(remoteTag)}`,
+        {
+          cache: 'no-store',
+          headers: { Accept: 'application/vnd.github+json' },
+        }
+      );
+      if (cmpRes.ok) {
+        const cmpJson = (await cmpRes.json()) as {
+          commits?: Array<{
+            sha?: string;
+            html_url?: string;
+            commit?: { message?: string; author?: { date?: string } };
+          }>;
+        };
+        recentCommits = (cmpJson.commits ?? [])
+          .map((c) => ({
+            sha: (c.sha || '').slice(0, 7),
+            message: (c.commit?.message || '').split('\n')[0].trim(),
+            date: c.commit?.author?.date || null,
+            url: c.html_url,
+          }))
+          .filter((c) => c.message && !/\[skip ci\]/i.test(c.message))
+          .reverse()
+          .slice(0, 12);
+      }
+    } catch {
+      // Ignore compare errors gracefully
+    }
+
+    if (recentCommits.length === 0) {
+      try {
+        const commitsRes = await fetch(
+          `https://api.github.com/repos/${repoSlug}/commits?per_page=12&sha=${encodeURIComponent(remoteTag)}`,
+          {
+            cache: 'no-store',
+            headers: { Accept: 'application/vnd.github+json' },
+          }
+        );
+        if (commitsRes.ok) {
+          const arr = (await commitsRes.json()) as Array<{
+            sha?: string;
+            html_url?: string;
+            commit?: { message?: string; author?: { date?: string } };
+          }>;
+          recentCommits = arr
+            .map((c) => ({
+              sha: (c.sha || '').slice(0, 7),
+              message: (c.commit?.message || '').split('\n')[0].trim(),
+              date: c.commit?.author?.date || null,
+              url: c.html_url,
+            }))
+            .filter((c) => c.message && !/\[skip ci\]/i.test(c.message))
+            .slice(0, 10);
+        }
+      } catch {
+        // Ignore commits fetch errors gracefully
+      }
+    }
+  }
 
   return {
     repoSlug,
@@ -237,5 +368,7 @@ export async function checkLatestRelease(repoInput: string): Promise<ReleaseUpda
     exeDownloadUrl: exeAsset?.browser_download_url || null,
     publishedAt: dto.published_at || null,
     releaseNotes: (dto.body || '').trim(),
+    newerReleases,
+    recentCommits,
   };
 }

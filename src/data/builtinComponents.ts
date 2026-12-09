@@ -691,4 +691,21 @@ export const BUILTIN_COMPONENTS: ComponentDefinition[] = [
     ],
     params: { address: '0x68' },
   },
+  {
+    id: 'mic_sound',
+    name: 'KY-037 / MAX4466 Microphone Sound Sensor',
+    nameMs: 'Sensor Mikrofon / Bunyi (KY-037)',
+    category: 'sensor',
+    model: 'mic_sound',
+    width: 74,
+    height: 60,
+    dimensionsMm: { length: 34.0, width: 15.0, height: 14.0 },
+    pins: [
+      { name: 'AO', x: 13, y: 56, type: 'ANALOG', functions: ['Analog Sound Out'] },
+      { name: 'GND', x: 29, y: 56, type: 'GROUND', functions: ['GND'] },
+      { name: 'VCC', x: 45, y: 56, type: 'POWER', functions: ['3.3V–5V'] },
+      { name: 'DO', x: 61, y: 56, type: 'OUTPUT', functions: ['Digital Trigger Out'] },
+    ],
+    params: { soundLevelPct: 25, soundThresholdPct: 55 },
+  },
 ];
