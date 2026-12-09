@@ -27,7 +27,21 @@ import { useIde } from '../state/useIdeStore';
 import type { WirelessPacket } from '../types/models';
 import { SerialPlotterPane } from './SerialPlotterPane';
 
-const BAUD_OPTIONS = [9600, 19200, 38400, 57600, 115200];
+const BAUD_OPTIONS = [
+  300,
+  1200,
+  2400,
+  4800,
+  9600,
+  19200,
+  38400,
+  57600,
+  74880,
+  115200,
+  230400,
+  460800,
+  921600,
+];
 const LINE_ENDINGS = [
   { label: 'NL', suffix: '\n' },
   { label: 'CR', suffix: '\r' },
@@ -316,7 +330,17 @@ export const SerialConsolePane: React.FC = () => {
 
       {/* Header Tabs & Controls */}
       <div className="flex items-center gap-1 px-2 py-1 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] shrink-0">
-        <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div
+          onWheel={(e) => {
+            const el = e.currentTarget;
+            if (el.scrollWidth <= el.clientWidth + 2) return;
+            const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+            if (delta !== 0) {
+              el.scrollLeft += delta;
+            }
+          }}
+          className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+        >
           <button
           type="button"
           onClick={() => setSerialTab('COMPILE')}
@@ -686,7 +710,37 @@ export const SerialConsolePane: React.FC = () => {
 
           {state.serialTab === 'MONITOR' && (
             <div className="flex-1 flex flex-col min-h-0">
-              <div className="flex items-center gap-2 px-2.5 py-1 border-b border-[var(--ide-border-subtle)] text-[11px] shrink-0 overflow-x-auto no-scrollbar">
+              <div
+                onWheel={(e) => {
+                  const el = e.currentTarget;
+                  if (el.scrollWidth <= el.clientWidth + 2) return;
+                  const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+                  if (delta !== 0) {
+                    el.scrollLeft += delta;
+                  }
+                }}
+                className="flex items-center gap-2 px-2.5 py-1 border-b border-[var(--ide-border-subtle)] text-[11px] shrink-0 overflow-x-auto"
+              >
+                <span
+                  className={`px-2 py-0.5 rounded font-mono-code font-semibold shrink-0 flex items-center gap-1 ${
+                    state.usbMonitorConnected
+                      ? 'bg-emerald-500/15 text-emerald-500 border border-emerald-500/35'
+                      : 'bg-slate-500/10 text-slate-500 border border-[var(--ide-border-subtle)]'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      state.usbMonitorConnected ? 'bg-emerald-500' : 'bg-teal-500'
+                    }`}
+                  />
+                  {state.usbMonitorConnected
+                    ? isMs
+                      ? `Board Sebenar (${state.hardware.connectedPortLabel || 'USB'})`
+                      : `Physical Board (${state.hardware.connectedPortLabel || 'USB'})`
+                    : isMs
+                    ? 'Mod Simulator + USB Sedia'
+                    : 'Simulator + USB Ready'}
+                </span>
                 <button
                   type="button"
                   onClick={() => setShowTimestamp((v) => !v)}
@@ -741,8 +795,36 @@ export const SerialConsolePane: React.FC = () => {
                 className="flex-1 overflow-auto px-3 py-1.5 font-mono-code text-xs space-y-0.5 select-text"
               >
                 {state.serialLines.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-slate-500 font-sans">
-                    {t.emptyMonitor}
+                  <div className="h-full flex flex-col items-center justify-center gap-2 text-center text-slate-500 font-sans py-3">
+                    <span>{t.emptyMonitor}</span>
+                    {!state.usbMonitorConnected && (
+                      <div className="flex flex-wrap items-center justify-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void toggleUsbSerialMonitor()}
+                          className="px-2.5 py-1 rounded-md bg-teal-600/15 hover:bg-teal-600/25 border border-teal-500/35 text-teal-600 dark:text-teal-300 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Usb className="w-3.5 h-3.5" />
+                          <span>
+                            {state.hardware.usbDevices.length > 0
+                              ? isMs
+                                ? `Sambung ke ${state.hardware.usbDevices[0].portPath || state.hardware.usbDevices[0].label}`
+                                : `Connect to ${state.hardware.usbDevices[0].portPath || state.hardware.usbDevices[0].label}`
+                              : isMs
+                              ? 'Sambung Board Sebenar (COM / USB)'
+                              : 'Connect Physical Board (COM / USB)'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void scanUsbPorts(true)}
+                          className="px-2 py-1 rounded-md border border-[var(--ide-border-subtle)] hover:border-teal-500 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>{isMs ? 'Imbas Port' : 'Scan Ports'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   state.serialLines.map((line) => {

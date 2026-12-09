@@ -1,4 +1,14 @@
-export const DEFAULT_OLLAMA_7B_MODEL = 'qwen2.5-coder:7b';
+import type {
+  BoardDefinition,
+  CompileResult,
+  PlacedComponent,
+  SerialLogLine,
+  SketchFileTab,
+  WireConnection,
+} from '../types/models';
+
+export const DEFAULT_OLLAMA_MODEL = 'qwen2.5-coder:0.5b';
+export const DEFAULT_OLLAMA_7B_MODEL = DEFAULT_OLLAMA_MODEL;
 
 export interface OllamaModelInfo {
   name: string;
@@ -8,10 +18,13 @@ export interface OllamaModelInfo {
 
 export interface OllamaStatus {
   isElectron: boolean;
+  enabled?: boolean;
   installed: boolean;
   running: boolean;
   binPath: string | null;
   bundledModelsDir?: string | null;
+  bundledModelReady?: boolean;
+  bundledModels?: string[];
   version: string | null;
   host: string;
   defaultModel?: string;
@@ -28,6 +41,8 @@ export interface ElectronOllamaBridge {
   isElectron?: boolean;
   getStatus: () => Promise<OllamaStatus>;
   startServer: () => Promise<{ ok: boolean; status?: OllamaStatus; error?: string }>;
+  stopServer: () => Promise<{ ok: boolean; status?: OllamaStatus; error?: string }>;
+  setEnabled: (enabled: boolean) => Promise<{ ok: boolean; status?: OllamaStatus; error?: string }>;
   install: () => Promise<{ ok: boolean; status?: OllamaStatus; error?: string }>;
   pullModel: (payload: {
     model: string;
@@ -64,38 +79,47 @@ export interface RecommendedOllamaModel {
   id: string;
   label: string;
   sizeLabel: string;
+  bundledInExe?: boolean;
   noteMs: string;
   noteEn: string;
 }
 
 export const RECOMMENDED_OLLAMA_MODELS: RecommendedOllamaModel[] = [
   {
-    id: 'qwen2.5-coder:7b',
-    label: 'Qwen 2.5 Coder 7B (Lalai .exe)',
-    sizeLabel: '~4.7 GB',
-    noteMs: 'Model coding 7B utama: cadang langkah seterusnya & baiki ralat Arduino/ESP32 secara automatik',
-    noteEn: 'Primary 7B coding model: suggests next steps & fixes Arduino/ESP32 errors automatically',
-  },
-  {
-    id: 'qwen2.5-coder:3b',
-    label: 'Qwen 2.5 Coder 3B',
-    sizeLabel: '~1.9 GB',
-    noteMs: 'Alternatif lebih ringan untuk komputer RAM 8 GB',
-    noteEn: 'Lighter alternative for 8 GB RAM PCs',
+    id: 'qwen2.5-coder:0.5b',
+    label: 'Qwen 2.5 Coder 0.5B (Terpasang Dalam .exe)',
+    sizeLabel: '~398 MB',
+    bundledInExe: true,
+    noteMs: 'Sudah terbina dalam installer .exe — tinggal pilih & jalankan 100% offline tanpa muat turun',
+    noteEn: 'Pre-bundled inside the .exe installer — select and run 100% offline with zero download',
   },
   {
     id: 'qwen2.5-coder:1.5b',
     label: 'Qwen 2.5 Coder 1.5B',
     sizeLabel: '~1.0 GB',
-    noteMs: 'Pantas & ringan untuk komputer RAM 4-8 GB',
-    noteEn: 'Fast & lightweight for 4-8 GB RAM PCs',
+    noteMs: 'Pantas & ringan untuk komputer RAM 4–8 GB dengan penaakulan lebih mendalam',
+    noteEn: 'Fast & lightweight for 4–8 GB RAM PCs with deeper code reasoning',
+  },
+  {
+    id: 'qwen2.5-coder:3b',
+    label: 'Qwen 2.5 Coder 3B',
+    sizeLabel: '~1.9 GB',
+    noteMs: 'Alternatif sederhana untuk komputer RAM 8 GB',
+    noteEn: 'Balanced alternative for 8 GB RAM PCs',
+  },
+  {
+    id: 'qwen2.5-coder:7b',
+    label: 'Qwen 2.5 Coder 7B',
+    sizeLabel: '~4.7 GB',
+    noteMs: 'Ketepatan tinggi untuk projek besar (pilihan muat turun tambahan, RAM 12+ GB)',
+    noteEn: 'High-accuracy optional 7B coding model for larger projects (12+ GB RAM)',
   },
   {
     id: 'deepseek-coder:6.7b',
-    label: 'DeepSeek Coder 6.7B (~7B)',
+    label: 'DeepSeek Coder 6.7B',
     sizeLabel: '~3.8 GB',
-    noteMs: 'Model C/C++ kelas 7B berketepatan tinggi',
-    noteEn: 'High-accuracy ~7B C/C++ model',
+    noteMs: 'Model C/C++ kelas 7B pilihan tambahan',
+    noteEn: 'Optional ~7B C/C++ specialist model',
   },
   {
     id: 'llama3.2:3b',
@@ -112,15 +136,13 @@ export function pickPreferredOllamaModel(
 ): string {
   const models = status?.models ?? [];
   if (models.length === 0) {
-    return savedModel || DEFAULT_OLLAMA_7B_MODEL;
+    return savedModel || DEFAULT_OLLAMA_MODEL;
   }
-  const exact7b = models.find((m) => m.name === DEFAULT_OLLAMA_7B_MODEL);
-  if (exact7b) return exact7b.name;
   if (savedModel && models.some((m) => m.name === savedModel)) {
     return savedModel;
   }
-  const any7b = models.find((m) => /7b|6\.7b/i.test(m.name));
-  if (any7b) return any7b.name;
+  const bundled = models.find((m) => m.name === DEFAULT_OLLAMA_MODEL);
+  if (bundled) return bundled.name;
   return models[0].name;
 }
 
@@ -146,4 +168,286 @@ export function extractCppCodeBlocks(markdown: string): string[] {
     if (code) blocks.push(code);
   }
   return blocks;
+}
+
+export interface FileStructureSummary {
+  name: string;
+  lineCount: number;
+  nonEmptyLines: number;
+  includes: string[];
+  functions: string[];
+  ifCount: number;
+  elseIfCount: number;
+  elseCount: number;
+  serialCalls: number;
+  pinsUsed: string[];
+}
+
+export interface PinPartitionEntry {
+  boardPin: string;
+  targets: string[];
+}
+
+export interface ProjectStructureAnalysis {
+  totalLines: number;
+  files: FileStructureSummary[];
+  pinPartitions: PinPartitionEntry[];
+  unwiredComponents: string[];
+  partitionSuggestionsMs: string[];
+  partitionSuggestionsEn: string[];
+}
+
+export function analyzeLocalProjectStructure(params: {
+  files: SketchFileTab[];
+  components: PlacedComponent[];
+  wires: WireConnection[];
+  board: BoardDefinition;
+  compileResult: CompileResult | null;
+}): ProjectStructureAnalysis {
+  const { files, components, wires, board, compileResult } = params;
+
+  let totalLines = 0;
+  const fileSummaries: FileStructureSummary[] = files.map((file) => {
+    const lines = file.content.split('\n');
+    totalLines += lines.length;
+    const isPy = /\.py$/i.test(file.name);
+    const includes: string[] = [];
+    const functions: string[] = [];
+    const pinsSet = new Set<string>();
+    let nonEmptyLines = 0;
+    let ifCount = 0;
+    let elseIfCount = 0;
+    let elseCount = 0;
+    let serialCalls = 0;
+
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      nonEmptyLines += 1;
+
+      const incMatch = trimmed.match(/^#\s*include\s*[<"]([^>"]+)[>"]/);
+      if (incMatch) includes.push(incMatch[1]);
+      if (isPy && /^(?:from\s+\S+\s+)?import\s+/.test(trimmed)) includes.push(trimmed);
+
+      if (isPy) {
+        const pyFn = trimmed.match(/^def\s+([A-Za-z_]\w*)\s*\(/);
+        if (pyFn) functions.push(pyFn[1]);
+        if (/^if\b/.test(trimmed)) ifCount += 1;
+        else if (/^elif\b/.test(trimmed)) elseIfCount += 1;
+        else if (/^else\s*:/.test(trimmed)) elseCount += 1;
+      } else {
+        const fnMatch = trimmed.match(
+          /^(?:inline\s+|static\s+|virtual\s+)?(?:void|bool|boolean|int|long|unsigned|float|double|char|byte|String|uint8_t|uint16_t|uint32_t|int8_t|int16_t|int32_t)\s+([A-Za-z_]\w*)\s*\([^;]*\)\s*\{?/
+        );
+        if (fnMatch && !/^(?:if|for|while|switch|else)$/.test(fnMatch[1])) {
+          functions.push(fnMatch[1]);
+        }
+        if (/^\}?\s*else\s+if\b/.test(trimmed)) elseIfCount += 1;
+        else if (/^\}?\s*else\b/.test(trimmed)) elseCount += 1;
+        else if (/^if\s*\(/.test(trimmed)) ifCount += 1;
+      }
+
+      if (/\bSerial\d*\./.test(trimmed)) serialCalls += 1;
+
+      const pinMatches = trimmed.match(/\b(?:A\d{1,2}|D\d{1,2}|GPIO\d{1,2}|LED_BUILTIN|\d{1,2})\b/g);
+      if (pinMatches && /(?:pinMode|digitalWrite|digitalRead|analogRead|analogWrite|Pin|LED_BUILTIN)/.test(trimmed)) {
+        for (const p of pinMatches) {
+          if (p === 'LED_BUILTIN' || /^A\d+$/.test(p) || /^D\d+$/.test(p) || /^GPIO\d+$/.test(p) || Number(p) <= 48) {
+            pinsSet.add(p);
+          }
+        }
+      }
+    }
+
+    return {
+      name: file.name,
+      lineCount: lines.length,
+      nonEmptyLines,
+      includes: Array.from(new Set(includes)),
+      functions: Array.from(new Set(functions)),
+      ifCount,
+      elseIfCount,
+      elseCount,
+      serialCalls,
+      pinsUsed: Array.from(pinsSet),
+    };
+  });
+
+  // Analyze physical/simulator wiring partitions (Board pin -> Connected components)
+  const compById = new Map(components.map((c) => [c.instanceId, c]));
+  const wiredCompIds = new Set<string>();
+  const pinMap = new Map<string, Set<string>>();
+
+  const parseRef = (ref: string) => {
+    const idx = ref.indexOf(':');
+    if (idx === -1) return { node: ref, pin: '' };
+    return { node: ref.slice(0, idx), pin: ref.slice(idx + 1) };
+  };
+
+  for (const w of wires) {
+    const a = parseRef(w.fromRef);
+    const b = parseRef(w.toRef);
+    if (a.node !== 'BOARD' && !a.node.startsWith('BB_')) wiredCompIds.add(a.node);
+    if (b.node !== 'BOARD' && !b.node.startsWith('BB_')) wiredCompIds.add(b.node);
+
+    if (a.node === 'BOARD' && b.node !== 'BOARD') {
+      const targetComp = compById.get(b.node);
+      const targetLabel = targetComp
+        ? `${targetComp.label || targetComp.defId}.${b.pin}`
+        : `${b.node}.${b.pin}`;
+      if (!pinMap.has(a.pin)) pinMap.set(a.pin, new Set());
+      pinMap.get(a.pin)!.add(targetLabel);
+    } else if (b.node === 'BOARD' && a.node !== 'BOARD') {
+      const targetComp = compById.get(a.node);
+      const targetLabel = targetComp
+        ? `${targetComp.label || targetComp.defId}.${a.pin}`
+        : `${a.node}.${a.pin}`;
+      if (!pinMap.has(b.pin)) pinMap.set(b.pin, new Set());
+      pinMap.get(b.pin)!.add(targetLabel);
+    }
+  }
+
+  const pinPartitions: PinPartitionEntry[] = Array.from(pinMap.entries()).map(
+    ([boardPin, targets]) => ({
+      boardPin,
+      targets: Array.from(targets),
+    })
+  );
+
+  const unwiredComponents = components
+    .filter((c) => !wiredCompIds.has(c.instanceId))
+    .map((c) => c.label || c.defId);
+
+  const partitionSuggestionsMs: string[] = [];
+  const partitionSuggestionsEn: string[] = [];
+
+  if (files.length === 1 && totalLines > 75) {
+    partitionSuggestionsMs.push(
+      `Fail ${files[0].name} mempunyai ${totalLines} baris — disyorkan bahagi kepada config.h (pin & pemalar) + modul fungsi .cpp/.h berasingan.`
+    );
+    partitionSuggestionsEn.push(
+      `File ${files[0].name} has ${totalLines} lines — consider splitting into config.h (pins & constants) + dedicated .cpp/.h modules.`
+    );
+  }
+  const largeFns = fileSummaries.flatMap((f) => f.functions);
+  if (files[0]?.content.length > 900 && largeFns.length <= 2) {
+    partitionSuggestionsMs.push(
+      'Logik masih tertumpu dalam setup() & loop(). Pecahkan kepada fungsi bacaSensor(), kawalOutput(), dan logSerial() supaya mudah diuji.'
+    );
+    partitionSuggestionsEn.push(
+      'Logic is concentrated in setup() & loop(). Split into readSensors(), updateOutputs(), and logSerial() helpers for maintainability.'
+    );
+  }
+  if (unwiredComponents.length > 0) {
+    partitionSuggestionsMs.push(
+      `${unwiredComponents.length} komponen (${unwiredComponents.join(', ')}) belum bersambung wayar ke pin ${board.name}.`
+    );
+    partitionSuggestionsEn.push(
+      `${unwiredComponents.length} components (${unwiredComponents.join(', ')}) have no wires connected to ${board.name} pins yet.`
+    );
+  }
+  if (compileResult && compileResult.errors.length > 0) {
+    partitionSuggestionsMs.push(
+      `Terdapat ${compileResult.errors.length} ralat kompil aktif yang perlu dibaiki sebelum muat naik ke board.`
+    );
+    partitionSuggestionsEn.push(
+      `There are ${compileResult.errors.length} active compile errors to resolve before uploading to hardware.`
+    );
+  }
+  if (partitionSuggestionsMs.length === 0) {
+    partitionSuggestionsMs.push(
+      'Struktur projek & pembahagian pin tersusun baik — sedia untuk simulasi atau pembahagian modul lanjutan.'
+    );
+    partitionSuggestionsEn.push(
+      'Project structure & pin partitioning look clean — ready for simulation or further modularization.'
+    );
+  }
+
+  return {
+    totalLines,
+    files: fileSummaries,
+    pinPartitions,
+    unwiredComponents,
+    partitionSuggestionsMs,
+    partitionSuggestionsEn,
+  };
+}
+
+export function buildChatbotProjectContextBlock(params: {
+  sketchName: string;
+  board: BoardDefinition;
+  files: SketchFileTab[];
+  components: PlacedComponent[];
+  wires: WireConnection[];
+  compileResult: CompileResult | null;
+  serialLines: SerialLogLine[];
+  includeCode: boolean;
+  includeCircuit: boolean;
+  includeSerial: boolean;
+}): string {
+  const analysis = analyzeLocalProjectStructure({
+    files: params.files,
+    components: params.components,
+    wires: params.wires,
+    board: params.board,
+    compileResult: params.compileResult,
+  });
+
+  const sections: string[] = [];
+  sections.push(
+    `Project: ${params.sketchName} | Board: ${params.board.name} (${params.board.mcu}, ${params.board.voltage}V, Flash ${params.board.flashKB}KB, SRAM ${params.board.sramKB}KB, FQBN: ${params.board.fqbn})`
+  );
+
+  sections.push(
+    `Files (${analysis.files.length}, ${analysis.totalLines} lines total):\n` +
+      analysis.files
+        .map(
+          (f) =>
+            `- ${f.name}: ${f.lineCount} lines, funcs=[${f.functions.join(', ') || 'none'}], includes=[${
+              f.includes.join(', ') || 'none'
+            }], if/else=${f.ifCount}/${f.elseIfCount}/${f.elseCount}, serial=${f.serialCalls}, codePins=[${
+              f.pinsUsed.join(', ') || '-'
+            }]`
+        )
+        .join('\n')
+  );
+
+  if (params.includeCircuit) {
+    const wiringText =
+      analysis.pinPartitions.length > 0
+        ? analysis.pinPartitions.map((p) => `${p.boardPin} -> ${p.targets.join(', ')}`).join('; ')
+        : 'No direct board-to-component wires yet';
+    sections.push(
+      `Circuit: ${params.components.length} components, ${params.wires.length} wires.\nPin Map: ${wiringText}\nUnwired Components: ${
+        analysis.unwiredComponents.join(', ') || 'None'
+      }`
+    );
+  }
+
+  const errList = params.compileResult?.errors ?? [];
+  if (errList.length > 0) {
+    sections.push(
+      `Compile Errors (${errList.length}):\n` +
+        errList.slice(0, 10).map((e) => `- ${e.file}:${e.line}: ${e.message}`).join('\n')
+    );
+  } else {
+    sections.push('Compile Status: Clean / 0 errors');
+  }
+
+  if (params.includeSerial && params.serialLines.length > 0) {
+    const recent = params.serialLines
+      .slice(-15)
+      .map((l) => `[${l.source}] ${l.text}`)
+      .join('\n');
+    sections.push(`Recent Serial Monitor Data (${params.serialLines.length} lines):\n${recent}`);
+  }
+
+  if (params.includeCode) {
+    const fileDump = params.files
+      .map((f) => `--- ${f.name} ---\n${f.content.slice(0, 2600)}`)
+      .join('\n\n');
+    sections.push(`Source Files:\n${fileDump.slice(0, 6200)}`);
+  }
+
+  return sections.join('\n\n');
 }

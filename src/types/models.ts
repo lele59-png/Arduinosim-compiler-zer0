@@ -126,7 +126,7 @@ export const BREADBOARD_COLOR_OPTIONS: Array<{
 export type LayoutMode = 'AUTO' | 'TABLET' | 'PHONE';
 export type SimViewMode = 'VIEW_3D' | 'VIEW_2D';
 export type ActivePane = 'CODE' | 'SPLIT' | 'CIRCUIT';
-export type ActiveScreen = 'MAIN_MENU' | 'IDE';
+export type ActiveScreen = 'MAIN_MENU' | 'IDE' | 'AI_CHATBOT';
 export type MainMenuSection = 'FILES' | 'SETTINGS' | 'UPDATES' | 'PLUGINS' | 'GITHUB' | 'EXAMPLES';
 export type SaveLocation = 'APK' | 'STORAGE_ARDUINOSIM' | 'UNSAVED_DISCARDED';
 

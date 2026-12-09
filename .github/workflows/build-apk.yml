@@ -416,6 +416,67 @@ jobs:
           rm -rf build/tmp-arduino-downloads build/tmp-arduino-user build/bin/arduino-data/staging build/bin/arduino-data/tmp
           du -sh build/bin/arduino-data
 
+      - name: Bundel Ollama offline + model coding (qwen2.5-coder:0.5b) dalam installer Windows
+        run: |
+          mkdir -p build/bin build/bin/ollama-models
+          curl -fSL --retry 3 "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip" -o ollama-win.zip
+          powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath 'ollama-win.zip' -DestinationPath 'build/bin' -Force"
+          rm -f ollama-win.zip "build/bin/ollama app.exe" build/bin/LICENSE* build/bin/README* 2>/dev/null || true
+
+          # Buang pustaka GPU besar (CUDA/ROCm/HIP/Vulkan) supaya kekal selamat bawah had 2 GB NSIS dan serasi semua PC Windows CPU
+          if [ -d build/bin/lib/ollama ]; then
+            find build/bin/lib/ollama -maxdepth 2 \( -iname "*cuda*" -o -iname "*cublas*" -o -iname "*cudnn*" -o -iname "*roc*" -o -iname "*hip*" -o -iname "*vulkan*" \) -exec rm -rf {} + 2>/dev/null || true
+            ls -lh build/bin/lib/ollama || true
+          fi
+          ls -lh build/bin/ollama.exe
+
+          WIN_ROOT="$(pwd -W)"
+          export OLLAMA_MODELS="${WIN_ROOT}/build/bin/ollama-models"
+          export OLLAMA_HOST="127.0.0.1:11439"
+
+          ./build/bin/ollama.exe serve > build/ollama-ci.log 2>&1 &
+          OLLAMA_PID=$!
+          trap 'kill $OLLAMA_PID 2>/dev/null || true; rm -f build/ollama-ci.log' EXIT
+
+          READY=0
+          for i in $(seq 1 30); do
+            if curl -sf "http://127.0.0.1:11439/api/tags" > /dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 1
+          done
+          [ "$READY" = "1" ] || { cat build/ollama-ci.log || true; echo "GAGAL memulakan pelayan Ollama CI."; exit 1; }
+
+          OK=0
+          for i in 1 2 3; do
+            if ./build/bin/ollama.exe pull qwen2.5-coder:0.5b; then
+              OK=1
+              break
+            fi
+            echo "Percubaan $i menarik model qwen2.5-coder:0.5b gagal. Cuba semula dalam 10 saat..."
+            sleep 10
+          done
+          [ "$OK" = "1" ] || { echo "GAGAL memuat turun model offline qwen2.5-coder:0.5b untuk .exe."; exit 1; }
+
+          ./build/bin/ollama.exe list
+          ./build/bin/ollama.exe list | grep -q "qwen2.5-coder:0.5b"
+          test -f build/bin/ollama-models/manifests/registry.ollama.ai/library/qwen2.5-coder/0.5b
+          find build/bin/ollama-models/blobs -type f -size +100M | grep -q .
+
+          # Ujian inferens CPU sebenar secara offline untuk sahkan tiada DLL yang hilang selepas buang pustaka GPU
+          GEN_OUT="$(curl -sf --max-time 60 "http://127.0.0.1:11439/api/generate" \
+            -H "Content-Type: application/json" \
+            -d '{"model":"qwen2.5-coder:0.5b","prompt":"void setup() {","stream":false,"options":{"num_predict":4}}')"
+          echo "Ujian CPU Ollama CI:" "$GEN_OUT"
+          echo "$GEN_OUT" | grep -q '"response"'
+
+          kill "$OLLAMA_PID" 2>/dev/null || true
+          wait "$OLLAMA_PID" 2>/dev/null || true
+          rm -f build/ollama-ci.log
+          trap - EXIT
+          du -sh build/bin/ollama-models
+
       - name: Build Windows installer (.exe)
         run: npx electron-builder --win nsis --publish never
 
@@ -438,7 +499,7 @@ jobs:
           }
           const mb = st.size / (1024 * 1024);
           console.log("Saiz installer Windows:", mb.toFixed(1), "MB");
-          if (st.size < 30 * 1024 * 1024 || st.size > 800 * 1024 * 1024) {
+          if (st.size < 30 * 1024 * 1024 || st.size > 1750 * 1024 * 1024) {
             throw new Error("Saiz installer di luar julat selamat NSIS: " + mb.toFixed(1) + " MB");
           }
           '

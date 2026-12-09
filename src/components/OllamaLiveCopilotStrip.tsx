@@ -5,14 +5,15 @@ import {
   ChevronDown,
   ChevronUp,
   Code2,
-  Download,
   Loader2,
+  Play,
+  Power,
   Sparkles,
   Square,
   Wrench,
 } from 'lucide-react';
 import {
-  DEFAULT_OLLAMA_7B_MODEL,
+  DEFAULT_OLLAMA_MODEL,
   extractCppCodeBlocks,
   getElectronOllama,
   pickPreferredOllamaModel,
@@ -41,15 +42,27 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
   onApplyFixedCode,
 }) => {
   const bridge = getElectronOllama();
-  const { state, selectedBoard, setShowOllamaAssistant, verifyCode } = useIde();
+  const {
+    state,
+    selectedBoard,
+    ollamaStatus,
+    ollamaPowerBusy,
+    refreshOllamaStatus,
+    toggleOllamaEnabled,
+    setShowOllamaAssistant,
+    setActiveScreen,
+    verifyCode,
+  } = useIde();
   const isMs = state.lang === 'ms';
 
-  const [status, setStatus] = useState<OllamaStatus | null>(null);
+  const [localStatus, setLocalStatus] = useState<OllamaStatus | null>(null);
+  const status = ollamaStatus ?? localStatus;
+  const setStatus = setLocalStatus;
   const [activeModel, setActiveModel] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_OLLAMA_MODEL_KEY) || DEFAULT_OLLAMA_7B_MODEL;
+      return localStorage.getItem(STORAGE_OLLAMA_MODEL_KEY) || DEFAULT_OLLAMA_MODEL;
     } catch {
-      return DEFAULT_OLLAMA_7B_MODEL;
+      return DEFAULT_OLLAMA_MODEL;
     }
   });
   const [autoWatch, setAutoWatch] = useState<boolean>(() => {
@@ -78,7 +91,7 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
   const refreshStatus = useCallback(async () => {
     if (!bridge) return;
     try {
-      const st = await bridge.getStatus();
+      const st = (await refreshOllamaStatus()) || (await bridge.getStatus());
       setStatus(st);
       if (st.models.length > 0) {
         setActiveModel((cur) => pickPreferredOllamaModel(st, cur));
@@ -86,7 +99,7 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
     } catch {
       // ignore background status probe glitch
     }
-  }, [bridge]);
+  }, [bridge, refreshOllamaStatus]);
 
   useEffect(() => {
     if (!bridge) return;
@@ -112,7 +125,7 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
     });
 
     const pollTimer = window.setInterval(() => {
-      if (!statusRef.current?.running || (statusRef.current?.models?.length ?? 0) === 0) {
+      if (state.ollamaEnabled && (!statusRef.current?.running || (statusRef.current?.models?.length ?? 0) === 0)) {
         void refreshStatus();
       }
     }, 8000);
@@ -123,7 +136,7 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
       unsubChunk();
       window.clearInterval(pollTimer);
     };
-  }, [bridge, refreshStatus]);
+  }, [bridge, refreshStatus, state.ollamaEnabled]);
 
   useEffect(() => {
     try {
@@ -143,7 +156,7 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
 
   const runAdvisorAnalysis = useCallback(
     async (mode: 'next' | 'fix' | 'auto') => {
-      if (!bridge || !status?.running || status.models.length === 0) return;
+      if (!bridge || !state.ollamaEnabled || !status?.running || status.models.length === 0) return;
 
       stopActiveRequest();
       const modelToUse = pickPreferredOllamaModel(status, activeModel);
@@ -236,9 +249,9 @@ Tugas: ${taskInstruction}`;
     ]
   );
 
-  // Automatic debounced live review while coding in .exe when model is ready & autoWatch is enabled
+  // Automatic debounced live review while coding in .exe when Ollama is ON & model is ready
   useEffect(() => {
-    if (!bridge || !autoWatch || !status?.running || (status.models?.length ?? 0) === 0) {
+    if (!bridge || !state.ollamaEnabled || !autoWatch || !status?.running || (status.models?.length ?? 0) === 0) {
       return;
     }
     const trimmed = code.trim();
@@ -275,29 +288,47 @@ Tugas: ${taskInstruction}`;
     fileErrors,
     runAdvisorAnalysis,
     selectedBoard.id,
+    state.ollamaEnabled,
     status?.models?.length,
     status?.running,
   ]);
 
-  const handleOneClickSetup7b = async () => {
+  const handleToggleOllamaPower = async () => {
+    if (!bridge || settingUp || ollamaPowerBusy) return;
+    if (state.ollamaEnabled) {
+      stopActiveRequest();
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    }
+    setSetupError(null);
+    const res = await toggleOllamaEnabled();
+    await refreshStatus();
+    if (!res.ok && res.error) {
+      setSetupError(res.error);
+    }
+  };
+
+  const handleOneClickSetupOffline = async () => {
     if (!bridge || settingUp) return;
     setSettingUp(true);
     setSetupError(null);
     setSetupMessage(
       isMs
-        ? `Menyediakan Ollama + model 7B (${DEFAULT_OLLAMA_7B_MODEL})...`
-        : `Setting up Ollama + 7B model (${DEFAULT_OLLAMA_7B_MODEL})...`
+        ? `Menjalankan model terpasang (${DEFAULT_OLLAMA_MODEL}) secara offline...`
+        : `Starting bundled offline model (${DEFAULT_OLLAMA_MODEL})...`
     );
     setSetupPct(10);
     try {
-      const res = await bridge.ensureReady({ model: DEFAULT_OLLAMA_7B_MODEL });
+      const res = await bridge.ensureReady({ model: DEFAULT_OLLAMA_MODEL });
       if (res.status) setStatus(res.status);
       if (!res.ok) {
-        setSetupError(res.error || (isMs ? 'Pemasangan gagal.' : 'Setup failed.'));
+        setSetupError(res.error || (isMs ? 'Gagal memulakan model.' : 'Setup failed.'));
       } else {
         setSetupMessage(null);
         setSetupPct(null);
-        setActiveModel(DEFAULT_OLLAMA_7B_MODEL);
+        setActiveModel(DEFAULT_OLLAMA_MODEL);
         await refreshStatus();
       }
     } finally {
@@ -310,7 +341,7 @@ Tugas: ${taskInstruction}`;
   // Strict .exe-only guard: never render in Web or Android APK
   if (!bridge) return null;
 
-  const isModelReady = Boolean(status?.running && (status?.models?.length ?? 0) > 0);
+  const isModelReady = Boolean(state.ollamaEnabled && status?.running && (status?.models?.length ?? 0) > 0);
   const displayModel = pickPreferredOllamaModel(status, activeModel);
 
   return (
@@ -318,12 +349,46 @@ Tugas: ${taskInstruction}`;
       {/* Compact Header Strip */}
       <div className="px-2.5 py-1 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-2 min-w-0 shrink-0">
-          <Bot className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+          <button
+            type="button"
+            disabled={settingUp || ollamaPowerBusy}
+            onClick={() => void handleToggleOllamaPower()}
+            aria-pressed={state.ollamaEnabled}
+            title={
+              state.ollamaEnabled
+                ? isMs
+                  ? 'Ollama ON — Klik untuk matikan (OFF)'
+                  : 'Ollama ON — Click to turn OFF'
+                : isMs
+                ? 'Ollama OFF — Klik untuk hidupkan (ON) model sedia ada'
+                : 'Ollama OFF — Click to turn ON pre-installed model'
+            }
+            className={`h-6 px-2 rounded border text-[10.5px] font-mono-code font-semibold flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-55 transition-colors ${
+              state.ollamaEnabled
+                ? status?.running
+                  ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500 text-white'
+                  : 'bg-amber-600 hover:bg-amber-500 border-amber-500 text-white'
+                : 'bg-slate-200/80 dark:bg-slate-800 hover:border-emerald-500 border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {settingUp || ollamaPowerBusy ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <Power className="w-3 h-3" />
+            )}
+            <span>{state.ollamaEnabled ? 'Ollama ON' : 'Ollama OFF'}</span>
+          </button>
 
-          {isModelReady ? (
+          {!state.ollamaEnabled ? (
+            <span className="text-[11px] text-slate-400 truncate">
+              {isMs
+                ? `Model ${DEFAULT_OLLAMA_MODEL} siap dalam .exe — klik Ollama ON bila mahu guna`
+                : `${DEFAULT_OLLAMA_MODEL} pre-installed — click Ollama ON anytime`}
+            </span>
+          ) : isModelReady ? (
             <>
               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-mono-code font-semibold shrink-0">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                <Bot className="w-3 h-3" />
                 {displayModel}
               </span>
 
@@ -348,36 +413,40 @@ Tugas: ${taskInstruction}`;
             <span className="text-[11px] text-amber-400 font-medium truncate">
               {settingUp && setupMessage
                 ? `${setupMessage}${setupPct !== null ? ` (${setupPct}%)` : ''}`
+                : status?.bundledModelReady
+                ? isMs
+                  ? `Model ${DEFAULT_OLLAMA_MODEL} terpasang (.exe) — sedia dijalankan`
+                  : `${DEFAULT_OLLAMA_MODEL} pre-installed (.exe) — ready`
                 : !status?.installed
                 ? isMs
-                  ? 'Ollama 7B belum dipasang pada PC ini'
-                  : 'Ollama 7B not installed on this PC yet'
+                  ? 'Enjin Ollama belum ditemui pada PC ini'
+                  : 'Ollama not installed on this PC yet'
                 : !status?.running
                 ? isMs
                   ? 'Pelayan Ollama sedang dimulakan...'
                   : 'Starting Ollama server...'
                 : isMs
-                ? 'Model 7B (qwen2.5-coder:7b) belum dimuat turun'
-                : '7B model (qwen2.5-coder:7b) not downloaded yet'}
+                ? `Model ${DEFAULT_OLLAMA_MODEL} belum sedia`
+                : `Model ${DEFAULT_OLLAMA_MODEL} not ready yet`}
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {!isModelReady ? (
+          {!state.ollamaEnabled ? null : !isModelReady ? (
             <button
               type="button"
-              disabled={settingUp}
-              onClick={() => void handleOneClickSetup7b()}
+              disabled={settingUp || ollamaPowerBusy}
+              onClick={() => void handleOneClickSetupOffline()}
               className="h-6 px-2 rounded bg-violet-600 hover:bg-violet-500 disabled:opacity-55 text-white text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
             >
               {settingUp ? (
                 <Loader2 className="w-3 h-3 animate-spin" />
               ) : (
-                <Download className="w-3 h-3" />
+                <Play className="w-3 h-3 fill-current" />
               )}
               <span>
-                {isMs ? 'Pasang & Sedia 7B' : 'Install & Ready 7B'}
+                {isMs ? 'Jalankan Model' : 'Start Model'}
               </span>
             </button>
           ) : (
@@ -415,10 +484,18 @@ Tugas: ${taskInstruction}`;
 
           <button
             type="button"
+            onClick={() => setActiveScreen('AI_CHATBOT')}
+            className="h-6 px-2 rounded bg-violet-500/15 border border-violet-500/35 hover:border-violet-500 text-violet-400 text-[10.5px] font-semibold cursor-pointer shrink-0"
+          >
+            {isMs ? 'Halaman Chatbot' : 'Chatbot Page'}
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowOllamaAssistant(true)}
             className="h-6 px-2 rounded border border-[var(--ide-border-subtle)] hover:border-violet-500 text-[10.5px] font-medium cursor-pointer shrink-0"
           >
-            {isMs ? 'Chat 7B' : '7B Chat'}
+            {isMs ? 'Urus Model' : 'Models'}
           </button>
 
           {adviceText && (

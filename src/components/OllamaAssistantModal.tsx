@@ -8,6 +8,7 @@ import {
   Loader2,
   Play,
   Plus,
+  Power,
   RefreshCw,
   Send,
   Sparkles,
@@ -17,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import {
-  DEFAULT_OLLAMA_7B_MODEL,
+  DEFAULT_OLLAMA_MODEL,
   extractCppCodeBlocks,
   formatBytesCompact,
   getElectronOllama,
@@ -42,17 +43,24 @@ export const OllamaAssistantModal: React.FC = () => {
   const {
     state,
     selectedBoard,
+    ollamaStatus,
+    ollamaPowerBusy,
+    refreshOllamaStatus,
+    toggleOllamaEnabled,
     setShowOllamaAssistant,
+    setActiveScreen,
     updateFileCode,
     verifyCode,
   } = useIde();
 
-  const [status, setStatus] = useState<OllamaStatus | null>(null);
+  const [localStatus, setLocalStatus] = useState<OllamaStatus | null>(null);
+  const status = ollamaStatus ?? localStatus;
+  const setStatus = setLocalStatus;
   const [selectedModel, setSelectedModel] = useState<string>(() => {
     try {
-      return localStorage.getItem(STORAGE_OLLAMA_MODEL_KEY) || DEFAULT_OLLAMA_7B_MODEL;
+      return localStorage.getItem(STORAGE_OLLAMA_MODEL_KEY) || DEFAULT_OLLAMA_MODEL;
     } catch {
-      return DEFAULT_OLLAMA_7B_MODEL;
+      return DEFAULT_OLLAMA_MODEL;
     }
   });
   const [customModelTag, setCustomModelTag] = useState('');
@@ -81,7 +89,7 @@ export const OllamaAssistantModal: React.FC = () => {
   const refreshStatus = async () => {
     if (!bridge) return;
     try {
-      const st = await bridge.getStatus();
+      const st = (await refreshOllamaStatus()) || (await bridge.getStatus());
       setStatus(st);
       setStatusError(null);
       if (st.models.length > 0) {
@@ -152,23 +160,23 @@ export const OllamaAssistantModal: React.FC = () => {
   // Strict .exe-only guard: never render anything outside Electron .exe
   if (!bridge || !state.showOllamaAssistant) return null;
 
-  const handleEnsure7bReady = async () => {
+  const handleEnsureBundledReady = async () => {
     setInstalling(true);
-    setPullingModel(DEFAULT_OLLAMA_7B_MODEL);
+    setPullingModel(DEFAULT_OLLAMA_MODEL);
     setStatusError(null);
     setInstallProgress({
       message: isMs
-        ? `Menyediakan Ollama + model 7B (${DEFAULT_OLLAMA_7B_MODEL})...`
-        : `Setting up Ollama + 7B model (${DEFAULT_OLLAMA_7B_MODEL})...`,
+        ? `Menyediakan Ollama + model terpasang (${DEFAULT_OLLAMA_MODEL})...`
+        : `Starting Ollama + bundled model (${DEFAULT_OLLAMA_MODEL})...`,
       pct: 10,
     });
     try {
-      const res = await bridge.ensureReady({ model: DEFAULT_OLLAMA_7B_MODEL });
+      const res = await bridge.ensureReady({ model: DEFAULT_OLLAMA_MODEL });
       if (res.status) setStatus(res.status);
       if (!res.ok) {
-        setStatusError(res.error || (isMs ? 'Pemasangan gagal.' : 'Setup failed.'));
+        setStatusError(res.error || (isMs ? 'Gagal memulakan model.' : 'Setup failed.'));
       } else {
-        setSelectedModel(DEFAULT_OLLAMA_7B_MODEL);
+        setSelectedModel(DEFAULT_OLLAMA_MODEL);
         setInstallProgress(null);
         setPullProgress(null);
         setShowModelCatalog(false);
@@ -184,10 +192,27 @@ export const OllamaAssistantModal: React.FC = () => {
     setStartingServer(true);
     setStatusError(null);
     try {
-      const res = await bridge.startServer();
-      if (res.status) setStatus(res.status);
+      const res = await toggleOllamaEnabled(true);
+      await refreshStatus();
       if (!res.ok) {
         setStatusError(res.error || (isMs ? 'Gagal memulakan Ollama.' : 'Failed to start Ollama.'));
+      }
+    } finally {
+      setStartingServer(false);
+    }
+  };
+
+  const handleTogglePower = async () => {
+    setStartingServer(true);
+    setStatusError(null);
+    try {
+      if (state.ollamaEnabled && activeRequestId) {
+        stopGenerating();
+      }
+      const res = await toggleOllamaEnabled();
+      await refreshStatus();
+      if (!res.ok && res.error) {
+        setStatusError(res.error);
       }
     } finally {
       setStartingServer(false);
@@ -272,6 +297,17 @@ ${activeFile.content.slice(0, 6000)}
       );
       setShowModelCatalog(true);
       return;
+    }
+
+    if (!state.ollamaEnabled || !status.running) {
+      setStartingServer(true);
+      const started = await toggleOllamaEnabled(true);
+      setStartingServer(false);
+      await refreshStatus();
+      if (!started.ok) {
+        setStatusError(started.error || (isMs ? 'Gagal memulakan Ollama.' : 'Failed to start Ollama.'));
+        return;
+      }
     }
 
     if (!customPrompt) setPromptInput('');
@@ -370,15 +406,25 @@ ${activeFile.content.slice(0, 6000)}
                 </h2>
                 <span
                   className={`px-2 py-0.5 rounded-full text-[10px] font-mono-code font-semibold shrink-0 ${
-                    status?.running
+                    !state.ollamaEnabled
+                      ? 'bg-slate-500/20 text-slate-400'
+                      : status?.running
                       ? 'bg-emerald-500/20 text-emerald-500'
-                      : status?.installed
+                      : status?.bundledModelReady || status?.installed
                       ? 'bg-amber-500/20 text-amber-500'
                       : 'bg-rose-500/20 text-rose-500'
                   }`}
                 >
-                  {status?.running
+                  {!state.ollamaEnabled
+                    ? isMs
+                      ? 'Dimatikan (OFF)'
+                      : 'Turned OFF'
+                    : status?.running
                     ? `Aktif${status.version ? ` v${status.version}` : ''}`
+                    : status?.bundledModelReady
+                    ? isMs
+                      ? 'Terpasang dalam .exe — Sedia'
+                      : 'Pre-Installed (.exe) — Ready'
                     : status?.installed
                     ? isMs
                       ? 'Terhenti'
@@ -390,13 +436,43 @@ ${activeFile.content.slice(0, 6000)}
               </div>
               <p className="text-[11px] text-slate-500 truncate">
                 {isMs
-                  ? 'Berjalan 100% tempatan di PC Windows anda tanpa internet selepas model dimuat turun.'
-                  : 'Runs 100% locally on your Windows PC offline once a model is pulled.'}
+                  ? `Model ${DEFAULT_OLLAMA_MODEL} sudah terpasang sedia dalam installer .exe — berjalan 100% offline tanpa muat turun.`
+                  : `Model ${DEFAULT_OLLAMA_MODEL} is pre-installed in the .exe — runs 100% offline with zero download.`}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={startingServer || ollamaPowerBusy}
+              onClick={() => void handleTogglePower()}
+              aria-pressed={state.ollamaEnabled}
+              className={`h-7 px-2.5 rounded-lg border text-[11px] font-mono-code font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-55 ${
+                state.ollamaEnabled && status?.running
+                  ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500 text-white'
+                  : state.ollamaEnabled
+                  ? 'bg-amber-600 hover:bg-amber-500 border-amber-500 text-white'
+                  : 'bg-slate-200/80 dark:bg-slate-800 hover:border-emerald-500 border-[var(--ide-border-subtle)] text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {startingServer || ollamaPowerBusy ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : (
+                <Power className="w-3 h-3" />
+              )}
+              <span>{state.ollamaEnabled ? 'Ollama ON' : 'Ollama OFF'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowOllamaAssistant(false);
+                setActiveScreen('AI_CHATBOT');
+              }}
+              className="h-7 px-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              {isMs ? 'Buka Halaman Chatbot' : 'Full Chatbot Page'}
+            </button>
             <button
               type="button"
               onClick={() => void refreshStatus()}
@@ -419,11 +495,11 @@ ${activeFile.content.slice(0, 6000)}
         {/* Setup & Model Management Strip */}
         <div className="shrink-0 px-4 py-2.5 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            {(!status?.installed || (status?.installed && !status?.has7bModel)) && (
+            {(!status?.installed || (status?.models?.length ?? 0) === 0) && (
               <button
                 type="button"
                 disabled={installing || Boolean(pullingModel)}
-                onClick={() => void handleEnsure7bReady()}
+                onClick={() => void handleEnsureBundledReady()}
                 className="h-8 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 {installing || pullingModel ? (
@@ -432,21 +508,17 @@ ${activeFile.content.slice(0, 6000)}
                   <Download className="w-3.5 h-3.5" />
                 )}
                 <span>
-                  {!status?.installed
-                    ? isMs
-                      ? 'Pasang Ollama + Model 7B (~4.7 GB)'
-                      : 'Install Ollama + 7B Model (~4.7 GB)'
-                    : isMs
-                    ? 'Muat Turun Model 7B (qwen2.5-coder:7b)'
-                    : 'Download 7B Model (qwen2.5-coder:7b)'}
+                  {isMs
+                    ? `Sediakan Model Offline (${DEFAULT_OLLAMA_MODEL})`
+                    : `Prepare Offline Model (${DEFAULT_OLLAMA_MODEL})`}
                 </span>
               </button>
             )}
 
-            {status?.installed && !status.running && (
+            {state.ollamaEnabled && status?.installed && !status.running && (
               <button
                 type="button"
-                disabled={startingServer}
+                disabled={startingServer || ollamaPowerBusy}
                 onClick={() => void handleStartServer()}
                 className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
               >
@@ -469,7 +541,9 @@ ${activeFile.content.slice(0, 6000)}
                 className="h-8 max-w-[230px] px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs cursor-pointer"
               >
                 {(status?.models ?? []).length === 0 ? (
-                  <option value={selectedModel}>{selectedModel} (belum dimuat turun)</option>
+                  <option value={selectedModel}>
+                    {selectedModel} ({isMs ? 'terpasang dlm .exe' : 'pre-installed'})
+                  </option>
                 ) : (
                   status!.models.map((m) => (
                     <option key={m.name} value={m.name}>
@@ -609,14 +683,16 @@ ${activeFile.content.slice(0, 6000)}
                             >
                               {selectedModel === m.id ? (isMs ? 'Aktif' : 'Active') : isMs ? 'Guna' : 'Use'}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteModel(m.id)}
-                              title={isMs ? 'Padam model' : 'Delete model'}
-                              className="h-7 w-7 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 flex items-center justify-center cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {!m.bundledInExe && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteModel(m.id)}
+                                title={isMs ? 'Padam model' : 'Delete model'}
+                                className="h-7 w-7 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </>
                         ) : (
                           <button

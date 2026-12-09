@@ -63,6 +63,8 @@ contextBridge.exposeInMainWorld('electronOllama', {
   isElectron: true,
   getStatus: () => ipcRenderer.invoke('ollama:get-status'),
   startServer: () => ipcRenderer.invoke('ollama:start-server'),
+  stopServer: () => ipcRenderer.invoke('ollama:stop-server'),
+  setEnabled: (enabled) => ipcRenderer.invoke('ollama:set-enabled', { enabled: Boolean(enabled) }),
   install: () => ipcRenderer.invoke('ollama:install'),
   pullModel: (payload) => ipcRenderer.invoke('ollama:pull-model', payload),
   ensureReady: (payload) => ipcRenderer.invoke('ollama:ensure-ready', payload),

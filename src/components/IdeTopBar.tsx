@@ -19,6 +19,7 @@ import {
   Maximize2,
   Pause,
   Play,
+  Power,
   Puzzle,
   Save,
   Search,
@@ -56,6 +57,10 @@ export const IdeTopBar: React.FC = () => {
     setShowKeyboardShortcuts,
     setShowHardwareUpload,
     setShowOllamaAssistant,
+    ollamaStatus,
+    ollamaPowerBusy,
+    toggleOllamaEnabled,
+    setActiveScreen,
     setPaneView,
     selectFileTab,
     jumpToCodeLine,
@@ -436,7 +441,7 @@ export const IdeTopBar: React.FC = () => {
           onPointerCancel={() => {
             dragScrollStateRef.current.active = false;
           }}
-          className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto no-scrollbar focus:outline-none focus-visible:ring-1 focus-visible:ring-teal-500 rounded-lg"
+          className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto pb-0.5 focus:outline-none focus-visible:ring-1 focus-visible:ring-teal-500 rounded-lg"
         >
       {/* Main Menu Button */}
       <button
@@ -670,7 +675,7 @@ export const IdeTopBar: React.FC = () => {
 
         {/* Search Results Dropdown */}
         {searchOpen && (
-          <div className="absolute right-0 top-full mt-1.5 w-[min(92vw,29rem)] rounded-xl bg-white dark:bg-slate-900 border border-[var(--ide-border-subtle)] shadow-2xl overflow-hidden z-50">
+          <div className="absolute right-0 top-full mt-1.5 w-[min(92vw,29rem)] max-h-[75vh] overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-[var(--ide-border-subtle)] shadow-2xl z-50">
             {/* Search input inside popover (all viewports) */}
             <div className="p-2 border-b border-[var(--ide-border-subtle)] flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950/60">
               <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
@@ -825,7 +830,7 @@ export const IdeTopBar: React.FC = () => {
         </button>
 
         {overviewOpen && (
-          <div className="absolute right-0 top-full mt-1.5 w-[min(92vw,24rem)] rounded-xl bg-white dark:bg-slate-900 border border-[var(--ide-border-subtle)] shadow-2xl overflow-hidden z-50">
+          <div className="absolute right-0 top-full mt-1.5 w-[min(92vw,24rem)] max-h-[75vh] overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-[var(--ide-border-subtle)] shadow-2xl z-50">
             <div className="px-3 py-2 border-b border-[var(--ide-border-subtle)] bg-slate-100/80 dark:bg-slate-800/60 flex items-center justify-between">
               <div className="flex items-center gap-2 min-w-0">
                 <BarChart3 className="w-4 h-4 text-teal-500 shrink-0" />
@@ -1075,23 +1080,67 @@ export const IdeTopBar: React.FC = () => {
         </button>
 
         {isElectronExe && (
-          <button
-            type="button"
-            onClick={() => setShowOllamaAssistant(true)}
-            title={
-              isMs
-                ? 'Pembantu AI Koding Offline Ollama (.exe)'
-                : 'Offline Ollama Coding Assistant (.exe)'
-            }
-            aria-label="Ollama AI"
-            className={`h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer ${
-              state.showOllamaAssistant
-                ? 'text-violet-400 bg-violet-500/15'
-                : 'text-violet-400/80 hover:bg-violet-500/15'
-            }`}
-          >
-            <Bot className="w-4 h-4" />
-          </button>
+          <>
+            <button
+              type="button"
+              disabled={ollamaPowerBusy}
+              onClick={() => void toggleOllamaEnabled()}
+              title={
+                state.ollamaEnabled
+                  ? isMs
+                    ? 'Ollama ON — Klik untuk matikan (OFF) model Ollama tempatan'
+                    : 'Ollama ON — Click to turn OFF local Ollama engine'
+                  : isMs
+                  ? 'Ollama OFF — Klik untuk hidupkan (ON) model pre-installed dalam .exe'
+                  : 'Ollama OFF — Click to turn ON pre-installed .exe Ollama model'
+              }
+              aria-label={state.ollamaEnabled ? 'Ollama ON' : 'Ollama OFF'}
+              aria-pressed={state.ollamaEnabled}
+              className={`h-8 px-2 rounded-lg border text-xs font-mono-code font-semibold flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-55 transition-colors ${
+                state.ollamaEnabled
+                  ? ollamaStatus?.running
+                    ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-500 dark:text-emerald-300'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-500 dark:text-amber-300'
+                  : 'bg-slate-200/70 dark:bg-slate-800/80 hover:border-slate-500 border-[var(--ide-border-subtle)] text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <Power className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">
+                {state.ollamaEnabled ? 'Ollama ON' : 'Ollama OFF'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveScreen('AI_CHATBOT')}
+              title={
+                isMs
+                  ? 'Buka Halaman Chatbot AI Offline & Pembahagian Projek (.exe)'
+                  : 'Open Offline AI Chatbot & Project Analyzer Page (.exe)'
+              }
+              aria-label="AI Chatbot Page"
+              className="h-8 px-2 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-violet-500 dark:text-violet-300 text-xs font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">{isMs ? 'Chatbot AI' : 'AI Chat'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowOllamaAssistant(true)}
+              title={
+                isMs
+                  ? 'Tetingkap Pantas Pembantu Ollama Offline (.exe)'
+                  : 'Quick Offline Ollama Assistant Modal (.exe)'
+              }
+              aria-label="Ollama AI Quick Modal"
+              className={`h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer ${
+                state.showOllamaAssistant
+                  ? 'text-teal-500 bg-teal-500/15'
+                  : 'text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+              }`}
+            >
+              <Sparkles className="w-4 h-4" />
+            </button>
+          </>
         )}
 
         <button

@@ -34,6 +34,8 @@ export const PRINTF_SPECIFIER_SUGGESTIONS: AutocompleteSuggestion[] = [
   { insert: '%X', kind: 'format', detail: 'HEX huruf besar (A-F)' },
   { insert: '%02X', kind: 'format', detail: 'HEX 2-digit (cth: 0F)' },
   { insert: '%04X', kind: 'format', detail: 'HEX 4-digit (cth: 00FF)' },
+  { insert: '%b', kind: 'format', detail: 'binari (asas 2, cth: 1010)' },
+  { insert: '%08b', kind: 'format', detail: 'binari 8-bit (cth: 00001010)' },
   { insert: '%o', kind: 'format', detail: 'octal (asas 8)' },
   { insert: '%p', kind: 'format', detail: 'alamat pointer' },
   { insert: '%%', kind: 'format', detail: 'aksara % literal' },
@@ -530,11 +532,11 @@ export function buildAutocompleteSuggestions(params: {
       (item) => low === '%' || item.insert.toLowerCase().startsWith(low)
     );
     if (insideString || wordPrefix.length > 1) {
-      return matchingFormats.slice(0, 14);
+      return matchingFormats.slice(0, 24);
     }
     // Typed bare '%' outside string -> offer Serial Monitor functions + '%' format specifiers
-    const quickSerial = SERIAL_MONITOR_SUGGESTIONS.slice(0, 6);
-    return [...quickSerial, ...matchingFormats].slice(0, 14);
+    const quickSerial = SERIAL_MONITOR_SUGGESTIONS.slice(0, 8);
+    return [...quickSerial, ...matchingFormats].slice(0, 24);
   }
 
   const isImmediateTrigger =

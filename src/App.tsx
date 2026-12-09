@@ -12,6 +12,7 @@ import { SimulatorMoreMenu } from './components/SimulatorMoreMenu';
 import { KeyboardShortcutsDialog } from './components/KeyboardShortcutsDialog';
 import { TeachingDialog } from './components/TeachingDialog';
 import { OllamaAssistantModal } from './components/OllamaAssistantModal';
+import { OllamaChatbotPage } from './components/OllamaChatbotPage';
 import { getElectronOllama } from './hardware/ollamaClient';
 import { useIde } from './state/useIdeStore';
 
@@ -192,9 +193,13 @@ export const App: React.FC = () => {
   const simulatorView =
     state.simViewMode === 'VIEW_3D' ? <Simulator3DCanvas /> : <Simulator2DCanvas />;
 
+  const isElectronExe = Boolean(getElectronOllama());
+
   return (
     <div className="relative app-viewport flex flex-col overflow-hidden bg-[var(--ide-app-bg)] text-slate-900 dark:text-slate-100">
-      {state.activeScreen === 'MAIN_MENU' ? (
+      {state.activeScreen === 'AI_CHATBOT' && isElectronExe ? (
+        <OllamaChatbotPage />
+      ) : state.activeScreen === 'MAIN_MENU' ? (
         <MainMenuScreen />
       ) : (
         <>
@@ -322,7 +327,7 @@ export const App: React.FC = () => {
       <TeachingDialog />
       <KeyboardShortcutsDialog />
       <HardwareUploadDialog />
-      {Boolean(getElectronOllama()) && <OllamaAssistantModal />}
+      {isElectronExe && <OllamaAssistantModal />}
 
       {/* Unsaved Changes Prompt */}
       {state.pendingUnsavedAction && (

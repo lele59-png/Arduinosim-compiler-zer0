@@ -1298,7 +1298,7 @@ export class ArduinoVM {
   private formatPrintf(fmt: string, args: unknown[]): string {
     let argIdx = 0;
     return fmt.replace(
-      /%([-+ 0#]*)(\d*|\*)(?:\.(\d+|\*))?(?:ll|hh|l|h|z)?([%diuoxXfFeEgGcsSp])/g,
+      /%([-+ 0#]*)(\d*|\*)(?:\.(\d+|\*))?(?:ll|hh|l|h|z)?([%diuoxXbBfFeEgGcsSp])/g,
       (_match, flags: string, rawW: string, rawP: string, spec: string) => {
         if (spec === '%') return '%';
         let width = 0;
@@ -1358,6 +1358,18 @@ export class ArduinoVM {
             core = (altForm && n !== 0 ? '0' : '') + n.toString(8);
             break;
           }
+          case 'b':
+          case 'B': {
+            const n = Math.trunc(this.asNumber(val)) >>> 0;
+            const bin = n.toString(2);
+            const prefix = altForm && n !== 0 ? (spec === 'B' ? '0B' : '0b') : '';
+            if (zeroPad && width > prefix.length + bin.length) {
+              core = prefix + bin.padStart(width - prefix.length, '0');
+            } else {
+              core = prefix + bin;
+            }
+            break;
+          }
           case 'f':
           case 'F': {
             const n = this.asNumber(val);
@@ -1401,7 +1413,7 @@ export class ArduinoVM {
         }
 
         if (width > core.length) {
-          const padChar = zeroPad && ['u', 'o'].includes(spec) ? '0' : ' ';
+          const padChar = zeroPad && ['u', 'o', 'b', 'B'].includes(spec) ? '0' : ' ';
           core = leftAlign ? core.padEnd(width, ' ') : core.padStart(width, padChar);
         }
         return core;

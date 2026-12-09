@@ -2382,6 +2382,9 @@ async function closeNativeSerialMonitor(reason = 'user') {
         finish();
       }, 350);
     });
+    if (reason === 'reopen' || reason === 'upload') {
+      await new Promise((r) => setTimeout(r, 80));
+    }
   } else {
     try {
       mon.readStream?.destroy();
@@ -2414,8 +2417,8 @@ $ErrorActionPreference = 'Stop'
 $sp = New-Object System.IO.Ports.SerialPort '${safePort}', ${safeBaud}, 'None', 8, 'One'
 $sp.ReadTimeout = 40
 $sp.WriteTimeout = 1000
-$sp.DtrEnable = $true
-$sp.RtsEnable = $false
+try { $sp.DtrEnable = $true } catch {}
+try { $sp.RtsEnable = $false } catch {}
 try {
   $sp.Open()
 } catch {
@@ -2430,36 +2433,44 @@ $readTask = [Console]::In.ReadLineAsync()
 try {
   while ($sp.IsOpen) {
     $didWork = $false
-    while ($sp.BytesToRead -gt 0) {
-      $toRead = [Math]::Min($buf.Length, $sp.BytesToRead)
-      $count = $sp.Read($buf, 0, $toRead)
-      if ($count -gt 0) {
-        $b64 = [Convert]::ToBase64String($buf, 0, $count)
-        [Console]::Out.WriteLine('__ASIM_DATA__:' + $b64)
-        [Console]::Out.Flush()
-        $didWork = $true
-      }
-    }
-    if ($readTask.IsCompleted) {
-      $cmd = $readTask.Result
-      if ($null -eq $cmd) { break }
-      if ($cmd -eq 'Q:') { break }
-      elseif ($cmd -eq 'R:') {
-        $sp.DtrEnable = $false
-        $sp.RtsEnable = $true
-        Start-Sleep -Milliseconds 120
-        $sp.DtrEnable = $true
-        $sp.RtsEnable = $false
-      }
-      elseif ($cmd.StartsWith('W:')) {
-        $bytes = [Convert]::FromBase64String($cmd.Substring(2))
-        if ($bytes.Length -gt 0) {
-          $sp.Write($bytes, 0, $bytes.Length)
-          try { $sp.BaseStream.Flush() } catch {}
+    try {
+      while ($sp.BytesToRead -gt 0) {
+        $toRead = [Math]::Min($buf.Length, $sp.BytesToRead)
+        $count = $sp.Read($buf, 0, $toRead)
+        if ($count -gt 0) {
+          $b64 = [Convert]::ToBase64String($buf, 0, $count)
+          [Console]::Out.WriteLine('__ASIM_DATA__:' + $b64)
+          [Console]::Out.Flush()
+          $didWork = $true
         }
       }
-      $readTask = [Console]::In.ReadLineAsync()
-      $didWork = $true
+      if ($readTask.IsCompleted) {
+        $cmd = $readTask.Result
+        if ($null -eq $cmd) { break }
+        if ($cmd -eq 'Q:') { break }
+        elseif ($cmd -eq 'R:') {
+          try {
+            $sp.DtrEnable = $false
+            $sp.RtsEnable = $true
+            Start-Sleep -Milliseconds 120
+            $sp.DtrEnable = $true
+            $sp.RtsEnable = $false
+          } catch {}
+        }
+        elseif ($cmd.StartsWith('W:')) {
+          $bytes = [Convert]::FromBase64String($cmd.Substring(2))
+          if ($bytes.Length -gt 0) {
+            $sp.Write($bytes, 0, $bytes.Length)
+            try { $sp.BaseStream.Flush() } catch {}
+          }
+        }
+        $readTask = [Console]::In.ReadLineAsync()
+        $didWork = $true
+      }
+    } catch {
+      [Console]::Out.WriteLine('__ASIM_ERR__:' + $_.Exception.Message)
+      [Console]::Out.Flush()
+      break
     }
     if (-not $didWork) {
       Start-Sleep -Milliseconds 15
@@ -2613,7 +2624,11 @@ function registerSerialMonitorIpcHandlers() {
     // POSIX (macOS / Linux) serial tty open via stty + fs stream
     try {
       const sttyFlag = process.platform === 'darwin' ? '-f' : '-F';
-      await runExecFile('stty', [sttyFlag, rawPort, String(baudRate), 'raw', '-echo'], { timeout: 3000 });
+      const sttyArgs =
+        process.platform === 'linux'
+          ? [sttyFlag, rawPort, String(baudRate), 'raw', '-echo', '-hupcl']
+          : [sttyFlag, rawPort, String(baudRate), 'raw', '-echo'];
+      await runExecFile('stty', sttyArgs, { timeout: 3000 });
       const fd = fs.openSync(rawPort, 'r+');
       const decoder = new StringDecoder('utf8');
       const readStream = fs.createReadStream('', { fd, autoClose: false, highWaterMark: 1024 });
@@ -2712,36 +2727,186 @@ function registerSerialMonitorIpcHandlers() {
 }
 
 // ============================================================================
-// OFFLINE OLLAMA 7B CODING ASSISTANT (.EXE ONLY)
+// OFFLINE OLLAMA CODING ASSISTANT (.EXE ONLY — PRE-BUNDLED MODEL READY)
 // ============================================================================
-const OLLAMA_HOST = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
-const DEFAULT_OLLAMA_7B_MODEL = 'qwen2.5-coder:7b';
+// Dedicated port 11435 avoids colliding with any separate system Ollama on 11434 whose models folder lacks bundled models.
+const OLLAMA_HOST = process.env.ASIM_OLLAMA_HOST || 'http://127.0.0.1:11435';
+const DEFAULT_OLLAMA_MODEL = 'qwen2.5-coder:0.5b';
+const OLLAMA_SEED_MARKER = '.seeded-ollama-v1';
 let cachedOllamaBin = null;
 let spawnedOllamaProc = null;
+let activeOllamaSeedPromise = null;
+let seededBundledModels = false;
 const activeOllamaChats = new Map();
 
-function resolveBundledOllamaModelsDir() {
+function getOllamaSettingsPath() {
+  return path.join(getManagedRootDir(), 'ollama-settings.json');
+}
+
+function readPersistedOllamaEnabled() {
+  try {
+    const p = getOllamaSettingsPath();
+    if (fs.existsSync(p)) {
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (typeof parsed?.enabled === 'boolean') return parsed.enabled;
+    }
+  } catch {
+    // ignore corrupt settings
+  }
+  return true;
+}
+
+function writePersistedOllamaEnabled(enabled) {
+  try {
+    const root = getManagedRootDir();
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(getOllamaSettingsPath(), JSON.stringify({ enabled: Boolean(enabled) }), 'utf8');
+  } catch {
+    // ignore settings write failure
+  }
+}
+
+let ollamaEnabledByUser = readPersistedOllamaEnabled();
+
+function getManagedOllamaModelsDir() {
+  return path.join(getManagedRootDir(), 'ollama-models');
+}
+
+function getBundledOllamaModelsDirCandidates() {
   const exeDir = app.isPackaged ? path.dirname(process.execPath) : '';
-  const candidates = [
+  return [
     path.join(process.resourcesPath || '', 'bin', 'ollama-models'),
     exeDir ? path.join(exeDir, 'ollama-models') : '',
     exeDir ? path.join(exeDir, 'resources', 'bin', 'ollama-models') : '',
-    path.join(getManagedRootDir(), 'ollama-models'),
-    process.env.OLLAMA_MODELS || '',
+    path.join(__dirname, '..', 'build', 'bin', 'ollama-models'),
   ].filter(Boolean);
+}
 
-  for (const dir of candidates) {
+function tryHardlinkOllamaTree(srcDir, dstDir) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  for (const ent of entries) {
+    const srcPath = path.join(srcDir, ent.name);
+    const dstPath = path.join(dstDir, ent.name);
+    if (ent.isDirectory()) {
+      tryHardlinkOllamaTree(srcPath, dstPath);
+    } else if (ent.isFile()) {
+      if (fs.existsSync(dstPath)) continue;
+      fs.linkSync(srcPath, dstPath);
+    }
+  }
+}
+
+function findBundledSourceOllamaModelsDir() {
+  for (const dir of getBundledOllamaModelsDirCandidates()) {
     try {
       if (!fs.existsSync(dir)) continue;
-      const manifestsDir = path.join(dir, 'manifests');
-      if (fs.existsSync(manifestsDir) || fs.readdirSync(dir).length > 0) {
+      if (scanOllamaModelsOnDisk(dir).length > 0 || fs.existsSync(path.join(dir, 'manifests'))) {
         return dir;
       }
     } catch {
-      // ignore unreadable candidate
+      // ignore unreadable dir
     }
   }
   return null;
+}
+
+async function seedBundledOllamaModelsToManagedAsync() {
+  const managedDir = getManagedOllamaModelsDir();
+  const bundledSource = findBundledSourceOllamaModelsDir();
+  if (!bundledSource) return null;
+
+  const markerPath = path.join(managedDir, OLLAMA_SEED_MARKER);
+  if (
+    (seededBundledModels || fs.existsSync(markerPath)) &&
+    scanOllamaModelsOnDisk(managedDir).length > 0
+  ) {
+    seededBundledModels = true;
+    return managedDir;
+  }
+
+  if (activeOllamaSeedPromise) {
+    return activeOllamaSeedPromise;
+  }
+
+  activeOllamaSeedPromise = (async () => {
+    try {
+      fs.mkdirSync(managedDir, { recursive: true });
+      // Fast O(1) NTFS hardlink first when on the same volume with link permissions
+      try {
+        tryHardlinkOllamaTree(bundledSource, managedDir);
+      } catch {
+        // Cross-drive or Program Files ACL fallback: async non-blocking copy
+        if (process.platform === 'win32') {
+          await new Promise((resolve) => {
+            execFile(
+              'robocopy.exe',
+              [bundledSource, managedDir, '/E', '/MT:8', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
+              { timeout: 240000 },
+              () => resolve(true)
+            );
+          });
+        }
+        if (scanOllamaModelsOnDisk(managedDir).length === 0) {
+          await fs.promises.cp(bundledSource, managedDir, { recursive: true, force: true });
+        }
+      }
+
+      if (scanOllamaModelsOnDisk(managedDir).length > 0) {
+        try {
+          fs.writeFileSync(markerPath, 'ok', 'utf8');
+        } catch {
+          // ignore marker write failure
+        }
+        seededBundledModels = true;
+        return managedDir;
+      }
+    } catch {
+      // fall through to direct bundled directory
+    }
+    return bundledSource;
+  })().finally(() => {
+    activeOllamaSeedPromise = null;
+  });
+
+  return activeOllamaSeedPromise;
+}
+
+function scanOllamaModelsOnDisk(modelsDir) {
+  const found = [];
+  if (!modelsDir) return found;
+  const libDir = path.join(modelsDir, 'manifests', 'registry.ollama.ai', 'library');
+  if (!fs.existsSync(libDir)) return found;
+  try {
+    const families = fs.readdirSync(libDir, { withFileTypes: true });
+    for (const fam of families) {
+      if (!fam.isDirectory()) continue;
+      const tagDir = path.join(libDir, fam.name);
+      const tags = fs.readdirSync(tagDir, { withFileTypes: true });
+      for (const t of tags) {
+        if (t.isFile()) {
+          found.push(`${fam.name}:${t.name}`);
+        }
+      }
+    }
+  } catch {
+    // ignore scan failure
+  }
+  return found;
+}
+
+async function resolveBundledOllamaModelsDirAsync() {
+  const seeded = await seedBundledOllamaModelsToManagedAsync();
+  if (seeded && fs.existsSync(seeded)) return seeded;
+
+  const managed = getManagedOllamaModelsDir();
+  if (fs.existsSync(managed)) return managed;
+
+  if (process.env.OLLAMA_MODELS && fs.existsSync(process.env.OLLAMA_MODELS)) {
+    return process.env.OLLAMA_MODELS;
+  }
+  fs.mkdirSync(managed, { recursive: true });
+  return managed;
 }
 
 function buildOllamaEnv(bundledModelsDir) {
@@ -2765,6 +2930,7 @@ async function resolveOllamaBinary() {
     process.platform === 'win32'
       ? [
           path.join(process.resourcesPath || '', 'bin', exeName),
+          path.join(__dirname, '..', 'build', 'bin', exeName),
           exeDir ? path.join(exeDir, exeName) : '',
           path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Ollama', 'ollama.exe'),
           'C:\\Program Files\\Ollama\\ollama.exe',
@@ -2829,22 +2995,42 @@ async function fetchOllamaJson(pathname, opts = {}) {
 }
 
 async function getOllamaStatus() {
+  const bundledModelsDir = await resolveBundledOllamaModelsDirAsync();
   const [binPath, tagsRes, verRes] = await Promise.all([
     resolveOllamaBinary(),
     fetchOllamaJson('/api/tags', { timeoutMs: 1400 }),
     fetchOllamaJson('/api/version', { timeoutMs: 1200 }),
   ]);
 
-  const bundledModelsDir = resolveBundledOllamaModelsDir();
+  const diskModels = scanOllamaModelsOnDisk(bundledModelsDir);
   const running = tagsRes.ok;
   const rawModels = Array.isArray(tagsRes.data?.models) ? tagsRes.data.models : [];
-  const models = rawModels
+  let models = rawModels
     .map((m) => ({
       name: String(m?.name || m?.model || '').trim(),
       size: Number(m?.size || 0),
       modifiedAt: String(m?.modified_at || m?.modifiedAt || ''),
     }))
     .filter((m) => m.name);
+
+  if (models.length === 0 && diskModels.length > 0) {
+    models = diskModels.map((name) => ({
+      name,
+      size: name.includes('0.5b') ? 398 * 1024 * 1024 : 0,
+      modifiedAt: '',
+    }));
+  } else if (diskModels.length > 0) {
+    const existingSet = new Set(models.map((m) => m.name));
+    for (const dm of diskModels) {
+      if (!existingSet.has(dm)) {
+        models.push({
+          name: dm,
+          size: dm.includes('0.5b') ? 398 * 1024 * 1024 : 0,
+          modifiedAt: '',
+        });
+      }
+    }
+  }
 
   let version = verRes.data?.version ? String(verRes.data.version) : null;
   if (!version && binPath) {
@@ -2853,29 +3039,68 @@ async function getOllamaStatus() {
     if (m) version = m[1];
   }
 
-  const has7bModel = models.some(
-    (m) => m.name === DEFAULT_OLLAMA_7B_MODEL || /7b|6\.7b/i.test(m.name)
-  );
+  const bundledModelReady =
+    diskModels.includes(DEFAULT_OLLAMA_MODEL) ||
+    models.some((m) => m.name === DEFAULT_OLLAMA_MODEL);
 
   return {
     isElectron: true,
+    enabled: ollamaEnabledByUser,
     installed: Boolean(binPath || running),
     running,
     binPath: binPath || null,
     bundledModelsDir: bundledModelsDir || null,
+    bundledModelReady,
+    bundledModels: diskModels,
     version,
     host: OLLAMA_HOST,
-    defaultModel: DEFAULT_OLLAMA_7B_MODEL,
-    has7bModel,
+    defaultModel: DEFAULT_OLLAMA_MODEL,
+    has7bModel: models.length > 0,
     models,
   };
 }
 
 let activeOllamaStartPromise = null;
 
+async function stopOllamaServer() {
+  ollamaEnabledByUser = false;
+  writePersistedOllamaEnabled(false);
+
+  for (const [reqId, ctrl] of activeOllamaChats.entries()) {
+    try {
+      ctrl.abort();
+    } catch {
+      // ignore abort error
+    }
+    activeOllamaChats.delete(reqId);
+  }
+
+  const proc = spawnedOllamaProc;
+  spawnedOllamaProc = null;
+  if (proc) {
+    const pid = proc.pid;
+    if (process.platform === 'win32' && pid) {
+      await runExecFile('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { timeout: 4000 });
+    } else {
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        // ignore kill error
+      }
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
+  return { ok: true, status: await getOllamaStatus() };
+}
+
 async function startOllamaServer() {
+  ollamaEnabledByUser = true;
+  writePersistedOllamaEnabled(true);
+
   if (activeOllamaStartPromise) return activeOllamaStartPromise;
   activeOllamaStartPromise = (async () => {
+    const bundledModelsDir = await resolveBundledOllamaModelsDirAsync();
     const current = await getOllamaStatus();
     if (current.running) {
       return { ok: true, status: current };
@@ -2885,11 +3110,10 @@ async function startOllamaServer() {
       return {
         ok: false,
         status: current,
-        error: 'Ollama belum dipasang pada PC ini.',
+        error: 'Enjin Ollama belum ditemui pada pemasangan ini.',
       };
     }
 
-    const bundledModelsDir = resolveBundledOllamaModelsDir();
     const env = buildOllamaEnv(bundledModelsDir);
 
     try {
@@ -2913,7 +3137,7 @@ async function startOllamaServer() {
       };
     }
 
-    for (let i = 0; i < 24; i++) {
+    for (let i = 0; i < 32; i++) {
       await new Promise((r) => setTimeout(r, 300));
       const st = await getOllamaStatus();
       if (st.running) {
@@ -2924,7 +3148,7 @@ async function startOllamaServer() {
     return {
       ok: false,
       status: await getOllamaStatus(),
-      error: 'Pelayan Ollama gagal bertindak balas pada http://127.0.0.1:11434.',
+      error: `Pelayan Ollama gagal bertindak balas pada ${OLLAMA_HOST}.`,
     };
   })().finally(() => {
     activeOllamaStartPromise = null;
@@ -3013,7 +3237,7 @@ async function installOllamaWindows(onProgress) {
 }
 
 async function pullOllamaModel(modelName, onPullProgress) {
-  const cleanModel = String(modelName || DEFAULT_OLLAMA_7B_MODEL).trim();
+  const cleanModel = String(modelName || DEFAULT_OLLAMA_MODEL).trim();
   const started = await startOllamaServer();
   if (!started.ok) {
     return {
@@ -3100,6 +3324,18 @@ function registerOllamaIpcHandlers() {
     return startOllamaServer();
   });
 
+  ipcMain.handle('ollama:stop-server', async () => {
+    return stopOllamaServer();
+  });
+
+  ipcMain.handle('ollama:set-enabled', async (_ev, payload) => {
+    const enabled = Boolean(payload?.enabled);
+    if (enabled) {
+      return startOllamaServer();
+    }
+    return stopOllamaServer();
+  });
+
   ipcMain.handle('ollama:install', async (ev) => {
     return installOllamaWindows((message, pct) => {
       try {
@@ -3113,7 +3349,7 @@ function registerOllamaIpcHandlers() {
   });
 
   ipcMain.handle('ollama:pull-model', async (ev, payload) => {
-    const model = String(payload?.model || DEFAULT_OLLAMA_7B_MODEL).trim();
+    const model = String(payload?.model || DEFAULT_OLLAMA_MODEL).trim();
     return pullOllamaModel(model, (progress) => {
       try {
         if (!ev.sender.isDestroyed()) {
@@ -3126,7 +3362,7 @@ function registerOllamaIpcHandlers() {
   });
 
   ipcMain.handle('ollama:ensure-ready', async (ev, payload) => {
-    const targetModel = String(payload?.model || DEFAULT_OLLAMA_7B_MODEL).trim();
+    const targetModel = String(payload?.model || DEFAULT_OLLAMA_MODEL).trim();
     const sendInstall = (message, pct) => {
       try {
         if (!ev.sender.isDestroyed()) {
@@ -3173,6 +3409,13 @@ function registerOllamaIpcHandlers() {
     if (!model) {
       return { ok: false, status: await getOllamaStatus(), error: 'Nama model kosong.' };
     }
+    if (model === DEFAULT_OLLAMA_MODEL) {
+      return {
+        ok: false,
+        status: await getOllamaStatus(),
+        error: `Model ${DEFAULT_OLLAMA_MODEL} terpasang kekal dalam .exe dan tidak boleh dipadam.`,
+      };
+    }
     const res = await fetchOllamaJson('/api/delete', {
       method: 'DELETE',
       body: { name: model },
@@ -3190,8 +3433,11 @@ function registerOllamaIpcHandlers() {
   });
 
   ipcMain.handle('ollama:chat', async (ev, payload) => {
+    if (!ollamaEnabledByUser) {
+      return { ok: false, error: 'Ollama sedang dimatikan (OFF). Klik butang ON untuk mengaktifkannya.' };
+    }
     const requestId = String(payload?.requestId || `chat_${Date.now()}`);
-    const model = String(payload?.model || DEFAULT_OLLAMA_7B_MODEL).trim();
+    const model = String(payload?.model || DEFAULT_OLLAMA_MODEL).trim();
     const messages = Array.isArray(payload?.messages) ? payload.messages : [];
 
     const started = await startOllamaServer();
@@ -3297,10 +3543,15 @@ app.whenReady().then(() => {
       void syncBundledDataToManaged();
     }
   }, 250);
-  // Silently auto-start local Ollama server in .exe if Ollama binary / bundled models exist
+  // Seed bundled offline Ollama model asynchronously and auto-start Ollama only if enabled by user
   setTimeout(() => {
-    void startOllamaServer().catch(() => undefined);
-  }, 600);
+    void (async () => {
+      await seedBundledOllamaModelsToManagedAsync();
+      if (ollamaEnabledByUser) {
+        await startOllamaServer().catch(() => undefined);
+      }
+    })();
+  }, 450);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
@@ -3309,8 +3560,13 @@ app.whenReady().then(() => {
 app.on('will-quit', () => {
   void closeNativeSerialMonitor('quit');
   if (spawnedOllamaProc) {
+    const pid = spawnedOllamaProc.pid;
     try {
-      spawnedOllamaProc.kill();
+      if (process.platform === 'win32' && pid) {
+        spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, detached: true });
+      } else {
+        spawnedOllamaProc.kill('SIGTERM');
+      }
     } catch {
       // ignore
     }

@@ -198,7 +198,21 @@ function evalPreprocExpr(expr: string, defines: Record<string, string>): boolean
   if (!clean) return false;
 
   const evalSingle = (part: string): boolean => {
-    const s = part.trim();
+    let s = part.trim();
+    while (s.startsWith('(') && s.endsWith(')')) {
+      let depth = 0;
+      let balanced = true;
+      for (let k = 0; k < s.length; k++) {
+        if (s[k] === '(') depth++;
+        else if (s[k] === ')') depth--;
+        if (depth === 0 && k < s.length - 1) {
+          balanced = false;
+          break;
+        }
+      }
+      if (!balanced) break;
+      s = s.slice(1, -1).trim();
+    }
     if (!s) return false;
     if (s.startsWith('!')) return !evalSingle(s.slice(1));
     const defParen = s.match(/^defined\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\)$/);
@@ -1529,8 +1543,9 @@ function parseMicroPythonFile(
         stmts.push({ kind: 'While', test, body: { kind: 'Block', statements: bodyStmts, line: ln }, line: ln });
         continue;
       }
-      if (txt.startsWith('if ') && txt.endsWith(':')) {
-        const test = parsePythonExprStr(txt.slice(3, -1), ln, fileName, errors);
+      const pyIfM = txt.match(/^if\s+(.+):$/);
+      if (pyIfM) {
+        const test = parsePythonExprStr(pyIfM[1], ln, fileName, errors);
         const nextIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
         const conStmts = nextIndent > cur.indent ? parseSuite(nextIndent) : [];
         const rootIf: Extract<ASTNode, { kind: 'If' }> = {
@@ -1542,9 +1557,10 @@ function parseMicroPythonFile(
         };
         let tailIf = rootIf;
         while (idx < pyLines.length && pyLines[idx].indent === cur.indent) {
-          if (pyLines[idx].text.startsWith('elif ') && pyLines[idx].text.endsWith(':')) {
+          const pyElifM = pyLines[idx].text.match(/^elif\s+(.+):$/);
+          if (pyElifM) {
             const elifLn = pyLines[idx].lineNum;
-            const elifTest = parsePythonExprStr(pyLines[idx].text.slice(5, -1), elifLn, fileName, errors);
+            const elifTest = parsePythonExprStr(pyElifM[1], elifLn, fileName, errors);
             idx++;
             const elifIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
             const elifBody = elifIndent > cur.indent ? parseSuite(elifIndent) : [];
@@ -1557,7 +1573,7 @@ function parseMicroPythonFile(
             };
             tailIf.alternate = nextIf;
             tailIf = nextIf;
-          } else if (pyLines[idx].text === 'else:') {
+          } else if (/^else\s*:$/.test(pyLines[idx].text)) {
             const elseLn = pyLines[idx].lineNum;
             idx++;
             const elseIndent = idx < pyLines.length ? pyLines[idx].indent : cur.indent + 4;
@@ -1571,7 +1587,7 @@ function parseMicroPythonFile(
         stmts.push(rootIf);
         continue;
       }
-      if ((txt.startsWith('elif ') && txt.endsWith(':')) || txt === 'else:') {
+      if (/^(?:elif\s+.+|else\s*):$/.test(txt)) {
         errors.push({
           severity: 'error',
           file: fileName,
@@ -2103,9 +2119,23 @@ function findMissingSemicolonLine(lines: string[], reportedLine: number): number
     if (trimmed.startsWith('#')) continue;
     if (/[;{}:,\\]$/.test(trimmed)) continue;
     if (/^(else|do)\b$/.test(trimmed)) continue;
-    // Do not blindly append ';' to an unclosed control-statement header like `if (x > 1)`
-    if (/^(if|for|while|switch|catch|void|int|float|double|bool|boolean|String|long|char|byte|class|struct)\b.*\)\s*$/.test(trimmed)) {
+    // Do not blindly append ';' to an unclosed control-statement header like `if (x > 1)` or `else if (x > 2)`
+    if (
+      /^(?:else\s+if|if|for|while|switch|catch|void|int|float|double|bool|boolean|String|long|char|byte|class|struct)\b.*\)\s*$/.test(
+        trimmed
+      )
+    ) {
       continue;
+    }
+    // Also skip the closing `)` line of a multi-line `if (...)` / `else if (...)` / `while (...)` condition
+    if (trimmed.endsWith(')')) {
+      const joinedAbove = lines
+        .slice(Math.max(0, idx - 4), idx + 1)
+        .map((l) => splitLineCodeAndComment(l, false).codePart.trim())
+        .join(' ');
+      if (/\b(?:else\s+if|if|for|while|switch|catch)\s*\([^;{}]*\)\s*$/.test(joinedAbove)) {
+        continue;
+      }
     }
     return idx + 1;
   }
@@ -2344,6 +2374,19 @@ export function analyzeSymbolAndSyntaxDiagnostics(
     items.push(item);
   };
 
+  const diagDefines: Record<string, string> = {
+    ARDUINO: '10819',
+    ...(board.family === 'esp32'
+      ? { ESP32: '1', ARDUINO_ARCH_ESP32: '1' }
+      : board.family === 'esp8266'
+      ? { ESP8266: '1', ARDUINO_ARCH_ESP8266: '1' }
+      : board.family === 'avr'
+      ? { ARDUINO_ARCH_AVR: '1', ...(board.id === 'uno' ? { ARDUINO_AVR_UNO: '1' } : {}) }
+      : board.family === 'rp2040'
+      ? { ARDUINO_ARCH_RP2040: '1' }
+      : {}),
+  };
+
   for (const file of files) {
     const isPy = file.name.toLowerCase().endsWith('.py');
     const lines = file.content.split(/\r?\n/);
@@ -2351,6 +2394,8 @@ export function analyzeSymbolAndSyntaxDiagnostics(
 
     // Strip strings/comments per line cleanly for accurate symbol checks
     let inBlockComment = false;
+    const ppStack: Array<{ parentActive: boolean; branchTaken: boolean; curActive: boolean }> = [];
+    const isBranchActive = () => (ppStack.length === 0 ? true : ppStack[ppStack.length - 1].curActive);
     const bracketStack: Array<{ ch: '{' | '(' | '['; line: number; col: number }> = [];
     const expectedClose: Record<'{' | '(' | '[', '}' | ')' | ']'> = {
       '{': '}',
@@ -2411,7 +2456,7 @@ export function analyzeSymbolAndSyntaxDiagnostics(
             codeOnly += ' ';
             i++;
           }
-          if (!closed && !isPy) {
+          if (!closed && !isPy && isBranchActive()) {
             const trimmedRaw = raw.replace(/\s+$/, '');
             let fixedQuoteLine = `${trimmedRaw}${q}`;
             if (trimmedRaw.endsWith(');')) {
@@ -2459,7 +2504,67 @@ export function analyzeSymbolAndSyntaxDiagnostics(
       const trimmedCode = codeOnly.trim();
       const rawTrimmed = raw.trim();
 
-      if (!isPy) {
+      if (!isPy && trimmedCode.startsWith('#')) {
+        const ifdefMatch = trimmedCode.match(/^#\s*ifdef\s+([A-Za-z_][A-Za-z0-9_]*)/);
+        const ifndefMatch = trimmedCode.match(/^#\s*ifndef\s+([A-Za-z_][A-Za-z0-9_]*)/);
+        const ifMatch = trimmedCode.match(/^#\s*if\s+(.+)$/);
+        const elifMatch = trimmedCode.match(/^#\s*elif\s+(.+)$/);
+
+        if (ifdefMatch) {
+          const parentActive = isBranchActive();
+          const cond = Object.prototype.hasOwnProperty.call(diagDefines, ifdefMatch[1]);
+          ppStack.push({ parentActive, branchTaken: cond, curActive: parentActive && cond });
+          continue;
+        }
+        if (ifndefMatch) {
+          const parentActive = isBranchActive();
+          const cond = !Object.prototype.hasOwnProperty.call(diagDefines, ifndefMatch[1]);
+          ppStack.push({ parentActive, branchTaken: cond, curActive: parentActive && cond });
+          continue;
+        }
+        if (ifMatch) {
+          const parentActive = isBranchActive();
+          const cond = evalPreprocExpr(ifMatch[1], diagDefines);
+          ppStack.push({ parentActive, branchTaken: cond, curActive: parentActive && cond });
+          continue;
+        }
+        if (elifMatch) {
+          const top = ppStack[ppStack.length - 1];
+          if (top) {
+            if (top.branchTaken) {
+              top.curActive = false;
+            } else {
+              const cond = evalPreprocExpr(elifMatch[1], diagDefines);
+              top.branchTaken = cond;
+              top.curActive = top.parentActive && cond;
+            }
+          }
+          continue;
+        }
+        if (/^#\s*else\b/.test(trimmedCode)) {
+          const top = ppStack[ppStack.length - 1];
+          if (top) {
+            top.curActive = top.parentActive && !top.branchTaken;
+            top.branchTaken = true;
+          }
+          continue;
+        }
+        if (/^#\s*endif\b/.test(trimmedCode)) {
+          if (ppStack.length > 0) ppStack.pop();
+          continue;
+        }
+        if (isBranchActive()) {
+          const defM = trimmedCode.match(/^#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s*(.*)$/);
+          if (defM) {
+            diagDefines[defM[1]] = defM[2].trim() || '1';
+          } else {
+            const undefM = trimmedCode.match(/^#\s*undef\s+([A-Za-z_][A-Za-z0-9_]*)/);
+            if (undefM) delete diagDefines[undefM[1]];
+          }
+        }
+      }
+
+      if (!isPy && isBranchActive()) {
         // Check malformed #include directive
         if (/^#\s*include\b/.test(rawTrimmed) && !/^#\s*include\s*(<[^>\n]+>|"[^"\n]+")/.test(rawTrimmed)) {
           const indent = raw.match(/^\s*/)?.[0] ?? '';

@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
+  Bot,
   Check,
   CheckCircle2,
   Clock,
@@ -26,6 +27,7 @@ import {
   MoreVertical,
   Play,
   Plus,
+  Power,
   Puzzle,
   RefreshCw,
   Search,
@@ -37,6 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { ANDROID_STORAGE_PATH, getElectronFs } from '../data/deviceStorageFolder';
+import { getElectronOllama } from '../hardware/ollamaClient';
 import { BUILTIN_EXAMPLES, getExamplesForBoard } from '../data/builtinExamples';
 import {
   INSTALLED_VERSION_CODE,
@@ -129,9 +132,13 @@ export const MainMenuScreen: React.FC = () => {
     createGithubRepo,
     uploadSketchInoToGithub,
     importInoFromGithub,
+    ollamaStatus,
+    ollamaPowerBusy,
+    toggleOllamaEnabled,
   } = useIde();
 
   const isMs = state.lang === 'ms';
+  const isElectronExe = Boolean(getElectronOllama());
 
   // Top-right three-line slide-over drawer
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -558,8 +565,54 @@ export const MainMenuScreen: React.FC = () => {
           )}
         </div>
 
-        {/* Right Controls: GitHub Account Button + Three-Line Hamburger Menu */}
+        {/* Right Controls: AI Chatbot (.exe) + GitHub Account Button + Three-Line Hamburger Menu */}
         <div className="flex items-center justify-end gap-0.5 sm:gap-1 min-w-[76px] sm:min-w-[88px]">
+          {isElectronExe && (
+            <>
+              <button
+                type="button"
+                disabled={ollamaPowerBusy}
+                onClick={() => void toggleOllamaEnabled()}
+                title={
+                  state.ollamaEnabled
+                    ? isMs
+                      ? 'Ollama ON — Klik untuk matikan (OFF)'
+                      : 'Ollama ON — Click to turn OFF'
+                    : isMs
+                    ? 'Ollama OFF — Klik untuk hidupkan (ON) model sedia ada'
+                    : 'Ollama OFF — Click to turn ON pre-installed model'
+                }
+                aria-label={state.ollamaEnabled ? 'Ollama ON' : 'Ollama OFF'}
+                aria-pressed={state.ollamaEnabled}
+                className={`h-9 px-2 rounded-lg border text-xs font-mono-code font-semibold flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-55 ${
+                  state.ollamaEnabled
+                    ? ollamaStatus?.running
+                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-500 dark:text-emerald-300'
+                      : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-500 dark:text-amber-300'
+                    : 'bg-slate-200/70 dark:bg-slate-800/80 border-[var(--ide-border-subtle)] text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Power className="w-4 h-4" />
+                <span className="hidden md:inline">
+                  {state.ollamaEnabled ? 'Ollama ON' : 'Ollama OFF'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveScreen('AI_CHATBOT')}
+                title={
+                  isMs
+                    ? 'Buka Halaman Chatbot AI Offline & Pembahagian Projek (.exe)'
+                    : 'Open Offline AI Chatbot & Project Analyzer (.exe)'
+                }
+                aria-label="Offline AI Chatbot"
+                className="h-9 px-2 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-violet-500 dark:text-violet-300 text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Bot className="w-4 h-4" />
+                <span className="hidden sm:inline">{isMs ? 'Chatbot AI' : 'AI Chat'}</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => setMainMenuSection('GITHUB')}
@@ -2685,6 +2738,35 @@ export const MainMenuScreen: React.FC = () => {
             </nav>
 
             <div className="p-3 border-t border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+              {isElectronExe && (
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    disabled={ollamaPowerBusy}
+                    onClick={() => void toggleOllamaEnabled()}
+                    aria-pressed={state.ollamaEnabled}
+                    className={`w-full h-9 rounded-lg border text-xs font-mono-code font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-55 ${
+                      state.ollamaEnabled
+                        ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500 text-white'
+                        : 'bg-slate-200/80 dark:bg-slate-800 border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Power className="w-4 h-4" />
+                    <span>{state.ollamaEnabled ? 'Ollama: ON' : 'Ollama: OFF'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      setActiveScreen('AI_CHATBOT');
+                    }}
+                    className="w-full h-10 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Bot className="w-4 h-4" />
+                    <span>{isMs ? 'Chatbot AI Offline (.exe)' : 'Offline AI Chatbot (.exe)'}</span>
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => {

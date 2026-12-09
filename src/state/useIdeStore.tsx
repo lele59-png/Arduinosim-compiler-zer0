@@ -81,6 +81,7 @@ import {
   type RemoteCompileCacheStats,
   type WebSerialPortLike,
 } from '../hardware/webSerialAndUploader';
+import { getElectronOllama, type OllamaStatus } from '../hardware/ollamaClient';
 import { ArduinoVM, type WirelessSimEvent } from '../sim/arduinoVm';
 import {
   findBestBreadboardSnap,
@@ -92,6 +93,7 @@ import { buzzerAudioEngine } from '../sim/buzzerAudioEngine';
 import {
   analyzeSketchHardware,
   computeCircuitFingerprint,
+  connectMatchingLabeledComponents,
   detectBoardFromCode,
   synthesizeCircuit,
   type DetectedHardwareSummary,
@@ -240,6 +242,7 @@ export interface IdeState {
   showKeyboardShortcuts: boolean;
   showHardwareUpload: boolean;
   showOllamaAssistant: boolean;
+  ollamaEnabled: boolean;
 
   sketchId: string;
   sketchName: string;
@@ -530,6 +533,10 @@ export interface IdeContextValue {
   setShowKeyboardShortcuts: (show: boolean) => void;
   setShowHardwareUpload: (show: boolean) => void;
   setShowOllamaAssistant: (show: boolean) => void;
+  ollamaStatus: OllamaStatus | null;
+  ollamaPowerBusy: boolean;
+  refreshOllamaStatus: () => Promise<OllamaStatus | null>;
+  toggleOllamaEnabled: (force?: boolean) => Promise<{ ok: boolean; error?: string }>;
   setPaneView: (view: ActivePane) => void;
   setSimViewMode: (mode: SimViewMode) => void;
   toggleFullscreenLandscape: () => void;
@@ -804,6 +811,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showKeyboardShortcuts: false,
     showHardwareUpload: false,
     showOllamaAssistant: false,
+    ollamaEnabled: (() => {
+      try {
+        return localStorage.getItem('arduinosim_ollama_enabled_v1') !== 'false';
+      } catch {
+        return true;
+      }
+    })(),
 
     sketchId: initialDraft?.sketchId ?? `sketch_${Date.now()}`,
     sketchName: initialDraft?.sketchName ?? firstExample.titleEn,
@@ -897,6 +911,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const serialRxQueueRef = useRef<number[]>([]);
   const partialSerialLineIdRef = useRef<string | null>(null);
   const lastFingerprintRef = useRef<string>('');
+  const lastLabelSyncKeyRef = useRef<string>('');
   const activeUsbPortRef = useRef<WebSerialPortLike | null>(null);
   const monitorPortRef = useRef<WebSerialPortLike | null>(null);
   const nativeMonitorPortRef = useRef<string | null>(null);
@@ -990,6 +1005,88 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const [storageFolderLinked, setStorageFolderLinked] = useState(false);
+  const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
+  const [ollamaPowerBusy, setOllamaPowerBusy] = useState(false);
+
+  const refreshOllamaStatus = useCallback(async (): Promise<OllamaStatus | null> => {
+    const bridge = getElectronOllama();
+    if (!bridge) return null;
+    try {
+      const st = await bridge.getStatus();
+      setOllamaStatus(st);
+      return st;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const toggleOllamaEnabled = useCallback(
+    async (force?: boolean): Promise<{ ok: boolean; error?: string }> => {
+      const bridge = getElectronOllama();
+      const next = typeof force === 'boolean' ? force : !stateRef.current.ollamaEnabled;
+      try {
+        localStorage.setItem('arduinosim_ollama_enabled_v1', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      setState((s) => ({ ...s, ollamaEnabled: next }));
+      if (!bridge) {
+        return { ok: true };
+      }
+      setOllamaPowerBusy(true);
+      try {
+        const res = typeof bridge.setEnabled === 'function'
+          ? await bridge.setEnabled(next)
+          : next
+          ? await bridge.startServer()
+          : await bridge.stopServer();
+        if (res.status) {
+          setOllamaStatus(res.status);
+        } else {
+          await refreshOllamaStatus();
+        }
+        return { ok: res.ok, error: res.error };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      } finally {
+        setOllamaPowerBusy(false);
+      }
+    },
+    [refreshOllamaStatus]
+  );
+
+  // Sync persisted Electron Ollama ON/OFF & pre-bundled model status on launch
+  useEffect(() => {
+    const bridge = getElectronOllama();
+    if (!bridge) return;
+    let cancelled = false;
+    void (async () => {
+      const st = await refreshOllamaStatus();
+      if (cancelled || !st) return;
+      let wanted = true;
+      try {
+        const raw = localStorage.getItem('arduinosim_ollama_enabled_v1');
+        if (raw !== null) {
+          wanted = raw !== 'false';
+        } else if (typeof st.enabled === 'boolean') {
+          wanted = st.enabled;
+        }
+      } catch {
+        wanted = typeof st.enabled === 'boolean' ? st.enabled : true;
+      }
+      setState((s) => ({ ...s, ollamaEnabled: wanted }));
+      if (wanted && !st.running && st.installed) {
+        const started = await bridge.startServer();
+        if (!cancelled && started.status) setOllamaStatus(started.status);
+      } else if (!wanted && st.running && typeof bridge.stopServer === 'function') {
+        const stopped = await bridge.stopServer();
+        if (!cancelled && stopped.status) setOllamaStatus(stopped.status);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshOllamaStatus]);
 
   // Provision storage folder, load disk/OPFS sketches, & silently check for updates
   useEffect(() => {
@@ -1382,8 +1479,52 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Auto-sync board & circuit from newly written/pasted/imported code when enabled
   useEffect(() => {
-    if (!state.autoSyncCircuit) return;
     const rawKey = state.files.map((f) => f.content).join('\n');
+    const labelsSig = state.components.map((c) => `${c.instanceId}:${c.label ?? ''}`).join(',');
+
+    if (!state.autoSyncCircuit) {
+      const labelSyncKey = `${selectedBoard.id}::${computeCircuitFingerprint(state.files, selectedBoard)}::${labelsSig}`;
+      if (labelSyncKey === lastLabelSyncKeyRef.current) return;
+      lastLabelSyncKeyRef.current = labelSyncKey;
+
+      const labelSync = connectMatchingLabeledComponents(
+        state.files,
+        selectedBoard,
+        state.definitions,
+        state.components,
+        state.wires
+      );
+      if (labelSync.changed) {
+        const { nl, updatedComps } = recomputeStaticNetlist(
+          selectedBoard,
+          state.components,
+          state.definitions,
+          labelSync.wires,
+          state.pinStates
+        );
+        const first = labelSync.matched[0];
+        const summary = first
+          ? first.bindings
+              .filter(([, b]) => b !== 'GND' && b !== '5V' && b !== '3.3V')
+              .map(([, b]) => `Pin ${b}`)
+              .join(', ') || first.matchedSymbol
+          : '';
+        setState((s) => ({
+          ...s,
+          wires: labelSync.wires,
+          components: updatedComps,
+          netlist: nl,
+          statusMessage:
+            first && summary
+              ? s.lang === 'ms'
+                ? `Label "${first.label}" dipadankan dengan kod — disambung ke ${summary}.`
+                : `Label "${first.label}" matched code — wired to ${summary}.`
+              : s.statusMessage,
+        }));
+      }
+      return;
+    }
+
     let targetBoard = selectedBoard;
     let boardChanged = false;
     if (
@@ -1399,11 +1540,16 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     lastAutoBoardCodeRef.current = rawKey;
 
-    const fp = `${targetBoard.id}::${computeCircuitFingerprint(state.files, targetBoard)}`;
+    const codeFp = computeCircuitFingerprint(state.files, targetBoard);
+    const fp = `${targetBoard.id}::${codeFp}`;
+    lastLabelSyncKeyRef.current = `${targetBoard.id}::${codeFp}::${labelsSig}`;
     if (fp === lastFingerprintRef.current && !boardChanged) return;
     lastFingerprintRef.current = fp;
 
-    const synth = synthesizeCircuit(state.files, targetBoard, state.definitions);
+    const synth = synthesizeCircuit(state.files, targetBoard, state.definitions, {
+      components: state.components,
+      wires: state.wires,
+    });
     if (synth) {
       const { nl, updatedComps } = recomputeStaticNetlist(
         targetBoard,
@@ -1911,7 +2057,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ex.files.map((f) => ({ ...f }))
         );
         lastAutoBoardCodeRef.current = nextFiles.map((f) => f.content).join('\n');
-        lastFingerprintRef.current = `${board.id}::${computeCircuitFingerprint(nextFiles, board)}`;
+        const exFp = `${board.id}::${computeCircuitFingerprint(nextFiles, board)}`;
+        lastFingerprintRef.current = exFp;
+        lastLabelSyncKeyRef.current = `${exFp}::${ex.circuit.components.map((c) => `${c.instanceId}:${c.label ?? ''}`).join(',')}`;
         const nl = solveCircuitNetlist(
           board,
           ex.circuit.components,
@@ -1951,7 +2099,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           sk.files.map((f) => ({ ...f }))
         );
         lastAutoBoardCodeRef.current = nextFiles.map((f) => f.content).join('\n');
-        lastFingerprintRef.current = `${board.id}::${computeCircuitFingerprint(nextFiles, board)}`;
+        const skFp = `${board.id}::${computeCircuitFingerprint(nextFiles, board)}`;
+        lastFingerprintRef.current = skFp;
+        lastLabelSyncKeyRef.current = `${skFp}::${sk.circuit.components.map((c) => `${c.instanceId}:${c.label ?? ''}`).join(',')}`;
         const nl = solveCircuitNetlist(
           board,
           sk.circuit.components,
@@ -1990,6 +2140,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const nextFiles = [{ name: `${folderName}.ino`, content: template }];
         lastAutoBoardCodeRef.current = '';
         lastFingerprintRef.current = '';
+        lastLabelSyncKeyRef.current = '';
         const nl = solveCircuitNetlist(selectedBoard, [], stateRef.current.definitions, [], {});
         setState((s) => ({
           ...s,
@@ -2598,6 +2749,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState((s) => ({ ...s, showKeyboardShortcuts: show })),
       setShowHardwareUpload: (show) => setState((s) => ({ ...s, showHardwareUpload: show })),
       setShowOllamaAssistant: (show) => setState((s) => ({ ...s, showOllamaAssistant: show })),
+      ollamaStatus,
+      ollamaPowerBusy,
+      refreshOllamaStatus,
+      toggleOllamaEnabled,
       setPaneView: (view) => setState((s) => ({ ...s, paneView: view })),
       setSimViewMode: (mode) => setState((s) => ({ ...s, simViewMode: mode })),
       toggleFullscreenLandscape: () =>
@@ -2611,7 +2766,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           switchBoard && analysis.recommendedBoard.boardId
             ? cur.boards.find((b) => b.id === analysis.recommendedBoard.boardId) ?? selectedBoard
             : selectedBoard;
-        const synth = synthesizeCircuit(cur.files, targetBoard, cur.definitions);
+        const synth = synthesizeCircuit(cur.files, targetBoard, cur.definitions, {
+          components: cur.components,
+          wires: cur.wires,
+        });
         const nextComps = synth ? synth.components : cur.components;
         const nextWires = synth ? synth.wires : cur.wires;
         const { nl, updatedComps } = recomputeStaticNetlist(
@@ -2622,7 +2780,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           cur.pinStates
         );
         lastAutoBoardCodeRef.current = cur.files.map((f) => f.content).join('\n');
-        lastFingerprintRef.current = `${targetBoard.id}::${computeCircuitFingerprint(cur.files, targetBoard)}`;
+        const fp = `${targetBoard.id}::${computeCircuitFingerprint(cur.files, targetBoard)}`;
+        lastFingerprintRef.current = fp;
+        lastLabelSyncKeyRef.current = `${fp}::${updatedComps.map((c) => `${c.instanceId}:${c.label ?? ''}`).join(',')}`;
         setState((s) => ({
           ...s,
           selectedBoardId: targetBoard.id,
@@ -2854,21 +3014,44 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
           const nextComps = [...s.components, comp];
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const labelSync = connectMatchingLabeledComponents(
+            s.files,
+            board,
+            s.definitions,
+            nextComps,
+            s.wires,
+            { targetInstanceIds: [newId] }
+          );
+          const nextWires = labelSync.wires;
           const pinSt = vmRef.current?.pinStates ?? s.pinStates;
           const { nl, updatedComps } = recomputeStaticNetlist(
             board,
             nextComps,
             s.definitions,
-            s.wires,
+            nextWires,
             pinSt
           );
+          const matchedEntry = labelSync.matched[0];
+          const pinDesc = matchedEntry
+            ? matchedEntry.bindings
+                .filter(([, b]) => b !== 'GND' && b !== '5V' && b !== '3.3V')
+                .map(([, b]) => `Pin ${b}`)
+                .join(', ') || matchedEntry.matchedSymbol
+            : '';
           return {
             ...s,
             components: updatedComps,
+            wires: nextWires,
             circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
+            statusMessage:
+              labelSync.changed && matchedEntry
+                ? s.lang === 'ms'
+                  ? `Label "${matchedEntry.label}" sama dengan kod — disambungkan ke ${pinDesc}.`
+                  : `Label "${matchedEntry.label}" matches code — wired to ${pinDesc}.`
+                : s.statusMessage,
           };
         });
         return newId;
@@ -2928,17 +3111,27 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
           const nextComps = [...s.components, pasted];
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const labelSync = connectMatchingLabeledComponents(
+            s.files,
+            board,
+            s.definitions,
+            nextComps,
+            s.wires,
+            { targetInstanceIds: [newId] }
+          );
+          const nextWires = labelSync.wires;
           const pinSt = vmRef.current?.pinStates ?? s.pinStates;
           const { nl, updatedComps } = recomputeStaticNetlist(
             board,
             nextComps,
             s.definitions,
-            s.wires,
+            nextWires,
             pinSt
           );
           return {
             ...s,
             components: updatedComps,
+            wires: nextWires,
             circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
             circuitRedoStack: [],
             netlist: nl,
@@ -2988,17 +3181,27 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
           const nextComps = [...s.components, pasted];
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const labelSync = connectMatchingLabeledComponents(
+            s.files,
+            board,
+            s.definitions,
+            nextComps,
+            s.wires,
+            { targetInstanceIds: [newId] }
+          );
+          const nextWires = labelSync.wires;
           const pinSt = vmRef.current?.pinStates ?? s.pinStates;
           const { nl, updatedComps } = recomputeStaticNetlist(
             board,
             nextComps,
             s.definitions,
-            s.wires,
+            nextWires,
             pinSt
           );
           return {
             ...s,
             components: updatedComps,
+            wires: nextWires,
             circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
             circuitRedoStack: [],
             netlist: nl,
@@ -3031,17 +3234,27 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
           const nextComps = [...s.components, copy];
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const labelSync = connectMatchingLabeledComponents(
+            s.files,
+            board,
+            s.definitions,
+            nextComps,
+            s.wires,
+            { targetInstanceIds: [newId] }
+          );
+          const nextWires = labelSync.wires;
           const pinSt = vmRef.current?.pinStates ?? s.pinStates;
           const { nl, updatedComps } = recomputeStaticNetlist(
             board,
             nextComps,
             s.definitions,
-            s.wires,
+            nextWires,
             pinSt
           );
           return {
             ...s,
             components: updatedComps,
+            wires: nextWires,
             circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
             circuitRedoStack: [],
             netlist: nl,
@@ -3330,18 +3543,53 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               s.components.filter((c) => c.instanceId !== instanceId),
               s.definitions
             );
-          if ((target.label ?? resolveComponentLabels(s.components, s.definitions).get(instanceId)) === resolved) {
-            return s;
-          }
+          const currentResolved =
+            target.label ?? resolveComponentLabels(s.components, s.definitions).get(instanceId);
           const nextComps = s.components.map((c) =>
             c.instanceId === instanceId ? { ...c, label: resolved } : c
           );
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const labelSync = connectMatchingLabeledComponents(
+            s.files,
+            board,
+            s.definitions,
+            nextComps,
+            s.wires,
+            { targetInstanceIds: [instanceId] }
+          );
+          if (currentResolved === resolved && !labelSync.changed) {
+            return s;
+          }
+          const nextWires = labelSync.wires;
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            nextWires,
+            pinSt
+          );
+          const matchedEntry = labelSync.matched[0];
+          const pinDesc = matchedEntry
+            ? matchedEntry.bindings
+                .filter(([, b]) => b !== 'GND' && b !== '5V' && b !== '3.3V')
+                .map(([, b]) => `Pin ${b}`)
+                .join(', ') || matchedEntry.matchedSymbol
+            : '';
           return {
             ...s,
-            components: nextComps,
+            components: updatedComps,
+            wires: nextWires,
+            netlist: nl,
             circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
             circuitRedoStack: [],
             hasUnsaved: true,
+            statusMessage:
+              labelSync.changed && matchedEntry
+                ? s.lang === 'ms'
+                  ? `Label "${resolved}" sama dengan kod — disambungkan ke ${pinDesc}.`
+                  : `Label "${resolved}" matches code — wired to ${pinDesc}.`
+                : s.statusMessage,
           };
         }),
 

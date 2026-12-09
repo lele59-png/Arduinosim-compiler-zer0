@@ -622,6 +622,10 @@ export const CodeEditorPane: React.FC = () => {
   const undoStackRef = useRef<UndoEntry[]>([]);
   const redoStackRef = useRef<UndoEntry[]>([]);
   const pendingSelectionRef = useRef<{ start: number; end: number } | null>(null);
+  const handledKeyDownAutoPairRef = useRef(false);
+  const lastHandledJumpTokenRef = useRef<number | null>(null);
+  const linesRef = useRef<string[]>([]);
+  const lineHeightPxRef = useRef(21);
   const popupNavigatedRef = useRef(false);
   const formatTimerRef = useRef<number | null>(null);
   const refactorFeedbackTimerRef = useRef<number | null>(null);
@@ -670,12 +674,15 @@ export const CodeEditorPane: React.FC = () => {
   useEffect(() => {
     undoStackRef.current = [];
     redoStackRef.current = [];
+    pendingSelectionRef.current = null;
+    handledKeyDownAutoPairRef.current = false;
     setFoldedStarts([]);
     setQuickFixLine(null);
     setPopupDismissed(false);
   }, [state.activeFileIndex, state.sketchId]);
 
   const lines = useMemo(() => code.split('\n'), [code]);
+  linesRef.current = lines;
   const lineStartOffsets = useMemo(() => {
     const out: number[] = [];
     let pos = 0;
@@ -697,6 +704,7 @@ export const CodeEditorPane: React.FC = () => {
     [code, isPython, showFindBar, findQuery, findCaseSensitive]
   );
   const lineHeightPx = Math.round(state.fontSize * 1.5);
+  lineHeightPxRef.current = lineHeightPx;
   const charWidthPx = useMemo(() => state.fontSize * 0.6015, [state.fontSize]);
 
   const matchingBracket = useMemo(
@@ -813,21 +821,24 @@ export const CodeEditorPane: React.FC = () => {
     [activeMatchIdx, findMatches.length, revealMatchAt]
   );
 
-  // Jump to line on compiler diagnostic click
+  // Jump to line on compiler diagnostic click (fires strictly once per jump token)
   useEffect(() => {
     if (!state.jumpToLine || state.jumpToLine.line <= 0) return;
+    if (lastHandledJumpTokenRef.current === state.jumpToLine.token) return;
+    lastHandledJumpTokenRef.current = state.jumpToLine.token;
     const ta = textareaRef.current;
     if (!ta) return;
-    const targetIdx = Math.min(lines.length - 1, Math.max(0, state.jumpToLine.line - 1));
+    const curLines = linesRef.current;
+    const targetIdx = Math.min(curLines.length - 1, Math.max(0, state.jumpToLine.line - 1));
     let offset = 0;
-    for (let i = 0; i < targetIdx; i++) offset += lines[i].length + 1;
+    for (let i = 0; i < targetIdx; i++) offset += curLines[i].length + 1;
     ta.focus();
     ta.setSelectionRange(offset, offset);
     setCursorPos(offset);
     setSelectionRange({ start: offset, end: offset });
-    ta.scrollTop = Math.max(0, targetIdx * lineHeightPx - 40);
+    ta.scrollTop = Math.max(0, targetIdx * lineHeightPxRef.current - 40);
     syncScroll();
-  }, [lineHeightPx, lines, state.jumpToLine, syncScroll]);
+  }, [state.jumpToLine, syncScroll]);
 
   const applyCodeUpdate = useCallback(
     (nextCode: string, nextCursorStart?: number, nextCursorEnd?: number) => {
@@ -1166,13 +1177,7 @@ export const CodeEditorPane: React.FC = () => {
       if (percentItems.length > 0) {
         const insideStr = isPositionInsideStringLiteral(before);
         return {
-          triggerLabel: insideStr
-            ? isMs
-              ? "Format '%'"
-              : "Format '%'"
-            : isMs
-            ? "Serial & '%'"
-            : "Serial & '%'",
+          triggerLabel: insideStr ? "Format Serial '%'" : "Serial Monitor '%'",
           replaceStart: pos - wordPrefix.length,
           items: percentItems.map((item) => ({
             label: item.label ?? item.insert,
@@ -1571,7 +1576,7 @@ export const CodeEditorPane: React.FC = () => {
     [applyCodeUpdate, code, cursorPos, suggestionContext]
   );
 
-  // Floating caret-anchored popup position
+  // Floating caret-anchored popup position (strictly clamped within editor viewport)
   const floatingPopupCoords = useMemo(() => {
     if (!suggestionContext || popupDismissed || suggestionContext.items.length === 0) {
       return null;
@@ -1580,13 +1585,17 @@ export const CodeEditorPane: React.FC = () => {
     const paddingTop = 8;
     const rawLeft = paddingLeft + (cursorCol - 1) * charWidthPx - scrollState.left;
     const caretTop = paddingTop + (cursorLine - 1) * lineHeightPx - scrollState.top;
-    const popupWidth = Math.min(340, Math.max(210, editorViewportSize.w - 16));
+    const popupWidth = Math.min(350, Math.max(210, editorViewportSize.w - 16));
     const left = Math.max(8, Math.min(Math.max(8, editorViewportSize.w - popupWidth - 8), rawLeft));
+    const visibleCount = Math.min(8, suggestionContext.items.length);
+    const estPopupH = Math.min(212, visibleCount * 28 + 34);
     const spaceBelow = editorViewportSize.h - (caretTop + lineHeightPx);
-    const placeAbove = spaceBelow < 155 && caretTop > 160;
-    const top = placeAbove
-      ? Math.max(4, caretTop - Math.min(200, suggestionContext.items.length * 28 + 30))
-      : Math.max(4, caretTop + lineHeightPx + 2);
+    const placeAbove = spaceBelow < estPopupH && caretTop > estPopupH + 6;
+    const rawTop = placeAbove
+      ? caretTop - estPopupH - 2
+      : caretTop + lineHeightPx + 2;
+    const maxTop = Math.max(4, editorViewportSize.h - estPopupH - 4);
+    const top = Math.max(4, Math.min(maxTop, rawTop));
     return { left, top, width: popupWidth };
   }, [
     charWidthPx,
@@ -1848,7 +1857,7 @@ export const CodeEditorPane: React.FC = () => {
     }
 
     let totalRenamed = 0;
-    let activeResCursor = cursorPos;
+    let activeUpdated = false;
     state.files.forEach((f, idx) => {
       const pyFile = f.name.toLowerCase().endsWith('.py');
       const res = renameSymbolInCode(
@@ -1861,7 +1870,7 @@ export const CodeEditorPane: React.FC = () => {
       if (res.count > 0) {
         totalRenamed += res.count;
         if (idx === state.activeFileIndex) {
-          activeResCursor = res.nextCursor;
+          activeUpdated = true;
           applyCodeUpdate(res.nextCode, res.nextCursor);
         } else {
           updateFileCode(idx, res.nextCode);
@@ -1881,8 +1890,11 @@ export const CodeEditorPane: React.FC = () => {
         ? `Dinamakan semula ${totalRenamed} tempat merentas semua fail.`
         : `Renamed ${totalRenamed} occurrences across all files.`
     );
-    pendingSelectionRef.current = { start: activeResCursor, end: activeResCursor };
-    textareaRef.current?.focus();
+    if (!activeUpdated) {
+      textareaRef.current?.focus();
+    } else {
+      textareaRef.current?.focus();
+    }
   };
 
   return (
@@ -2177,7 +2189,7 @@ export const CodeEditorPane: React.FC = () => {
             const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
             if (delta !== 0) el.scrollLeft += delta;
           }}
-          className="flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto no-scrollbar"
+          className="flex-1 min-w-0 flex items-center gap-0.5 overflow-x-auto"
         >
           {state.files.map((tab, idx) => {
             const selected = idx === state.activeFileIndex;
@@ -2285,7 +2297,7 @@ export const CodeEditorPane: React.FC = () => {
             const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
             if (delta !== 0) el.scrollLeft += delta;
           }}
-          className="flex items-center gap-0.5 max-w-[65%] overflow-x-auto no-scrollbar shrink-0"
+          className="flex items-center gap-0.5 max-w-[65%] overflow-x-auto shrink-0"
         >
           <button
             type="button"
@@ -2540,7 +2552,7 @@ export const CodeEditorPane: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
             <input
               type="text"
               value={extractNameDraft}
@@ -3224,8 +3236,34 @@ export const CodeEditorPane: React.FC = () => {
             ref={textareaRef}
             value={code}
             onChange={(e) => {
-              syncCursorFromTextarea(e.target as HTMLTextAreaElement);
-              applyCodeUpdate(e.target.value);
+              const ta = e.currentTarget;
+              const nextVal = ta.value;
+              const caretStart = ta.selectionStart ?? nextVal.length;
+              const caretEnd = ta.selectionEnd ?? caretStart;
+              const nativeInput = e.nativeEvent as InputEvent | undefined;
+              const wasKeyDownAutoPaired = handledKeyDownAutoPairRef.current;
+              handledKeyDownAutoPairRef.current = false;
+
+              // IME / virtual-keyboard auto-pair fallback for (, {, [
+              if (
+                !wasKeyDownAutoPaired &&
+                nativeInput?.inputType === 'insertText' &&
+                caretStart === caretEnd &&
+                caretStart > 0 &&
+                (nativeInput.data === '(' ||
+                  nativeInput.data === '{' ||
+                  nativeInput.data === '[')
+              ) {
+                const openCh = nativeInput.data;
+                const closeCh = AUTO_PAIRS[openCh];
+                if (closeCh && nextVal[caretStart - 1] === openCh) {
+                  const paired = `${nextVal.slice(0, caretStart)}${closeCh}${nextVal.slice(caretStart)}`;
+                  applyCodeUpdate(paired, caretStart, caretStart);
+                  return;
+                }
+              }
+
+              applyCodeUpdate(nextVal, caretStart, caretEnd);
             }}
             onClick={(e) => syncCursorFromTextarea(e.target as HTMLTextAreaElement)}
             onSelect={(e) => syncCursorFromTextarea(e.target as HTMLTextAreaElement)}
@@ -3240,7 +3278,10 @@ export const CodeEditorPane: React.FC = () => {
               if (
                 (e.ctrlKey || e.metaKey) &&
                 !e.altKey &&
-                (e.key === '/' || e.code === 'Slash')
+                (e.key === '/' ||
+                  e.key === '?' ||
+                  e.code === 'Slash' ||
+                  e.code === 'NumpadDivide')
               ) {
                 e.preventDefault();
                 handleToggleLineComment();
@@ -3398,6 +3439,7 @@ export const CodeEditorPane: React.FC = () => {
 
                 if (hasSelection) {
                   e.preventDefault();
+                  handledKeyDownAutoPairRef.current = true;
                   const wrapped = `${e.key}${code.slice(start, end)}${closeCh}`;
                   const next = `${code.slice(0, start)}${wrapped}${code.slice(end)}`;
                   applyCodeUpdate(next, start + 1, end + 1);
@@ -3406,7 +3448,7 @@ export const CodeEditorPane: React.FC = () => {
 
                 if (isQuote && code[start] === e.key) {
                   e.preventDefault();
-                  pendingSelectionRef.current = { start: start + 1, end: start + 1 };
+                  handledKeyDownAutoPairRef.current = true;
                   ta.setSelectionRange(start + 1, start + 1);
                   setCursorPos(start + 1);
                   setSelectionRange({ start: start + 1, end: start + 1 });
@@ -3422,6 +3464,7 @@ export const CodeEditorPane: React.FC = () => {
                 }
 
                 e.preventDefault();
+                handledKeyDownAutoPairRef.current = true;
                 const next = `${code.slice(0, start)}${e.key}${closeCh}${code.slice(end)}`;
                 applyCodeUpdate(next, start + 1);
                 return;
@@ -3431,7 +3474,6 @@ export const CodeEditorPane: React.FC = () => {
               if (!e.ctrlKey && !e.metaKey && !e.altKey && CLOSING_BRACKETS.has(e.key) && !hasSelection) {
                 if (code[start] === e.key) {
                   e.preventDefault();
-                  pendingSelectionRef.current = { start: start + 1, end: start + 1 };
                   ta.setSelectionRange(start + 1, start + 1);
                   setCursorPos(start + 1);
                   setSelectionRange({ start: start + 1, end: start + 1 });
@@ -3465,13 +3507,14 @@ export const CodeEditorPane: React.FC = () => {
                 }
               }
 
-              // Smart Enter: accept navigated/% autocomplete OR auto-indent + auto-close {}
+              // Smart Enter: accept navigated or inside-string % format OR auto-indent + auto-close {}
               if (e.key === 'Enter' && !hasSelection) {
                 if (
                   suggestionContext &&
                   suggestionContext.items.length > 0 &&
                   !popupDismissed &&
-                  (popupNavigatedRef.current || suggestionContext.triggerLabel.includes("'%'"))
+                  (popupNavigatedRef.current ||
+                    suggestionContext.triggerLabel.startsWith('Format'))
                 ) {
                   e.preventDefault();
                   const picked =
@@ -3503,11 +3546,15 @@ export const CodeEditorPane: React.FC = () => {
                   return;
                 }
 
-                if (!isPython && prevNonSpace === '{' && countUnclosedBraces(code) > 0) {
-                  const insert = `\n${baseIndent}  \n${baseIndent}}`;
-                  const next = `${code.slice(0, start)}${insert}${code.slice(end)}`;
-                  applyCodeUpdate(next, start + 1 + baseIndent.length + 2);
-                  return;
+                if (!isPython && prevNonSpace === '{') {
+                  const unclosedOverall = countUnclosedBraces(code);
+                  const unclosedBefore = countUnclosedBraces(code.slice(0, start));
+                  if (unclosedOverall > 0 || unclosedBefore > 0) {
+                    const insert = `\n${baseIndent}  \n${baseIndent}}`;
+                    const next = `${code.slice(0, start)}${insert}${code.slice(end)}`;
+                    applyCodeUpdate(next, start + 1 + baseIndent.length + 2);
+                    return;
+                  }
                 }
 
                 const shouldIncrease =
@@ -3673,7 +3720,7 @@ export const CodeEditorPane: React.FC = () => {
             const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
             if (delta !== 0) el.scrollLeft += delta;
           }}
-          className="shrink-0 px-2.5 py-1 bg-[var(--ide-panel-surface)] border-t border-[var(--ide-border-subtle)] flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs"
+          className="shrink-0 px-2.5 py-1 bg-[var(--ide-panel-surface)] border-t border-[var(--ide-border-subtle)] flex items-center gap-1.5 overflow-x-auto text-xs"
         >
           <span className="text-[10.5px] font-mono-code font-semibold px-1.5 py-0.5 rounded bg-slate-500/15 text-slate-500 dark:text-slate-300 shrink-0">
             {suggestionContext.triggerLabel}
@@ -3822,7 +3869,7 @@ export const CodeEditorPane: React.FC = () => {
       </div>
 
       {/* Status Footer (scrollable horizontally if narrow) */}
-      <div className="shrink-0 px-3 py-1 bg-[var(--ide-header-surface)] border-t border-[var(--ide-border-subtle)] flex items-center justify-between gap-2 text-[11px] font-mono-code text-slate-500 overflow-x-auto no-scrollbar">
+      <div className="shrink-0 px-3 py-1 bg-[var(--ide-header-surface)] border-t border-[var(--ide-border-subtle)] flex items-center justify-between gap-2 text-[11px] font-mono-code text-slate-500 overflow-x-auto">
         <div className="flex items-center gap-2 shrink-0">
           <span>
             {t.lineLabel} {cursorLine}, {t.colLabel} {cursorCol} ·{' '}
