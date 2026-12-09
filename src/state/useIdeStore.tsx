@@ -1545,6 +1545,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tftFrame: vm ? vm.tftFrame : undefined,
         buzzerStateByPin: vm ? vm.buzzerStateByPin : {},
         neopixelRgb: vm ? vm.neopixelRgb : undefined,
+        neopixelStripRgbs: vm ? vm.neopixelStripRgbs : undefined,
+        matrixRows: vm ? vm.matrixRows : undefined,
+        tm1637Digits: vm ? vm.tm1637Digits : undefined,
+        shiftRegByDataPin: vm ? vm.shiftRegByDataPin : undefined,
+        sdActive: vm ? vm.simTimeMs < vm.sdActiveUntilMs : false,
         dtMs: 0,
       };
       const updatedComps = components.map((c) => {
@@ -1726,6 +1731,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tftFrame: vm.tftFrame,
         buzzerStateByPin: vm.buzzerStateByPin,
         neopixelRgb: vm.neopixelRgb,
+        neopixelStripRgbs: vm.neopixelStripRgbs,
+        matrixRows: vm.matrixRows,
+        tm1637Digits: vm.tm1637Digits,
+        shiftRegByDataPin: vm.shiftRegByDataPin,
+        sdActive: vm.simTimeMs < vm.sdActiveUntilMs,
         dtMs: dt,
       };
       const updatedComps = cur.components.map((c) => {

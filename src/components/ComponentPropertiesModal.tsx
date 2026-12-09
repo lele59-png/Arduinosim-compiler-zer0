@@ -87,14 +87,28 @@ const KNOWN_HANDLED_KEYS: Record<string, string[]> = {
   custom_led: ['color', 'forwardVoltage'],
   led_rgb: ['commonCathode', 'commonAnode'],
   neopixel: ['color'],
+  neopixel_strip: ['stripCount', 'color'],
+  led_matrix_8x8: ['color'],
+  tm1637_4digit: ['color'],
+  laser_ky008: ['color'],
   resistor: ['resistanceOhm'],
+  inductor: ['inductanceUh'],
   potentiometer: ['maxOhm', 'knobPct'],
   capacitor: ['capacitanceUf', 'voltageRating', 'polarized'],
   diode: ['forwardVoltage'],
+  diode_zener: ['forwardVoltage', 'zenerVoltage'],
   transistor: ['gainHfe'],
+  transistor_pnp: ['gainHfe'],
   mosfet: ['vgsThreshold'],
+  voltage_reg_7805: ['outputVoltage'],
+  ic_74hc595: [],
+  sd_card_module: [],
   pushbutton: ['activeLow'],
   toggleswitch: ['toggled'],
+  dip_switch_4: ['dipMask'],
+  tilt_switch: ['toggled'],
+  joystick_ky023: ['joyX', 'joyY'],
+  rotary_encoder: ['rotaryPosition'],
   buzzer: ['active', 'defaultFreqHz', 'freqHz'],
   servo: ['minAngle', 'maxAngle'],
   dc_motor: ['maxRpm'],
@@ -104,8 +118,17 @@ const KNOWN_HANDLED_KEYS: Record<string, string[]> = {
   ldr: ['lightPct'],
   dht11: ['temperatureC', 'humidityPct'],
   dht22: ['temperatureC', 'humidityPct'],
+  ds18b20: ['temperatureC'],
   bme280: ['address', 'temperatureC', 'humidityPct', 'pressureHpa'],
+  bh1750: ['address', 'lux'],
+  rtc_ds3231: ['address', 'rtcYear', 'rtcMonth', 'rtcDay', 'rtcHour', 'rtcMinute', 'rtcSecond'],
+  gps_neo6m: ['baudRate', 'latitude', 'longitude', 'speedKmh', 'satellites'],
   soil_moisture: ['moisturePct'],
+  water_level: ['waterLevelPct'],
+  gas_mq2: ['gasPpm'],
+  ir_obstacle: ['obstacleDetected', 'activeLow'],
+  flame_sensor: ['flameDetected'],
+  hall_sensor: ['magneticDetected'],
   lcd_i2c: ['address', 'cols', 'rows'],
   lcd_parallel: ['cols', 'rows'],
   oled_ssd1306: ['address', 'widthPx', 'heightPx'],
@@ -726,11 +749,17 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
             </div>
           )}
 
-          {/* Diode */}
-          {model === 'diode' && (
+          {/* Diode & Zener Diode */}
+          {(model === 'diode' || model === 'diode_zener') && (
             <div className="space-y-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
               <div className="font-semibold text-slate-800 dark:text-slate-200">
-                {isMs ? 'Voltan Hadapan Diod' : 'Diode Forward Voltage'}
+                {model === 'diode_zener'
+                  ? isMs
+                    ? 'Voltan Zener & Hadapan'
+                    : 'Zener Breakdown & Forward Voltage'
+                  : isMs
+                  ? 'Voltan Hadapan Diod'
+                  : 'Diode Forward Voltage'}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {[
@@ -766,11 +795,68 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                 />
                 <span className="text-slate-500">V</span>
               </div>
+              {model === 'diode_zener' && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-slate-500">Vz:</span>
+                  {[3.3, 4.7, 5.1, 12.0].map((vz) => (
+                    <button
+                      key={vz}
+                      type="button"
+                      onClick={() => updateComponentParams(comp.instanceId, { zenerVoltage: vz })}
+                      className={`px-2 py-1 rounded border font-mono-code text-[11px] cursor-pointer ${
+                        Math.abs(Number(mergedParams.zenerVoltage ?? 5.1) - vz) < 0.05
+                          ? 'bg-teal-600 border-teal-500 text-white font-semibold'
+                          : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)]'
+                      }`}
+                    >
+                      {vz}V
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
-          {/* Transistor */}
-          {model === 'transistor' && (
+          {/* Inductor */}
+          {model === 'inductor' && (
+            <div className="space-y-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <div className="font-semibold text-slate-800 dark:text-slate-200">
+                {isMs ? 'Nilai Induktans (µH)' : 'Inductance (µH)'}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[10, 47, 100, 470, 1000].map((uh) => (
+                  <button
+                    key={uh}
+                    type="button"
+                    onClick={() => updateComponentParams(comp.instanceId, { inductanceUh: uh })}
+                    className={`px-2 py-1 rounded border font-mono-code text-[11px] cursor-pointer ${
+                      Number(mergedParams.inductanceUh ?? 100) === uh
+                        ? 'bg-teal-600 border-teal-500 text-white font-semibold'
+                        : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)]'
+                    }`}
+                  >
+                    {uh}µH
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={1}
+                  max={100000}
+                  value={Number(mergedParams.inductanceUh ?? 100)}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    if (Number.isFinite(v) && v >= 1) {
+                      updateComponentParams(comp.instanceId, { inductanceUh: v });
+                    }
+                  }}
+                  className="w-20 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-right ml-auto"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Transistor NPN / PNP */}
+          {(model === 'transistor' || model === 'transistor_pnp') && (
             <div className="space-y-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
               <label className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-slate-800 dark:text-slate-200">
@@ -878,18 +964,25 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
             </div>
           )}
 
-          {/* Toggle Switch */}
-          {model === 'toggleswitch' && (
+          {/* Toggle Switch & Tilt Switch */}
+          {(model === 'toggleswitch' || model === 'tilt_switch') && (
             <div className="flex items-center justify-between rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
               <span className="font-semibold text-slate-800 dark:text-slate-200">
-                {isMs ? 'Keadaan Suis' : 'Switch Position'}
+                {model === 'tilt_switch'
+                  ? isMs
+                    ? 'Keadaan Condong'
+                    : 'Tilt State'
+                  : isMs
+                  ? 'Keadaan Suis'
+                  : 'Switch Position'}
               </span>
               <button
                 type="button"
                 onClick={() =>
-                  updateComponentParams(comp.instanceId, {
-                    toggled: !comp.runtimeState.toggled,
-                  })
+                  updateComponentRuntime(comp.instanceId, (rt) => ({
+                    ...rt,
+                    toggled: !rt.toggled,
+                  }))
                 }
                 className={`px-3 py-1 rounded-md font-semibold cursor-pointer ${
                   comp.runtimeState.toggled
@@ -897,8 +990,191 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                     : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
                 }`}
               >
-                {comp.runtimeState.toggled ? 'ON (R)' : 'OFF (L)'}
+                {model === 'tilt_switch'
+                  ? comp.runtimeState.toggled
+                    ? isMs
+                      ? 'TERCONDONG'
+                      : 'TILTED'
+                    : isMs
+                    ? 'TEGAK'
+                    : 'UPRIGHT'
+                  : comp.runtimeState.toggled
+                  ? 'ON (R)'
+                  : 'OFF (L)'}
               </button>
+            </div>
+          )}
+
+          {/* 4-Way DIP Switch */}
+          {model === 'dip_switch_4' && (
+            <div className="space-y-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <div className="font-semibold text-slate-800 dark:text-slate-200">
+                {isMs ? 'Saluran Suis DIP (1–4)' : 'DIP Switch Channels (1–4)'}
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {[0, 1, 2, 3].map((idx) => {
+                  const dips = comp.runtimeState.dipStates ?? [false, false, false, false];
+                  const active = Boolean(dips[idx]);
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() =>
+                        updateComponentRuntime(comp.instanceId, (rt) => {
+                          const next = [...(rt.dipStates ?? [false, false, false, false])];
+                          next[idx] = !next[idx];
+                          return { ...rt, dipStates: next };
+                        })
+                      }
+                      className={`py-2 rounded-md border font-mono-code font-bold cursor-pointer ${
+                        active
+                          ? 'bg-teal-600 border-teal-500 text-white'
+                          : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)]'
+                      }`}
+                    >
+                      SW{idx + 1}: {active ? 'ON' : 'OFF'}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Joystick KY-023 */}
+          {model === 'joystick_ky023' && (
+            <div className="space-y-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {isMs ? 'Kawalan Joystick XY' : 'Joystick XY Controls'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      joyX: 50,
+                      joyY: 50,
+                    }))
+                  }
+                  className="px-2 py-0.5 rounded bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] cursor-pointer"
+                >
+                  {isMs ? 'Tengah' : 'Center'}
+                </button>
+              </div>
+              <label className="block space-y-1">
+                <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                  <span>VRX (X)</span>
+                  <span className="font-mono-code font-semibold">{Math.round(comp.runtimeState.joyX ?? 50)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(comp.runtimeState.joyX ?? 50)}
+                  onChange={(e) =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      joyX: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full accent-teal-500"
+                />
+              </label>
+              <label className="block space-y-1">
+                <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                  <span>VRY (Y)</span>
+                  <span className="font-mono-code font-semibold">{Math.round(comp.runtimeState.joyY ?? 50)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(comp.runtimeState.joyY ?? 50)}
+                  onChange={(e) =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      joyY: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full accent-sky-500"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  updateComponentRuntime(comp.instanceId, (rt) => ({
+                    ...rt,
+                    pressed: !rt.pressed,
+                  }))
+                }
+                className={`w-full py-1.5 rounded-md font-semibold cursor-pointer ${
+                  comp.runtimeState.pressed
+                    ? 'bg-teal-600 text-white'
+                    : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
+                }`}
+              >
+                SW: {comp.runtimeState.pressed ? 'PRESSED' : 'RELEASED'}
+              </button>
+            </div>
+          )}
+
+          {/* Rotary Encoder KY-040 */}
+          {model === 'rotary_encoder' && (
+            <div className="space-y-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {isMs ? 'Putaran Pengekod' : 'Encoder Position'}
+                </span>
+                <span className="font-mono-code font-bold text-teal-500">
+                  {comp.runtimeState.rotaryPos ?? 0}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateComponentRuntime(comp.instanceId, (rt) => {
+                      const next = (rt.rotaryPos ?? 0) - 1;
+                      const phases = [[false, false], [false, true], [true, true], [true, false]] as const;
+                      const [pa, pb] = phases[((next % 4) + 4) % 4];
+                      return { ...rt, rotaryPos: next, rotaryPhaseA: pa, rotaryPhaseB: pb };
+                    })
+                  }
+                  className="flex-1 py-1.5 rounded bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] font-semibold cursor-pointer"
+                >
+                  ↺ CCW (-1)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateComponentRuntime(comp.instanceId, (rt) => {
+                      const next = (rt.rotaryPos ?? 0) + 1;
+                      const phases = [[false, false], [false, true], [true, true], [true, false]] as const;
+                      const [pa, pb] = phases[((next % 4) + 4) % 4];
+                      return { ...rt, rotaryPos: next, rotaryPhaseA: pa, rotaryPhaseB: pb };
+                    })
+                  }
+                  className="flex-1 py-1.5 rounded bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] font-semibold cursor-pointer"
+                >
+                  CW (+1) ↻
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      pressed: !rt.pressed,
+                    }))
+                  }
+                  className={`px-3 py-1.5 rounded font-semibold cursor-pointer ${
+                    comp.runtimeState.pressed
+                      ? 'bg-teal-600 text-white'
+                      : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
+                  }`}
+                >
+                  SW
+                </button>
+              </div>
             </div>
           )}
 
@@ -1419,11 +1695,181 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
             </div>
           )}
 
+          {/* DS18B20 Temperature */}
+          {model === 'ds18b20' && (
+            <div className="space-y-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <label className="block space-y-1">
+                <div className="flex justify-between">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    {isMs ? 'Suhu Simulasi (°C)' : 'Simulated Temperature (°C)'}
+                  </span>
+                  <span className="font-mono-code font-semibold">
+                    {comp.runtimeState.temperatureC.toFixed(1)}°C
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-25}
+                  max={85}
+                  step={0.5}
+                  value={comp.runtimeState.temperatureC}
+                  onChange={(e) =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      temperatureC: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full accent-rose-500"
+                />
+              </label>
+            </div>
+          )}
+
+          {/* Gas MQ-2 */}
+          {model === 'gas_mq2' && (
+            <div className="space-y-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <label className="block space-y-1">
+                <div className="flex justify-between">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    {isMs ? 'Kepekatan Gas / Asap (PPM)' : 'Gas / Smoke Concentration (PPM)'}
+                  </span>
+                  <span className="font-mono-code font-semibold">
+                    {Math.round(comp.runtimeState.gasPpm ?? 180)} ppm
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={50}
+                  max={1000}
+                  step={10}
+                  value={Math.round(comp.runtimeState.gasPpm ?? 180)}
+                  onChange={(e) =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      gasPpm: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full accent-orange-500"
+                />
+              </label>
+            </div>
+          )}
+
+          {/* Water Level */}
+          {model === 'water_level' && (
+            <div className="space-y-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <label className="block space-y-1">
+                <div className="flex justify-between">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    {isMs ? 'Paras Air / Hujan (%)' : 'Water / Rain Level (%)'}
+                  </span>
+                  <span className="font-mono-code font-semibold">
+                    {Math.round(comp.runtimeState.waterLevelPct ?? 0)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(comp.runtimeState.waterLevelPct ?? 0)}
+                  onChange={(e) =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      waterLevelPct: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full accent-sky-500"
+                />
+              </label>
+            </div>
+          )}
+
+          {/* BH1750 Lux Sensor */}
+          {model === 'bh1750' && (
+            <div className="space-y-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <label className="block space-y-1">
+                <div className="flex justify-between">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    {isMs ? 'Keamatan Cahaya (Lux)' : 'Ambient Light (Lux)'}
+                  </span>
+                  <span className="font-mono-code font-semibold">
+                    {Math.round(comp.runtimeState.lux ?? 450)} lx
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={2500}
+                  step={10}
+                  value={Math.round(comp.runtimeState.lux ?? 450)}
+                  onChange={(e) =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      lux: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full accent-amber-500"
+                />
+              </label>
+            </div>
+          )}
+
+          {/* Obstacle / Flame / Hall Detection Toggles */}
+          {(model === 'ir_obstacle' || model === 'flame_sensor' || model === 'hall_sensor') && (
+            <div className="flex items-center justify-between rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {model === 'ir_obstacle'
+                  ? isMs
+                    ? 'Halangan Dikesan'
+                    : 'Obstacle Detected'
+                  : model === 'flame_sensor'
+                  ? isMs
+                    ? 'Nyalaan Api Dikesan'
+                    : 'Flame Detected'
+                  : isMs
+                  ? 'Medan Magnet Dikesan'
+                  : 'Magnet Detected'}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  updateComponentRuntime(comp.instanceId, (rt) => ({
+                    ...rt,
+                    ...(model === 'ir_obstacle'
+                      ? { obstacleDetected: !rt.obstacleDetected }
+                      : model === 'flame_sensor'
+                      ? { flameDetected: !rt.flameDetected }
+                      : { magneticDetected: !rt.magneticDetected }),
+                  }))
+                }
+                className={`px-3 py-1 rounded-md font-semibold cursor-pointer ${
+                  (model === 'ir_obstacle'
+                    ? comp.runtimeState.obstacleDetected
+                    : model === 'flame_sensor'
+                    ? comp.runtimeState.flameDetected
+                    : comp.runtimeState.magneticDetected)
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
+                }`}
+              >
+                {(model === 'ir_obstacle'
+                  ? comp.runtimeState.obstacleDetected
+                  : model === 'flame_sensor'
+                  ? comp.runtimeState.flameDetected
+                  : comp.runtimeState.magneticDetected)
+                  ? 'TRIGGERED'
+                  : 'IDLE'}
+              </button>
+            </div>
+          )}
+
           {/* I2C Address for I2C devices */}
           {(model === 'lcd_i2c' ||
             model === 'oled_ssd1306' ||
             model === 'bme280' ||
-            model === 'mpu6050') && (
+            model === 'mpu6050' ||
+            model === 'bh1750' ||
+            model === 'rtc_ds3231') && (
             <div className="space-y-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
               <div className="font-semibold text-slate-800 dark:text-slate-200">
                 {isMs ? 'Alamat Bas I2C' : 'I2C Bus Address'}
@@ -1435,6 +1881,10 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                   ? ['0x3C', '0x3D']
                   : model === 'bme280'
                   ? ['0x76', '0x77']
+                  : model === 'bh1750'
+                  ? ['0x23', '0x5C']
+                  : model === 'rtc_ds3231'
+                  ? ['0x68']
                   : ['0x68', '0x69']
                 ).map((addr) => (
                   <button
@@ -1617,9 +2067,9 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
             </div>
           )}
 
-          {/* UART Comms (HC-05 / ESP-01) */}
-          {(model === 'bluetooth_hc05' || model === 'wifi_esp01') && (
-            <div className="space-y-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+          {/* UART Comms (HC-05 / ESP-01 / GPS NEO-6M) */}
+          {(model === 'bluetooth_hc05' || model === 'wifi_esp01' || model === 'gps_neo6m') && (
+            <div className="space-y-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
               <div className="font-semibold text-slate-800 dark:text-slate-200">
                 {isMs ? 'Kadar Baud UART' : 'UART Baud Rate'}
               </div>
@@ -1638,6 +2088,93 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                     {baud}
                   </button>
                 ))}
+              </div>
+              {model === 'gps_neo6m' && (
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  <label className="space-y-0.5">
+                    <span className="text-[10.5px] text-slate-500">Lat</span>
+                    <input
+                      type="number"
+                      step={0.001}
+                      value={Number(mergedParams.latitude ?? 3.139)}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v)) updateComponentParams(comp.instanceId, { latitude: v });
+                      }}
+                      className="w-full h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-xs"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10.5px] text-slate-500">Lng</span>
+                    <input
+                      type="number"
+                      step={0.001}
+                      value={Number(mergedParams.longitude ?? 101.6869)}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v)) updateComponentParams(comp.instanceId, { longitude: v });
+                      }}
+                      className="w-full h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-xs"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <span className="text-[10.5px] text-slate-500">Sats</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={24}
+                      value={Number(mergedParams.satellites ?? 7)}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v)) updateComponentParams(comp.instanceId, { satellites: Math.round(v) });
+                      }}
+                      className="w-full h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-xs"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* LM7805 Voltage Regulator */}
+          {model === 'voltage_reg_7805' && (
+            <div className="space-y-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {isMs ? 'Voltan Keluaran Tetap' : 'Regulated Output Voltage'}
+                </span>
+                <span className="font-mono-code font-bold text-teal-500">
+                  {Number(mergedParams.outputVoltage ?? 5.0).toFixed(1)}V
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* 74HC595 Shift Register Live Bits */}
+          {model === 'ic_74hc595' && (
+            <div className="space-y-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {isMs ? 'Keadaan Bit Keluaran (Q0–Q7)' : 'Output Latch State (Q0–Q7)'}
+                </span>
+                <span className="font-mono-code text-xs text-teal-500">
+                  0x{(comp.runtimeState.shiftRegByte ?? 0).toString(16).padStart(2, '0').toUpperCase()}
+                </span>
+              </div>
+              <div className="grid grid-cols-8 gap-1">
+                {[7, 6, 5, 4, 3, 2, 1, 0].map((bit) => {
+                  const on = ((comp.runtimeState.shiftRegByte ?? 0) & (1 << bit)) !== 0;
+                  return (
+                    <div
+                      key={bit}
+                      className={`py-1 rounded text-center font-mono-code text-[10px] font-bold ${
+                        on ? 'bg-teal-600 text-white' : 'bg-[var(--ide-panel-surface)] text-slate-500'
+                      }`}
+                    >
+                      Q{bit}
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

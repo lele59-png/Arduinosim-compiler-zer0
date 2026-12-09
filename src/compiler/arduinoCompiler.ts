@@ -154,6 +154,18 @@ const BASE_TYPES = new Set([
   'BLEAdvertisementData',
   'BLE2902',
   'WebSocketsClient',
+  'LedControl',
+  'TM1637Display',
+  'OneWire',
+  'DallasTemperature',
+  'RTC_DS3231',
+  'RTC_DS1307',
+  'DateTime',
+  'BH1750',
+  'SDClass',
+  'File',
+  'TinyGPSPlus',
+  'Encoder',
 ]);
 
 const CORE_BUILTIN_HEADERS = new Set([

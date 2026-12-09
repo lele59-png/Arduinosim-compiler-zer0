@@ -2264,8 +2264,31 @@ export const Simulator2DCanvas: React.FC = () => {
     if (compId) {
       const comp = state.components.find((c) => c.instanceId === compId);
       const def = comp ? state.definitions.find((d) => d.id === comp.defId) : undefined;
-      if (def?.model === 'toggleswitch') {
+      if (def?.model === 'toggleswitch' || def?.model === 'tilt_switch') {
         updateComponentRuntime(compId, (rt) => ({ ...rt, toggled: !rt.toggled }));
+      } else if (def?.model === 'touch_ttp223') {
+        updateComponentRuntime(compId, (rt) => ({ ...rt, pressed: !rt.pressed }));
+      } else if (def?.model === 'ir_obstacle') {
+        updateComponentRuntime(compId, (rt) => ({ ...rt, obstacleDetected: !rt.obstacleDetected }));
+      } else if (def?.model === 'flame_sensor') {
+        updateComponentRuntime(compId, (rt) => ({ ...rt, flameDetected: !rt.flameDetected }));
+      } else if (def?.model === 'hall_sensor') {
+        updateComponentRuntime(compId, (rt) => ({ ...rt, magneticDetected: !rt.magneticDetected }));
+      } else if (def?.model === 'dip_switch_4' && comp && def) {
+        const lx = wx - comp.x;
+        const idx = Math.max(0, Math.min(3, Math.floor(((lx - 4) / Math.max(1, def.width - 8)) * 4)));
+        updateComponentRuntime(compId, (rt) => {
+          const next = [...(rt.dipStates ?? [false, false, false, false])];
+          next[idx] = !next[idx];
+          return { ...rt, dipStates: next };
+        });
+      } else if (def?.model === 'rotary_encoder') {
+        updateComponentRuntime(compId, (rt) => {
+          const next = (rt.rotaryPos ?? 0) + 1;
+          const phases = [[false, false], [false, true], [true, true], [true, false]] as const;
+          const [pa, pb] = phases[((next % 4) + 4) % 4];
+          return { ...rt, rotaryPos: next, rotaryPhaseA: pa, rotaryPhaseB: pb };
+        });
       }
       setSelectedCompId(compId);
       setSelectedWireId(null);
@@ -4369,6 +4392,256 @@ export const Simulator2DCanvas: React.FC = () => {
                 </button>
               ))}
             </div>
+          )}
+
+          {(selectedDef.model === 'tilt_switch' ||
+            selectedDef.model === 'ir_obstacle' ||
+            selectedDef.model === 'flame_sensor' ||
+            selectedDef.model === 'hall_sensor') && (
+            <button
+              type="button"
+              onClick={() =>
+                updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                  ...rt,
+                  ...(selectedDef.model === 'tilt_switch'
+                    ? { toggled: !rt.toggled }
+                    : selectedDef.model === 'ir_obstacle'
+                    ? { obstacleDetected: !rt.obstacleDetected }
+                    : selectedDef.model === 'flame_sensor'
+                    ? { flameDetected: !rt.flameDetected }
+                    : { magneticDetected: !rt.magneticDetected }),
+                }))
+              }
+              className={`px-3 py-1 rounded-md font-semibold cursor-pointer ${
+                (selectedDef.model === 'tilt_switch'
+                  ? selectedComp.runtimeState.toggled
+                  : selectedDef.model === 'ir_obstacle'
+                  ? selectedComp.runtimeState.obstacleDetected
+                  : selectedDef.model === 'flame_sensor'
+                  ? selectedComp.runtimeState.flameDetected
+                  : selectedComp.runtimeState.magneticDetected)
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-200 dark:bg-slate-800'
+              }`}
+            >
+              {selectedDef.model === 'tilt_switch'
+                ? selectedComp.runtimeState.toggled
+                  ? isMs ? 'TERCONDONG' : 'TILTED'
+                  : isMs ? 'TEGAK' : 'UPRIGHT'
+                : (selectedDef.model === 'ir_obstacle'
+                    ? selectedComp.runtimeState.obstacleDetected
+                    : selectedDef.model === 'flame_sensor'
+                    ? selectedComp.runtimeState.flameDetected
+                    : selectedComp.runtimeState.magneticDetected)
+                ? 'TRIGGERED'
+                : 'IDLE'}
+            </button>
+          )}
+
+          {selectedDef.model === 'dip_switch_4' && (
+            <div className="flex flex-wrap gap-1.5">
+              {[0, 1, 2, 3].map((idx) => {
+                const active = Boolean((selectedComp.runtimeState.dipStates ?? [])[idx]);
+                return (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() =>
+                      updateComponentRuntime(selectedComp.instanceId, (rt) => {
+                        const next = [...(rt.dipStates ?? [false, false, false, false])];
+                        next[idx] = !next[idx];
+                        return { ...rt, dipStates: next };
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded font-mono-code font-bold cursor-pointer ${
+                      active ? 'bg-teal-600 text-white' : 'bg-slate-200 dark:bg-slate-800'
+                    }`}
+                  >
+                    SW{idx + 1}: {active ? 'ON' : 'OFF'}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {selectedDef.model === 'joystick_ky023' && (
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5">
+                <span className="font-mono-code">X: {Math.round(selectedComp.runtimeState.joyX ?? 50)}%</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(selectedComp.runtimeState.joyX ?? 50)}
+                  onChange={(e) =>
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                      ...rt,
+                      joyX: Number(e.target.value),
+                    }))
+                  }
+                  className="w-24 accent-teal-500"
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span className="font-mono-code">Y: {Math.round(selectedComp.runtimeState.joyY ?? 50)}%</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(selectedComp.runtimeState.joyY ?? 50)}
+                  onChange={(e) =>
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                      ...rt,
+                      joyY: Number(e.target.value),
+                    }))
+                  }
+                  className="w-24 accent-sky-500"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                    ...rt,
+                    pressed: !rt.pressed,
+                  }))
+                }
+                className={`px-2.5 py-1 rounded font-semibold cursor-pointer ${
+                  selectedComp.runtimeState.pressed ? 'bg-teal-600 text-white' : 'bg-slate-200 dark:bg-slate-800'
+                }`}
+              >
+                SW
+              </button>
+            </div>
+          )}
+
+          {selectedDef.model === 'rotary_encoder' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => {
+                    const next = (rt.rotaryPos ?? 0) - 1;
+                    const phases = [[false, false], [false, true], [true, true], [true, false]] as const;
+                    const [pa, pb] = phases[((next % 4) + 4) % 4];
+                    return { ...rt, rotaryPos: next, rotaryPhaseA: pa, rotaryPhaseB: pb };
+                  })
+                }
+                className="px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 font-semibold cursor-pointer"
+              >
+                ↺ -1
+              </button>
+              <span className="font-mono-code font-bold text-teal-500">
+                {selectedComp.runtimeState.rotaryPos ?? 0}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => {
+                    const next = (rt.rotaryPos ?? 0) + 1;
+                    const phases = [[false, false], [false, true], [true, true], [true, false]] as const;
+                    const [pa, pb] = phases[((next % 4) + 4) % 4];
+                    return { ...rt, rotaryPos: next, rotaryPhaseA: pa, rotaryPhaseB: pb };
+                  })
+                }
+                className="px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 font-semibold cursor-pointer"
+              >
+                +1 ↻
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                    ...rt,
+                    pressed: !rt.pressed,
+                  }))
+                }
+                className={`px-2.5 py-1 rounded font-semibold cursor-pointer ${
+                  selectedComp.runtimeState.pressed ? 'bg-teal-600 text-white' : 'bg-slate-200 dark:bg-slate-800'
+                }`}
+              >
+                SW
+              </button>
+            </div>
+          )}
+
+          {selectedDef.model === 'gas_mq2' && (
+            <label className="flex items-center gap-3">
+              <span className="shrink-0">Gas: {Math.round(selectedComp.runtimeState.gasPpm ?? 180)} ppm</span>
+              <input
+                type="range"
+                min={50}
+                max={1000}
+                step={10}
+                value={Math.round(selectedComp.runtimeState.gasPpm ?? 180)}
+                onChange={(e) =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                    ...rt,
+                    gasPpm: Number(e.target.value),
+                  }))
+                }
+                className="flex-1 accent-orange-500"
+              />
+            </label>
+          )}
+
+          {selectedDef.model === 'water_level' && (
+            <label className="flex items-center gap-3">
+              <span className="shrink-0">{isMs ? 'Paras Air' : 'Water'}: {Math.round(selectedComp.runtimeState.waterLevelPct ?? 0)}%</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(selectedComp.runtimeState.waterLevelPct ?? 0)}
+                onChange={(e) =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                    ...rt,
+                    waterLevelPct: Number(e.target.value),
+                  }))
+                }
+                className="flex-1 accent-sky-500"
+              />
+            </label>
+          )}
+
+          {selectedDef.model === 'ds18b20' && (
+            <label className="flex items-center gap-3">
+              <span className="shrink-0">{t.temperatureC}: {selectedComp.runtimeState.temperatureC.toFixed(1)}°C</span>
+              <input
+                type="range"
+                min={-25}
+                max={85}
+                step={0.5}
+                value={selectedComp.runtimeState.temperatureC}
+                onChange={(e) =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                    ...rt,
+                    temperatureC: Number(e.target.value),
+                  }))
+                }
+                className="flex-1 accent-rose-500"
+              />
+            </label>
+          )}
+
+          {selectedDef.model === 'bh1750' && (
+            <label className="flex items-center gap-3">
+              <span className="shrink-0">Lux: {Math.round(selectedComp.runtimeState.lux ?? 450)} lx</span>
+              <input
+                type="range"
+                min={0}
+                max={2500}
+                step={10}
+                value={Math.round(selectedComp.runtimeState.lux ?? 450)}
+                onChange={(e) =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                    ...rt,
+                    lux: Number(e.target.value),
+                  }))
+                }
+                className="flex-1 accent-amber-500"
+              />
+            </label>
           )}
         </div>
       )}

@@ -391,6 +391,152 @@ function buildPlan(
     assignedPins.add(board.i2c.scl);
   }
 
+  if (src.includes('BH1750') || /\bbh1750\b/i.test(src)) {
+    const bhVars = Array.from(src.matchAll(/BH1750\s+([A-Za-z_]\w*)/g)).map((m) => m[1]);
+    parts.push({
+      key: 'bh1750',
+      defId: 'bh1750',
+      pinBindings: [
+        ['VCC', vccPin],
+        ['GND', 'GND'],
+        ['SCL', board.i2c.scl],
+        ['SDA', board.i2c.sda],
+      ],
+      hintNames: uniqueHints([...bhVars, 'bh1750', 'lux', 'lightmeter']),
+    });
+    assignedPins.add(board.i2c.sda);
+    assignedPins.add(board.i2c.scl);
+  }
+
+  if (src.includes('RTC_DS3231') || src.includes('RTC_DS1307') || /\brtclib\b/i.test(src)) {
+    const rtcVars = Array.from(src.matchAll(/RTC_DS(?:3231|1307)\s+([A-Za-z_]\w*)/g)).map((m) => m[1]);
+    parts.push({
+      key: 'rtc_ds3231',
+      defId: 'rtc_ds3231',
+      pinBindings: [
+        ['VCC', vccPin],
+        ['GND', 'GND'],
+        ['SCL', board.i2c.scl],
+        ['SDA', board.i2c.sda],
+      ],
+      hintNames: uniqueHints([...rtcVars, 'rtc', 'ds3231', 'clock']),
+    });
+    assignedPins.add(board.i2c.sda);
+    assignedPins.add(board.i2c.scl);
+  }
+
+  if (src.includes('LedControl')) {
+    const lcMatch = src.match(/LedControl\s+([A-Za-z_]\w*)\s*(?:=\s*LedControl\s*)?\(\s*([^,\s)]+)\s*,\s*([^,\s)]+)\s*,\s*([^,\s)]+)/);
+    const din = lcMatch ? resolveToken(lcMatch[2], aliases, board)?.[0] ?? board.spi.mosi : board.spi.mosi;
+    const clk = lcMatch ? resolveToken(lcMatch[3], aliases, board)?.[0] ?? board.spi.sck : board.spi.sck;
+    const cs = lcMatch ? resolveToken(lcMatch[4], aliases, board)?.[0] ?? board.spi.ss : board.spi.ss;
+    parts.push({
+      key: `led_matrix_8x8_${din}_${clk}_${cs}`,
+      defId: 'led_matrix_8x8',
+      pinBindings: [
+        ['VCC', '5V'],
+        ['GND', 'GND'],
+        ['DIN', din],
+        ['CS', cs],
+        ['CLK', clk],
+      ],
+      hintNames: uniqueHints([lcMatch?.[1], 'matrix', 'max7219']),
+    });
+    [din, clk, cs].forEach((p) => assignedPins.add(p));
+  }
+
+  if (src.includes('TM1637Display')) {
+    const tmMatch = src.match(/TM1637Display\s+([A-Za-z_]\w*)\s*\(\s*([^,\s)]+)\s*,\s*([^,\s)]+)\s*\)/);
+    const clk = tmMatch ? resolveToken(tmMatch[2], aliases, board)?.[0] ?? '2' : '2';
+    const dio = tmMatch ? resolveToken(tmMatch[3], aliases, board)?.[0] ?? '3' : '3';
+    parts.push({
+      key: `tm1637_${clk}_${dio}`,
+      defId: 'tm1637_4digit',
+      pinBindings: [
+        ['CLK', clk],
+        ['DIO', dio],
+        ['VCC', vccPin],
+        ['GND', 'GND'],
+      ],
+      hintNames: uniqueHints([tmMatch?.[1], 'tm1637', 'display']),
+    });
+    assignedPins.add(clk);
+    assignedPins.add(dio);
+  }
+
+  if (src.includes('OneWire') || src.includes('DallasTemperature')) {
+    const owMatch = src.match(/OneWire\s+([A-Za-z_]\w*)\s*\(\s*([^,\s)]+)\s*\)/);
+    const dq = owMatch ? resolveToken(owMatch[2], aliases, board)?.[0] ?? '2' : '2';
+    parts.push({
+      key: `ds18b20_${dq}`,
+      defId: 'ds18b20',
+      pinBindings: [
+        ['GND', 'GND'],
+        ['DQ', dq],
+        ['VDD', vccPin],
+      ],
+      hintNames: uniqueHints([owMatch?.[1], 'ds18b20', 'onewire', 'temp']),
+    });
+    assignedPins.add(dq);
+  }
+
+  if (/\bSD\.begin\s*\(/.test(src) || src.includes('<SD.h>') || src.includes('"SD.h"')) {
+    const sdMatch = src.match(/SD\.begin\s*\(\s*([^)\s]+)\s*\)/);
+    const cs = sdMatch ? resolveToken(sdMatch[1], aliases, board)?.[0] ?? board.spi.ss : board.spi.ss;
+    parts.push({
+      key: `sd_card_${cs}`,
+      defId: 'sd_card_module',
+      pinBindings: [
+        ['CS', cs],
+        ['SCK', board.spi.sck],
+        ['MOSI', board.spi.mosi],
+        ['MISO', board.spi.miso],
+        ['VCC', '5V'],
+        ['GND', 'GND'],
+      ],
+      hintNames: uniqueHints(['sd', 'sdcard', 'microsd']),
+    });
+    [cs, board.spi.sck, board.spi.mosi, board.spi.miso].forEach((p) => assignedPins.add(p));
+  }
+
+  if (src.includes('TinyGPS')) {
+    const gpsVars = Array.from(src.matchAll(/TinyGPS(?:Plus|\+\+)\s+([A-Za-z_]\w*)/g)).map((m) => m[1]);
+    const uartTx = board.uart[0]?.tx ?? '1';
+    const uartRx = board.uart[0]?.rx ?? '0';
+    parts.push({
+      key: 'gps_neo6m',
+      defId: 'gps_neo6m',
+      pinBindings: [
+        ['VCC', vccPin],
+        ['RX', uartTx],
+        ['TX', uartRx],
+        ['GND', 'GND'],
+      ],
+      hintNames: uniqueHints([...gpsVars, 'gps', 'neo6m']),
+    });
+  }
+
+  if (src.includes('Encoder.h') || /\bEncoder\s+[A-Za-z_]\w*\s*\(/.test(src)) {
+    const encMatch = src.match(/Encoder\s+([A-Za-z_]\w*)\s*\(\s*([^,\s)]+)\s*,\s*([^,\s)]+)\s*\)/);
+    if (encMatch) {
+      const p1 = resolveToken(encMatch[2], aliases, board)?.[0] ?? '2';
+      const p2 = resolveToken(encMatch[3], aliases, board)?.[0] ?? '3';
+      parts.push({
+        key: `rotary_${p1}_${p2}`,
+        defId: 'rotary_encoder',
+        pinBindings: [
+          ['CLK', p1],
+          ['DT', p2],
+          ['+', vccPin],
+          ['GND', 'GND'],
+        ],
+        hintNames: uniqueHints([encMatch[1], 'encoder', 'rotary']),
+      });
+      assignedPins.add(p1);
+      assignedPins.add(p2);
+    }
+  }
+
   if (
     src.includes('Adafruit_ILI9341') ||
     src.includes('TFT_eSPI') ||
@@ -681,6 +827,39 @@ function buildPlan(
         ],
         hintNames: uniqueHints([...hints, 'mic', 'sound', 'microphone']),
       });
+    } else if (low.includes('gas') || low.includes('mq2') || low.includes('smoke') || low.includes('asap')) {
+      parts.push({
+        key: `mq2_${pin}`,
+        defId: 'gas_mq2',
+        pinBindings: [
+          ['VCC', '5V'],
+          ['GND', 'GND'],
+          ['AO', pin],
+        ],
+        hintNames: uniqueHints([...hints, 'gas', 'mq2', 'smoke']),
+      });
+    } else if (low.includes('water') || low.includes('rain') || low.includes('air') || low.includes('hujan')) {
+      parts.push({
+        key: `water_${pin}`,
+        defId: 'water_level',
+        pinBindings: [
+          ['SIG', pin],
+          ['VCC', vccPin],
+          ['GND', 'GND'],
+        ],
+        hintNames: uniqueHints([...hints, 'water', 'rain']),
+      });
+    } else if (low.includes('flame') || low.includes('fire') || low.includes('api')) {
+      parts.push({
+        key: `flame_${pin}`,
+        defId: 'flame_sensor',
+        pinBindings: [
+          ['AO', pin],
+          ['GND', 'GND'],
+          ['VCC', vccPin],
+        ],
+        hintNames: uniqueHints([...hints, 'flame', 'fire']),
+      });
     } else if (low.includes('soil') || low.includes('moist') || low.includes('tanah')) {
       parts.push({
         key: `soil_${pin}`,
@@ -779,6 +958,38 @@ function buildPlan(
           ['GND', 'GND'],
         ],
         hintNames: hints,
+      });
+    } else if (low.includes('obstacle') || low.includes('halangan') || low.includes('fc51')) {
+      parts.push({
+        key: `obs_${pin}`,
+        defId: 'ir_obstacle',
+        pinBindings: [
+          ['OUT', pin],
+          ['GND', 'GND'],
+          ['VCC', vccPin],
+        ],
+        hintNames: uniqueHints([...hints, 'obstacle', 'ir']),
+      });
+    } else if (low.includes('hall') || low.includes('magnet')) {
+      parts.push({
+        key: `hall_${pin}`,
+        defId: 'hall_sensor',
+        pinBindings: [
+          ['OUT', pin],
+          ['GND', 'GND'],
+          ['VCC', vccPin],
+        ],
+        hintNames: uniqueHints([...hints, 'hall', 'magnet']),
+      });
+    } else if (low.includes('tilt') || low.includes('condong')) {
+      parts.push({
+        key: `tilt_${pin}`,
+        defId: 'tilt_sw520d',
+        pinBindings: [
+          ['P1', pin],
+          ['P2', 'GND'],
+        ],
+        hintNames: uniqueHints([...hints, 'tilt']),
       });
     } else {
       parts.push({

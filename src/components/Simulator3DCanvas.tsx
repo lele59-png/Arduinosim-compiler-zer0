@@ -454,7 +454,12 @@ export const Simulator3DCanvas: React.FC = () => {
         const compId = h.object.userData?.interactCompId as string | undefined;
         const kind = h.object.userData?.interactKind as string | undefined;
         if (compId) {
-          return { compId, kind: kind || 'select', point: h.point };
+          return {
+            compId,
+            kind: kind || 'select',
+            point: h.point,
+            dipIndex: h.object.userData?.dipIndex as number | undefined,
+          };
         }
       }
       return null;
@@ -600,10 +605,33 @@ export const Simulator3DCanvas: React.FC = () => {
         }
         setSelectedCompId(hit.compId);
         const upd = latestRef.current.updateComponentRuntime;
-        if (hit.kind === 'toggleswitch') {
+        if (hit.kind === 'toggleswitch' || hit.kind === 'tilt_switch') {
           upd(hit.compId, (rt) => ({ ...rt, toggled: !rt.toggled }));
+        } else if (hit.kind === 'touch_ttp223' || hit.kind === 'joystick_ky023') {
+          upd(hit.compId, (rt) => ({ ...rt, pressed: !rt.pressed }));
         } else if (hit.kind === 'pir') {
           upd(hit.compId, (rt) => ({ ...rt, motionDetected: !rt.motionDetected }));
+        } else if (hit.kind === 'ir_obstacle') {
+          upd(hit.compId, (rt) => ({ ...rt, obstacleDetected: !rt.obstacleDetected }));
+        } else if (hit.kind === 'flame_sensor') {
+          upd(hit.compId, (rt) => ({ ...rt, flameDetected: !rt.flameDetected }));
+        } else if (hit.kind === 'hall_sensor') {
+          upd(hit.compId, (rt) => ({ ...rt, magneticDetected: !rt.magneticDetected }));
+        } else if (hit.kind === 'dip_switch_4') {
+          const dipIdxRaw = Number(hit.dipIndex ?? 0);
+          const dipIdx = Number.isFinite(dipIdxRaw) ? Math.max(0, Math.min(3, dipIdxRaw)) : 0;
+          upd(hit.compId, (rt) => {
+            const next = [...(rt.dipStates ?? [false, false, false, false])];
+            next[dipIdx] = !next[dipIdx];
+            return { ...rt, dipStates: next };
+          });
+        } else if (hit.kind === 'rotary_encoder') {
+          upd(hit.compId, (rt) => {
+            const next = (rt.rotaryPos ?? 0) + 1;
+            const phases = [[false, false], [false, true], [true, true], [true, false]] as const;
+            const [pa, pb] = phases[((next % 4) + 4) % 4];
+            return { ...rt, rotaryPos: next, rotaryPhaseA: pa, rotaryPhaseB: pb };
+          });
         } else if (hit.kind === 'rfid') {
           upd(hit.compId, (rt) => ({ ...rt, rfidPresent: !rt.rfidPresent }));
         } else if (hit.kind === 'potentiometer') {
@@ -1140,9 +1168,28 @@ export const Simulator3DCanvas: React.FC = () => {
         .filter(
           (x): x is { comp: typeof x.comp; def: NonNullable<typeof x.def> } =>
             Boolean(x.def) &&
-            ['pushbutton', 'toggleswitch', 'potentiometer', 'ldr', 'ultrasonic', 'pir', 'rfid_rc522', 'mic_sound'].includes(
-              x.def!.model
-            )
+            [
+              'pushbutton',
+              'toggleswitch',
+              'touch_ttp223',
+              'dip_switch_4',
+              'tilt_switch',
+              'joystick_ky023',
+              'rotary_encoder',
+              'potentiometer',
+              'ldr',
+              'ultrasonic',
+              'pir',
+              'rfid_rc522',
+              'mic_sound',
+              'ir_obstacle',
+              'flame_sensor',
+              'gas_mq2',
+              'water_level',
+              'ds18b20',
+              'hall_sensor',
+              'bh1750',
+            ].includes(x.def!.model)
         ),
     [state.components, state.definitions]
   );
@@ -1607,10 +1654,20 @@ export const Simulator3DCanvas: React.FC = () => {
                 ? ` · ${Math.round(selectedEntry.comp.runtimeState.knobPct)}%`
                 : selectedEntry.def.model === 'ultrasonic'
                 ? ` · ${Math.round(selectedEntry.comp.runtimeState.distanceCm)} cm`
-                : selectedEntry.def.model === 'dht11'
+                : selectedEntry.def.model === 'dht11' ||
+                  selectedEntry.def.model === 'dht22' ||
+                  selectedEntry.def.model === 'ds18b20'
                 ? ` · ${selectedEntry.comp.runtimeState.temperatureC.toFixed(1)}°C`
                 : selectedEntry.def.model === 'mic_sound'
                 ? ` · ${Math.round(selectedEntry.comp.runtimeState.soundLevelPct ?? 25)}%`
+                : selectedEntry.def.model === 'gas_mq2'
+                ? ` · ${Math.round(selectedEntry.comp.runtimeState.gasPpm ?? 180)}ppm`
+                : selectedEntry.def.model === 'water_level'
+                ? ` · ${Math.round(selectedEntry.comp.runtimeState.waterLevelPct ?? 0)}%`
+                : selectedEntry.def.model === 'bh1750'
+                ? ` · ${Math.round(selectedEntry.comp.runtimeState.lux ?? 450)}lx`
+                : selectedEntry.def.model === 'rotary_encoder'
+                ? ` · Pos ${selectedEntry.comp.runtimeState.rotaryPos ?? 0}`
                 : ''}
             </span>
             <button
@@ -1802,6 +1859,213 @@ export const Simulator3DCanvas: React.FC = () => {
                     {isMs ? 'Tepuk' : 'Clap'}
                   </button>
                 </div>
+              )}
+              {def.model === 'touch_ttp223' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: !rt.pressed }))
+                  }
+                  className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer ${
+                    comp.runtimeState.pressed ? 'bg-amber-500 text-slate-950' : 'bg-teal-600 text-white'
+                  }`}
+                >
+                  {comp.runtimeState.pressed ? 'TOUCHED' : 'TOUCH'}
+                </button>
+              )}
+              {def.model === 'tilt_switch' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, toggled: !rt.toggled }))
+                  }
+                  className="px-2 py-0.5 rounded bg-teal-600 text-white text-[11px] cursor-pointer"
+                >
+                  {comp.runtimeState.toggled ? 'TILTED' : 'UPRIGHT'}
+                </button>
+              )}
+              {def.model === 'dip_switch_4' && (
+                <div className="flex items-center gap-1">
+                  {[0, 1, 2, 3].map((idx) => {
+                    const on = Boolean((comp.runtimeState.dipStates ?? [])[idx]);
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() =>
+                          updateComponentRuntime(comp.instanceId, (rt) => {
+                            const next = [...(rt.dipStates ?? [false, false, false, false])];
+                            next[idx] = !next[idx];
+                            return { ...rt, dipStates: next };
+                          })
+                        }
+                        className={`px-1.5 py-0.5 rounded font-mono-code text-[10px] font-bold cursor-pointer ${
+                          on ? 'bg-teal-600 text-white' : 'bg-slate-600 text-slate-100'
+                        }`}
+                      >
+                        {idx + 1}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {def.model === 'joystick_ky023' && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(comp.runtimeState.joyX ?? 50)}
+                    onChange={(e) =>
+                      updateComponentRuntime(comp.instanceId, (rt) => ({
+                        ...rt,
+                        joyX: Number(e.target.value),
+                      }))
+                    }
+                    className="w-14 accent-teal-500"
+                  />
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(comp.runtimeState.joyY ?? 50)}
+                    onChange={(e) =>
+                      updateComponentRuntime(comp.instanceId, (rt) => ({
+                        ...rt,
+                        joyY: Number(e.target.value),
+                      }))
+                    }
+                    className="w-14 accent-sky-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, pressed: !rt.pressed }))
+                    }
+                    className="px-1.5 py-0.5 rounded bg-teal-600 text-white text-[10px] cursor-pointer"
+                  >
+                    SW
+                  </button>
+                </div>
+              )}
+              {def.model === 'rotary_encoder' && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateComponentRuntime(comp.instanceId, (rt) => {
+                        const next = (rt.rotaryPos ?? 0) - 1;
+                        const phases = [[false, false], [false, true], [true, true], [true, false]] as const;
+                        const [pa, pb] = phases[((next % 4) + 4) % 4];
+                        return { ...rt, rotaryPos: next, rotaryPhaseA: pa, rotaryPhaseB: pb };
+                      })
+                    }
+                    className="px-1.5 py-0.5 rounded bg-slate-600 text-white text-[10px] cursor-pointer"
+                  >
+                    -1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateComponentRuntime(comp.instanceId, (rt) => {
+                        const next = (rt.rotaryPos ?? 0) + 1;
+                        const phases = [[false, false], [false, true], [true, true], [true, false]] as const;
+                        const [pa, pb] = phases[((next % 4) + 4) % 4];
+                        return { ...rt, rotaryPos: next, rotaryPhaseA: pa, rotaryPhaseB: pb };
+                      })
+                    }
+                    className="px-1.5 py-0.5 rounded bg-teal-600 text-white text-[10px] cursor-pointer"
+                  >
+                    +1
+                  </button>
+                </div>
+              )}
+              {(def.model === 'ir_obstacle' || def.model === 'flame_sensor' || def.model === 'hall_sensor') && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      ...(def.model === 'ir_obstacle'
+                        ? { obstacleDetected: !rt.obstacleDetected }
+                        : def.model === 'flame_sensor'
+                        ? { flameDetected: !rt.flameDetected }
+                        : { magneticDetected: !rt.magneticDetected }),
+                    }))
+                  }
+                  className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  {(def.model === 'ir_obstacle'
+                    ? comp.runtimeState.obstacleDetected
+                    : def.model === 'flame_sensor'
+                    ? comp.runtimeState.flameDetected
+                    : comp.runtimeState.magneticDetected)
+                    ? 'TRIG'
+                    : 'IDLE'}
+                </button>
+              )}
+              {def.model === 'gas_mq2' && (
+                <input
+                  type="range"
+                  min={50}
+                  max={1000}
+                  step={10}
+                  value={Math.round(comp.runtimeState.gasPpm ?? 180)}
+                  onChange={(e) =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      gasPpm: Number(e.target.value),
+                    }))
+                  }
+                  className="w-20 accent-orange-500"
+                />
+              )}
+              {def.model === 'water_level' && (
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(comp.runtimeState.waterLevelPct ?? 0)}
+                  onChange={(e) =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      waterLevelPct: Number(e.target.value),
+                    }))
+                  }
+                  className="w-20 accent-sky-500"
+                />
+              )}
+              {def.model === 'ds18b20' && (
+                <input
+                  type="range"
+                  min={-25}
+                  max={85}
+                  step={0.5}
+                  value={comp.runtimeState.temperatureC}
+                  onChange={(e) =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      temperatureC: Number(e.target.value),
+                    }))
+                  }
+                  className="w-20 accent-rose-500"
+                />
+              )}
+              {def.model === 'bh1750' && (
+                <input
+                  type="range"
+                  min={0}
+                  max={2500}
+                  step={10}
+                  value={Math.round(comp.runtimeState.lux ?? 450)}
+                  onChange={(e) =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      lux: Number(e.target.value),
+                    }))
+                  }
+                  className="w-20 accent-amber-500"
+                />
               )}
             </div>
           ))}

@@ -1503,22 +1503,758 @@ function drawComponentBody(
     ctx.fillStyle = triggered ? '#34d399' : '#f59e0b';
     roundRect(ctx, 7, 42, Math.max(2, (26 * soundLevel) / 100), 4, 1.5);
     ctx.fill();
-  } else {
-    // Generic module box (rfid, ir_receiver, capacitor, transistor, mosfet, battery, power_supply, bt, wifi)
+  } else if (model === 'rfid_rc522') {
     drawBottomLeads(h - 10, 2.2);
-    const palette: Record<string, string> = {
-      rfid_rc522: '#1d4ed8',
-      ir_receiver: '#1e293b',
-      capacitor: '#0284c7',
-      diode: '#0f172a',
-      transistor: '#1e293b',
-      mosfet: '#334155',
-      battery: '#ca8a04',
-      power_supply: '#0f766e',
-      bluetooth_hc05: '#2563eb',
-      wifi_esp01: '#0f172a',
-    };
-    ctx.fillStyle = palette[model] || '#334155';
+    ctx.fillStyle = '#1d4ed8';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 5);
+    ctx.fill();
+    ctx.strokeStyle = '#60a5fa';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // Etched gold PCB spiral antenna coil on left
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 1.6;
+    for (let r = 0; r < 3; r++) {
+      roundRect(ctx, 8 + r * 4, 8 + r * 4, 48 - r * 8, h - 24 - r * 8, 4);
+      ctx.stroke();
+    }
+    // MFRC522 QFN-32 chip
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 68, 18, 22, 22, 2);
+    ctx.fill();
+    // 27.12MHz silver quartz crystal
+    ctx.fillStyle = '#cbd5e1';
+    roundRect(ctx, 94, 22, 12, 14, 4);
+    ctx.fill();
+    // Status / Card detected LED
+    ctx.fillStyle = rt.rfidPresent ? '#34d399' : '#ef4444';
+    ctx.beginPath();
+    ctx.arc(w - 10, 12, 3, 0, Math.PI * 2);
+    ctx.fill();
+    if (rt.rfidPresent) {
+      ctx.fillStyle = 'rgba(52,211,153,0.4)';
+      ctx.beginPath();
+      ctx.arc(w - 10, 12, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (model === 'ir_receiver') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#1e293b';
+    roundRect(ctx, 8, 6, w - 16, h - 18, 4);
+    ctx.fill();
+    // Metal shield X-frame & dark IR photodiode dome
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(12, 10, w - 24, h - 26);
+    ctx.fillStyle = '#090d16';
+    ctx.beginPath();
+    ctx.arc(w / 2, (h - 12) / 2, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = rt.irCode ? '#f43f5e' : '#334155';
+    ctx.beginPath();
+    ctx.arc(w - 14, 12, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (model === 'capacitor') {
+    drawBottomLeads(h - 12, 2.2);
+    const polarized = Boolean(comp.params.polarized ?? def.params.polarized);
+    if (polarized) {
+      // Blue/indigo electrolytic radial cylinder + gray cathode stripe
+      ctx.fillStyle = '#1e40af';
+      roundRect(ctx, 8, 4, w - 16, h - 18, 6);
+      ctx.fill();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(w - 17, 5, 7, h - 20);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 8px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('−', w - 13.5, (h - 10) / 2);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = 'bold 7px "JetBrains Mono", monospace';
+      ctx.fillText(`${comp.params.capacitanceUf ?? def.params.capacitanceUf ?? 100}µF`, w / 2 - 2, (h - 10) / 2);
+    } else {
+      // Burnt orange ceramic disc
+      ctx.fillStyle = '#d97706';
+      ctx.beginPath();
+      ctx.ellipse(w / 2, (h - 12) / 2, 14, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#92400e';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = 'bold 7px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('104', w / 2, (h - 12) / 2);
+    }
+  } else if (model === 'transistor' || model === 'transistor_pnp') {
+    drawBottomLeads(h - 12, 2.2);
+    // TO-92 D-shaped black epoxy package
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 11, 6, w - 22, h - 22, 8);
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(model === 'transistor_pnp' ? '2N3906' : '2N2222', w / 2, 19);
+    ctx.fillStyle = model === 'transistor_pnp' ? '#f472b6' : '#38bdf8';
+    ctx.font = 'bold 6.5px "JetBrains Mono", monospace';
+    ctx.fillText(model === 'transistor_pnp' ? 'PNP' : 'NPN', w / 2, 29);
+  } else if (model === 'mosfet' || model === 'voltage_reg_7805') {
+    drawBottomLeads(h - 12, 2.4);
+    // Silver TO-220 heatsink tab with mounting hole
+    ctx.fillStyle = '#94a3b8';
+    roundRect(ctx, 10, 2, w - 20, 16, 2);
+    ctx.fill();
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.arc(w / 2, 9, 4, 0, Math.PI * 2);
+    ctx.fill();
+    // Black epoxy body
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 8, 17, w - 16, h - 30, 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(model === 'voltage_reg_7805' ? '7805' : 'IRLZ44', w / 2, 31);
+  } else if (model === 'battery') {
+    drawBottomLeads(h - 10, 2.4);
+    // 9V PP3 battery body (gold top / dark slate lower)
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 4, 4, w - 8, h - 16, 5);
+    ctx.fill();
+    ctx.fillStyle = '#eab308';
+    roundRect(ctx, 4, 4, (w - 8) * 0.42, h - 16, 5);
+    ctx.fill();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.arc(w - 14, 16, 4, 0, Math.PI * 2);
+    ctx.arc(w - 14, 34, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 10px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${Number(comp.params.voltage ?? def.params.voltage ?? 9)}V`, 20, (h - 10) / 2);
+  } else if (model === 'power_supply') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 2, 2, w - 4, h - 14, 5);
+    ctx.fill();
+    // DC barrel jack on left, AMS1117 regs + green power LED
+    ctx.fillStyle = '#334155';
+    roundRect(ctx, 6, 12, 18, 22, 2);
+    ctx.fill();
+    ctx.fillStyle = '#0284c7';
+    roundRect(ctx, 30, 14, 16, 18, 2);
+    ctx.fill();
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath();
+    ctx.arc(w - 14, 14, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('MB102 5V/3.3', w / 2 + 8, 38);
+  } else if (model === 'bluetooth_hc05') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#1d4ed8';
+    roundRect(ctx, 4, 2, w - 8, h - 14, 4);
+    ctx.fill();
+    ctx.fillStyle = '#15803d';
+    roundRect(ctx, 10, 6, w - 20, h - 22, 3);
+    ctx.fill();
+    // Gold meander PCB antenna + state LED
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(14, 9, 18, h - 28);
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 38, 12, 28, 20, 2);
+    ctx.fill();
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.arc(w - 14, 14, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 7px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('HC-05', 52, 22);
+  } else if (model === 'wifi_esp01') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#090d16';
+    roundRect(ctx, 4, 2, w - 8, h - 14, 4);
+    ctx.fill();
+    // Meander gold Wi-Fi trace antenna at top
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (let i = 0; i < 4; i++) {
+      const x = 14 + i * 13;
+      ctx.moveTo(x, 14);
+      ctx.lineTo(x, 6);
+      ctx.lineTo(x + 7, 6);
+      ctx.lineTo(x + 7, 14);
+    }
+    ctx.stroke();
+    ctx.fillStyle = '#1e293b';
+    roundRect(ctx, 18, 19, 18, 18, 2);
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(w - 14, 24, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 7px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('ESP-01', w / 2 + 8, 41);
+  } else if (model === 'bme280' || model === 'bh1750') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = model === 'bme280' ? '#7e22ce' : '#0369a1';
+    roundRect(ctx, 2, 2, w - 4, h - 14, 4);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    if (model === 'bme280') {
+      // Silver Bosch metal lid with port hole
+      ctx.fillStyle = '#cbd5e1';
+      roundRect(ctx, w / 2 - 10, 11, 20, 18, 2);
+      ctx.fill();
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      ctx.arc(w / 2, 20, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 7px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('BME280', w / 2, 37);
+    } else {
+      // Clear optical photodiode + translucent lux dome
+      const lux = Number(rt.lux ?? comp.params.lux ?? 450);
+      ctx.fillStyle = '#f8fafc';
+      ctx.beginPath();
+      ctx.arc(w / 2, 19, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = lux > 300 ? '#fef08a' : '#38bdf8';
+      roundRect(ctx, w / 2 - 5, 15, 10, 8, 2);
+      ctx.fill();
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 7px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${Math.round(lux)} lx`, w / 2, 37);
+    }
+  } else if (model === 'dht22') {
+    drawBottomLeads(h - 12, 2.2);
+    ctx.fillStyle = '#f8fafc';
+    roundRect(ctx, 3, 2, w - 6, h - 14, 4);
+    ctx.fill();
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.strokeStyle = '#64748b';
+    for (let gx = 10; gx < w - 10; gx += 7) {
+      ctx.strokeRect(gx, 9, 4.5, 22);
+    }
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 7px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('DHT22', w / 2, 42);
+  } else if (model === 'neopixel') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 4, 2, w - 8, h - 14, 5);
+    ctx.fill();
+    const [r, g, b] = rt.rgb;
+    const lit = r > 8 || g > 8 || b > 8;
+    if (lit) {
+      const grad = ctx.createRadialGradient(w / 2, 21, 2, w / 2, 21, 22);
+      grad.addColorStop(0, `rgba(${r},${g},${b},0.85)`);
+      grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(w / 2, 21, 22, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#f8fafc';
+    roundRect(ctx, w / 2 - 11, 10, 22, 22, 3);
+    ctx.fill();
+    ctx.fillStyle = lit ? `rgb(${r},${g},${b})` : '#cbd5e1';
+    ctx.beginPath();
+    ctx.arc(w / 2, 21, 7.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (model === 'touch_ttp223') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#dc2626';
+    roundRect(ctx, 2, 2, w - 4, h - 14, 5);
+    ctx.fill();
+    // Capacitive touch concentric copper/silkscreen pad
+    ctx.strokeStyle = rt.pressed ? '#fef08a' : '#fca5a5';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(w / 2, 22, 13, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = rt.pressed ? 'rgba(250, 204, 21, 0.35)' : 'rgba(255,255,255,0.12)';
+    ctx.beginPath();
+    ctx.arc(w / 2, 22, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 7px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('TOUCH', w / 2, 41);
+  } else if (model === 'soil_moisture') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 6, 2, w - 12, h - 14, 4);
+    ctx.fill();
+    const moist = Math.max(0, Math.min(100, Number(rt.moisturePct ?? comp.params.moisturePct ?? 55)));
+    // Copper trace probe fingers at top
+    ctx.fillStyle = '#eab308';
+    roundRect(ctx, 14, 6, 12, 26, 2);
+    ctx.fill();
+    roundRect(ctx, w - 26, 6, 12, 26, 2);
+    ctx.fill();
+    // Moisture fill indicator bar
+    ctx.fillStyle = '#1e293b';
+    roundRect(ctx, 10, 38, w - 20, 6, 2);
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    roundRect(ctx, 10, 38, Math.max(2, ((w - 20) * moist) / 100), 6, 2);
+    ctx.fill();
+  } else if (model === 'mpu6050') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#1d4ed8';
+    roundRect(ctx, 2, 2, w - 4, h - 14, 4);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, w / 2 - 9, 12, 18, 18, 2);
+    ctx.fill();
+    // X/Y axis arrows silkscreen
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(10, 28);
+    ctx.lineTo(10, 12);
+    ctx.moveTo(10, 28);
+    ctx.lineTo(24, 28);
+    ctx.stroke();
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath();
+    ctx.arc(w - 11, 12, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 7px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('MPU6050', w / 2, 38);
+  } else if (model === 'neopixel_strip') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 2, 4, w - 4, h - 16, 4);
+    ctx.fill();
+    const pixels = rt.stripRgbs ?? [];
+    for (let i = 0; i < 8; i++) {
+      const px = 8 + i * 15.5;
+      const [r, g, b] = pixels[i] ?? [0, 0, 0];
+      const lit = r > 8 || g > 8 || b > 8;
+      if (lit) {
+        const grad = ctx.createRadialGradient(px + 6, 17, 1, px + 6, 17, 11);
+        grad.addColorStop(0, `rgba(${r},${g},${b},0.85)`);
+        grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(px + 6, 17, 11, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#e2e8f0';
+      roundRect(ctx, px, 11, 12, 12, 2);
+      ctx.fill();
+      ctx.fillStyle = lit ? `rgb(${r},${g},${b})` : '#64748b';
+      ctx.beginPath();
+      ctx.arc(px + 6, 17, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (model === 'led_matrix_8x8') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#15803d';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 4);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 6, 5, w - 12, h - 22, 3);
+    ctx.fill();
+    const rows = rt.matrixRows ?? [0, 0, 0, 0, 0, 0, 0, 0];
+    const cellW = (w - 20) / 8;
+    const cellH = (h - 30) / 8;
+    for (let r = 0; r < 8; r++) {
+      const rowMask = rows[r] ?? 0;
+      for (let c = 0; c < 8; c++) {
+        const on = (rowMask & (1 << (7 - c))) !== 0;
+        const cx = 10 + c * cellW + cellW / 2;
+        const cy = 9 + r * cellH + cellH / 2;
+        ctx.fillStyle = on ? '#ef4444' : '#334155';
+        ctx.beginPath();
+        ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  } else if (model === 'tm1637_4digit') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#0369a1';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 4);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 7, 6, w - 14, h - 22, 3);
+    ctx.fill();
+    const digits = rt.tm1637Digits ?? [0, 0, 0, 0];
+    const colon = (digits[1] & 0x80) !== 0;
+    const segColor = (on: boolean) => (on ? '#ef4444' : '#334155');
+    for (let d = 0; d < 4; d++) {
+      const bits = digits[d] & 0x7f;
+      const dx = 14 + d * 22 + (d >= 2 ? 4 : 0);
+      const dw = 14;
+      const topY = 12;
+      const midY = 26;
+      const botY = 40;
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      const segs: Array<[number, number, number, number, number]> = [
+        [0, dx + 2, topY, dx + dw - 2, topY],
+        [1, dx + dw, topY + 2, dx + dw, midY - 2],
+        [2, dx + dw, midY + 2, dx + dw, botY - 2],
+        [3, dx + 2, botY, dx + dw - 2, botY],
+        [4, dx, midY + 2, dx, botY - 2],
+        [5, dx, topY + 2, dx, midY - 2],
+        [6, dx + 2, midY, dx + dw - 2, midY],
+      ];
+      for (const [b, x1, y1, x2, y2] of segs) {
+        ctx.strokeStyle = segColor((bits & (1 << b)) !== 0);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+    }
+    // Colon dots between digit 1 and 2
+    ctx.fillStyle = segColor(colon);
+    ctx.beginPath();
+    ctx.arc(w / 2, 20, 1.8, 0, Math.PI * 2);
+    ctx.arc(w / 2, 32, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (model === 'laser_ky008') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 2, 4, w - 4, h - 16, 4);
+    ctx.fill();
+    // Brass laser housing cylinder
+    ctx.fillStyle = '#d9a05b';
+    roundRect(ctx, 10, 10, w - 20, 20, 4);
+    ctx.fill();
+    ctx.fillStyle = '#1e293b';
+    ctx.beginPath();
+    ctx.arc(w - 14, 20, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    if (rt.laserOn) {
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(w - 14, 20, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(239,68,68,0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(w - 10, 20);
+      ctx.lineTo(w + 18, 20);
+      ctx.stroke();
+    }
+  } else if (model === 'joystick_ky023') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 5);
+    ctx.fill();
+    // Gimbal box
+    ctx.fillStyle = '#334155';
+    roundRect(ctx, 16, 12, w - 32, h - 32, 4);
+    ctx.fill();
+    const jx = ((rt.joyX ?? 50) - 50) / 50;
+    const jy = ((rt.joyY ?? 50) - 50) / 50;
+    const cx = w / 2 + jx * 12;
+    const cy = (h - 10) / 2 + jy * 12;
+    ctx.fillStyle = rt.pressed ? '#2dd4bf' : '#1e293b';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 17, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = rt.pressed ? '#5eead4' : '#64748b';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  } else if (model === 'rotary_encoder') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 4);
+    ctx.fill();
+    // Silver bushing + D-shaft indicator rotating by rotaryPos
+    const cx = w / 2;
+    const cy = (h - 12) / 2;
+    ctx.fillStyle = '#94a3b8';
+    roundRect(ctx, cx - 18, cy - 16, 36, 32, 3);
+    ctx.fill();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 13, 0, Math.PI * 2);
+    ctx.fill();
+    const ang = ((rt.rotaryPos ?? 0) * Math.PI) / 10;
+    ctx.strokeStyle = rt.pressed ? '#0d9488' : '#0f172a';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(ang) * 11, cy + Math.sin(ang) * 11);
+    ctx.stroke();
+  } else if (model === 'dip_switch_4') {
+    // Red 4-way DIP body with pins top and bottom
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 2;
+    for (const p of def.pins) {
+      ctx.beginPath();
+      ctx.moveTo(p.x, h / 2);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#dc2626';
+    roundRect(ctx, 4, 14, w - 8, h - 28, 3);
+    ctx.fill();
+    const dips = rt.dipStates ?? [false, false, false, false];
+    for (let i = 0; i < 4; i++) {
+      const sx = 9 + i * 16;
+      ctx.fillStyle = '#0f172a';
+      roundRect(ctx, sx, 19, 8, h - 38, 1.5);
+      ctx.fill();
+      const on = Boolean(dips[i]);
+      ctx.fillStyle = on ? '#2dd4bf' : '#f8fafc';
+      roundRect(ctx, sx + 0.5, on ? 20 : h - 31, 7, 11, 1.5);
+      ctx.fill();
+    }
+  } else if (model === 'tilt_switch') {
+    drawBottomLeads(h - 14, 2.2);
+    // Gold/brass SW-520D ball tilt cylinder
+    ctx.fillStyle = '#d9a05b';
+    roundRect(ctx, 10, 6, w - 20, h - 22, 6);
+    ctx.fill();
+    ctx.strokeStyle = '#92400e';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = rt.toggled ? '#2dd4bf' : '#334155';
+    ctx.beginPath();
+    ctx.arc(w / 2, rt.toggled ? 14 : 26, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (model === 'ir_obstacle' || model === 'flame_sensor') {
+    drawBottomLeads(h - 10, 2.2);
+    const isFlame = model === 'flame_sensor';
+    ctx.fillStyle = isFlame ? '#b91c1c' : '#0284c7';
+    roundRect(ctx, 2, 4, w - 4, h - 14, 4);
+    ctx.fill();
+    // Front IR LEDs
+    if (isFlame) {
+      ctx.fillStyle = '#090d16';
+      ctx.beginPath();
+      ctx.arc(18, 22, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(16, 17, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath();
+      ctx.arc(16, 32, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Blue trimpot + trigger LED
+    ctx.fillStyle = '#1d4ed8';
+    roundRect(ctx, 32, 14, 16, 16, 2);
+    ctx.fill();
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.arc(40, 22, 4, 0, Math.PI * 2);
+    ctx.fill();
+    const active = isFlame ? rt.flameDetected : rt.obstacleDetected;
+    ctx.fillStyle = active ? '#34d399' : '#1e293b';
+    ctx.beginPath();
+    ctx.arc(w - 12, 16, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (model === 'gas_mq2') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#1d4ed8';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 4);
+    ctx.fill();
+    // Silver stainless steel mesh cap
+    const ppm = Number(rt.gasPpm ?? comp.params.gasPpm ?? 180);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.arc(w / 2, 25, 16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = ppm > 500 ? 'rgba(249,115,22,0.55)' : '#64748b';
+    ctx.beginPath();
+    ctx.arc(w / 2, 25, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 7px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('MQ-2', w / 2, 48);
+  } else if (model === 'water_level') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#b91c1c';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 4);
+    ctx.fill();
+    // Exposed copper trace stripes
+    ctx.fillStyle = '#eab308';
+    for (let x = 10; x <= w - 12; x += 7) {
+      ctx.fillRect(x, 8, 2.5, h - 24);
+    }
+    const pct = Math.max(0, Math.min(100, Number(rt.waterLevelPct ?? comp.params.waterLevelPct ?? 0)));
+    if (pct > 0) {
+      const fillH = ((h - 24) * pct) / 100;
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.55)';
+      ctx.fillRect(6, 8 + (h - 24 - fillH), w - 12, fillH);
+    }
+  } else if (model === 'ds18b20' || model === 'hall_sensor') {
+    drawBottomLeads(h - 12, 2.2);
+    if (model === 'hall_sensor') {
+      ctx.fillStyle = '#0f172a';
+      roundRect(ctx, 4, 4, w - 8, h - 16, 4);
+      ctx.fill();
+      ctx.fillStyle = rt.magneticDetected ? '#34d399' : '#334155';
+      ctx.beginPath();
+      ctx.arc(w - 11, 13, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#1e293b';
+    roundRect(ctx, 13, 8, w - 26, 22, 6);
+    ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 6.8px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(model === 'ds18b20' ? 'DS18B20' : 'HALL', w / 2, 22);
+  } else if (model === 'rtc_ds3231') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#1d4ed8';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 4);
+    ctx.fill();
+    // Silver CR2032 coin battery holder
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 8, 9, 34, 34, 4);
+    ctx.fill();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.beginPath();
+    ctx.arc(25, 26, 13, 0, Math.PI * 2);
+    ctx.fill();
+    // DS3231 SOIC-16 chip
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 48, 14, 24, 18, 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 6.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('DS3231', 60, 42);
+  } else if (model === 'gps_neo6m') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#0369a1';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 4);
+    ctx.fill();
+    // Beige ceramic GPS patch antenna
+    ctx.fillStyle = '#f5e6c8';
+    roundRect(ctx, 8, 8, 36, 36, 3);
+    ctx.fill();
+    ctx.fillStyle = '#d97706';
+    ctx.beginPath();
+    ctx.arc(26, 26, 3, 0, Math.PI * 2);
+    ctx.fill();
+    // u-blox RF shield
+    ctx.fillStyle = '#cbd5e1';
+    roundRect(ctx, 48, 12, 30, 24, 2);
+    ctx.fill();
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath();
+    ctx.arc(74, 42, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 6.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('NEO-6M', 63, 45);
+  } else if (model === 'inductor') {
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(def.pins[0].x, def.pins[0].y);
+    ctx.lineTo(def.pins[1].x, def.pins[1].y);
+    ctx.stroke();
+    ctx.fillStyle = '#15803d';
+    roundRect(ctx, 11, 4, w - 22, h - 8, 5);
+    ctx.fill();
+    for (const [idx, c] of ['#78350f', '#111827', '#78350f', '#eab308'].entries()) {
+      ctx.fillStyle = c;
+      ctx.fillRect(16 + idx * 8, 4.5, 3, h - 9);
+    }
+  } else if (model === 'diode_zener') {
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(def.pins[0].x, def.pins[0].y);
+    ctx.lineTo(def.pins[1].x, def.pins[1].y);
+    ctx.stroke();
+    ctx.fillStyle = '#f97316';
+    roundRect(ctx, 14, 5, w - 28, h - 10, 3);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(w - 20, 5.5, 4.5, h - 11);
+  } else if (model === 'ic_74hc595') {
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 2;
+    for (const p of def.pins) {
+      ctx.beginPath();
+      ctx.moveTo(p.x, h / 2);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 4, 18, w - 8, h - 36, 3);
+    ctx.fill();
+    // Pin 1 notch on left
+    ctx.fillStyle = '#334155';
+    ctx.beginPath();
+    ctx.arc(4, h / 2, 5, -Math.PI / 2, Math.PI / 2);
+    ctx.fill();
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = 'bold 8px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('74HC595N', w / 2, h / 2 - 4);
+    const bits = rt.shiftRegByte ?? 0;
+    for (let b = 0; b < 8; b++) {
+      ctx.fillStyle = (bits & (1 << b)) !== 0 ? '#2dd4bf' : '#334155';
+      ctx.beginPath();
+      ctx.arc(24 + b * 11, h / 2 + 8, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (model === 'sd_card_module') {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#0369a1';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 4);
+    ctx.fill();
+    // Silver MicroSD slot cage
+    ctx.fillStyle = '#cbd5e1';
+    roundRect(ctx, 18, 6, w - 36, h - 22, 3);
+    ctx.fill();
+    // Black MicroSD card inserted inside
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 26, 2, w - 52, 16, 2);
+    ctx.fill();
+    ctx.fillStyle = rt.sdActive ? '#34d399' : '#334155';
+    ctx.beginPath();
+    ctx.arc(10, 14, 3, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    drawBottomLeads(h - 10, 2.2);
+    ctx.fillStyle = '#334155';
     roundRect(ctx, 2, 2, w - 4, h - 12, 5);
     ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,0.25)';
@@ -1561,14 +2297,17 @@ export function drawComponentPreview(
     params: mergedParams,
     runtimeState: {
       brightness: def.model === 'led' ? 0.65 : 0,
-      rgb: def.model === 'led_rgb' ? [45, 212, 191] : [0, 0, 0],
+      rgb:
+        def.model === 'led_rgb' || def.model === 'neopixel'
+          ? [45, 212, 191]
+          : [0, 0, 0],
       pressed: false,
       toggled: false,
       knobPct: 50,
       lightPct: 60,
       distanceCm: 25,
-      temperatureC: 28,
-      humidityPct: 60,
+      temperatureC: Number(mergedParams.temperatureC ?? 28),
+      humidityPct: Number(mergedParams.humidityPct ?? 60),
       soundLevelPct: Number(mergedParams.soundLevelPct ?? 45),
       soundThresholdPct: Number(mergedParams.soundThresholdPct ?? 55),
       motionDetected: false,
@@ -1588,6 +2327,34 @@ export function drawComponentPreview(
       sevenSegBits: 0b0111111,
       currentMa: 0,
       voltageDrop: 0,
+      joyX: 50,
+      joyY: 50,
+      rotaryPos: 0,
+      rotaryPhaseA: true,
+      rotaryPhaseB: true,
+      dipStates: [true, false, true, false],
+      obstacleDetected: false,
+      flameDetected: false,
+      gasPpm: Number(mergedParams.gasPpm ?? 180),
+      waterLevelPct: 35,
+      lux: Number(mergedParams.lux ?? 450),
+      magneticDetected: false,
+      tm1637Digits: [0b0111111, 0b10000110, 0b1011011, 0b1001111],
+      matrixRows: [0x3c, 0x42, 0xa5, 0x81, 0xa5, 0x99, 0x42, 0x3c],
+      stripRgbs: [
+        [239, 68, 68],
+        [245, 158, 11],
+        [34, 197, 94],
+        [45, 212, 191],
+        [59, 130, 246],
+        [168, 85, 247],
+        [236, 72, 153],
+        [248, 250, 252],
+      ],
+      shiftRegByte: 0b10101010,
+      sdActive: false,
+      laserOn: true,
+      regulatedVolts: 5.0,
     },
   };
 

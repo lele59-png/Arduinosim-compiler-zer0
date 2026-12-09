@@ -197,6 +197,12 @@ export class ArduinoVM {
     ops: [],
   };
   neopixelRgb: [number, number, number] = [0, 0, 0];
+  neopixelStripRgbs: Array<[number, number, number]> = [];
+  matrixRows: number[] = [0, 0, 0, 0, 0, 0, 0, 0];
+  tm1637Digits: number[] = [0, 0, 0, 0];
+  shiftRegByDataPin: Record<string, number> = {};
+  sdActiveUntilMs = 0;
+  private sdFiles: Record<string, { content: string; cursor: number }> = {};
 
   private ast: Extract<ASTNode, { kind: 'Program' }>;
   private defines: Record<string, string>;
@@ -293,6 +299,12 @@ export class ArduinoVM {
       ops: [],
     };
     this.neopixelRgb = [0, 0, 0];
+    this.neopixelStripRgbs = [];
+    this.matrixRows = [0, 0, 0, 0, 0, 0, 0, 0];
+    this.tm1637Digits = [0, 0, 0, 0];
+    this.shiftRegByDataPin = {};
+    this.sdActiveUntilMs = 0;
+    this.sdFiles = {};
     this.globalEnv.clear();
     this.functions.clear();
 
@@ -336,6 +348,9 @@ export class ArduinoVM {
     this.globalEnv.set('Wire', this.makeObj('TwoWire', []));
     this.globalEnv.set('Wire1', this.makeObj('TwoWire', []));
     this.globalEnv.set('SPI', this.makeObj('SPIClass', []));
+    this.globalEnv.set('SD', this.makeObj('SDClass', []));
+    this.globalEnv.set('FILE_WRITE', 1);
+    this.globalEnv.set('FILE_READ', 0);
     this.globalEnv.set('MSBFIRST', 1);
     this.globalEnv.set('LSBFIRST', 0);
     this.globalEnv.set('SPI_MODE0', 0);
@@ -445,8 +460,13 @@ export class ArduinoVM {
       return { deviceName: 'BME280', comp: c, ack: Boolean(c) || comps.length === 0 };
     }
     if (addr === 0x68 || addr === 0x69) {
-      const c = comps.find((x) => x.defId === 'mpu6050');
-      return { deviceName: 'MPU6050', comp: c, ack: Boolean(c) || comps.length === 0 };
+      const rtc = comps.find((x) => x.defId === 'rtc_ds3231');
+      const mpu = comps.find((x) => x.defId === 'mpu6050');
+      if (rtc && !mpu) {
+        return { deviceName: 'DS3231 RTC', comp: rtc, ack: true };
+      }
+      const c = mpu ?? rtc;
+      return { deviceName: mpu ? 'MPU6050' : 'DS3231 RTC', comp: c, ack: Boolean(c) || comps.length === 0 };
     }
     if (addr === 0x3c || addr === 0x3d) {
       const c = comps.find((x) => x.defId === 'oled_ssd1306');
@@ -457,7 +477,8 @@ export class ArduinoVM {
       return { deviceName: 'PCF8574 LCD1602', comp: c, ack: Boolean(c) || comps.length === 0 };
     }
     if (addr === 0x23 || addr === 0x5c) {
-      return { deviceName: 'BH1750 Light', ack: true };
+      const c = comps.find((x) => x.defId === 'bh1750');
+      return { deviceName: 'BH1750 Light', comp: c, ack: Boolean(c) || comps.length === 0 };
     }
     if (addr === 0x48 || addr === 0x49) {
       return { deviceName: 'ADS1115 ADC', ack: true };
@@ -471,6 +492,14 @@ export class ArduinoVM {
   private readVirtualI2cRegisters(addr: number, startReg: number, count: number): number[] {
     const comps = this.bridge.getComponents();
     const out: number[] = [];
+    if (addr === 0x23 || addr === 0x5c) {
+      const bh = comps.find((c) => c.defId === 'bh1750');
+      const lux = Number(bh?.runtimeState.lux ?? bh?.params.lux ?? 450);
+      const raw = Math.max(0, Math.min(65535, Math.round(lux * 1.2)));
+      const bytes = [(raw >> 8) & 0xff, raw & 0xff];
+      for (let i = 0; i < count; i++) out.push(bytes[i % 2]);
+      return out;
+    }
     if (addr === 0x76 || addr === 0x77) {
       const bme = comps.find((c) => c.defId === 'bme280');
       const tempC = Number(bme?.runtimeState.temperatureC ?? bme?.params.temperatureC ?? 27.5);
@@ -496,7 +525,26 @@ export class ArduinoVM {
       return out;
     }
     if (addr === 0x68 || addr === 0x69) {
+      const rtc = comps.find((c) => c.defId === 'rtc_ds3231');
       const mpu = comps.find((c) => c.defId === 'mpu6050');
+      if (rtc && (!mpu || startReg <= 0x12)) {
+        const d = new Date();
+        const bcd = (n: number) => ((Math.floor(n / 10) & 0x0f) << 4) | (n % 10);
+        const rtcRegs: Record<number, number> = {
+          0x00: bcd(d.getSeconds()),
+          0x01: bcd(d.getMinutes()),
+          0x02: bcd(d.getHours()),
+          0x03: d.getDay() + 1,
+          0x04: bcd(d.getDate()),
+          0x05: bcd(d.getMonth() + 1),
+          0x06: bcd(d.getFullYear() % 100),
+        };
+        for (let i = 0; i < count; i++) {
+          const reg = (startReg + i) & 0xff;
+          out.push(rtcRegs[reg] ?? 0x00);
+        }
+        return out;
+      }
       const tempC = Number(mpu?.runtimeState.temperatureC ?? mpu?.params.temperatureC ?? 28.4);
       const ax = Math.round(Math.sin(this.simTimeMs / 650) * 2400);
       const ay = Math.round(Math.cos(this.simTimeMs / 750) * 1800);
@@ -828,9 +876,28 @@ export class ArduinoVM {
         'HTTPClient',
         'BluetoothSerial',
         'WebSocketsClient',
+        'LedControl',
+        'TM1637Display',
+        'OneWire',
+        'DallasTemperature',
+        'RTC_DS3231',
+        'RTC_DS1307',
+        'DateTime',
+        'BH1750',
+        'SDClass',
+        'File',
+        'TinyGPSPlus',
+        'Encoder',
       ].includes(baseType)
     ) {
-      target.set(node.name, this.makeObj(baseType, []));
+      const obj = this.makeObj(baseType, []);
+      if (baseType === 'TinyGPSPlus') {
+        obj.meta.location = this.makeObj('TinyGPSLocation', []);
+        obj.meta.satellites = this.makeObj('TinyGPSInteger', []);
+        obj.meta.speed = this.makeObj('TinyGPSSpeed', []);
+        obj.meta.time = this.makeObj('TinyGPSTime', []);
+      }
+      target.set(node.name, obj);
     } else {
       target.set(node.name, baseType === 'String' ? '' : 0);
     }
@@ -1472,6 +1539,7 @@ export class ArduinoVM {
           const dataPin = this.asPinString(args[0]);
           const clockPin = this.asPinString(args[1]);
           const val = Math.trunc(this.asNumber(args[3])) & 0xff;
+          this.shiftRegByDataPin[dataPin] = val;
           this.recordLogicPin(clockPin, 1, 'spi', true);
           this.recordLogicPin(dataPin, val & 1 ? 1 : 0, 'spi', true);
           this.recordLogicPin(clockPin, 0, 'spi', true);
@@ -2953,27 +3021,334 @@ export class ArduinoVM {
           return (r << 16) | (g << 8) | b;
         }
         if (method === 'setPixelColor') {
+          const idx = Math.max(0, Math.min(31, Math.trunc(this.asNumber(args[0]))));
+          let rgb: [number, number, number];
           if (args.length >= 4) {
             const r = Math.min(255, Math.max(0, Math.trunc(this.asNumber(args[1]))));
             const g = Math.min(255, Math.max(0, Math.trunc(this.asNumber(args[2]))));
             const b = Math.min(255, Math.max(0, Math.trunc(this.asNumber(args[3]))));
-            inst.meta.pendingRgb = [r, g, b];
+            rgb = [r, g, b];
           } else {
             const c = Math.trunc(this.asNumber(args[1]));
-            inst.meta.pendingRgb = [(c >> 16) & 255, (c >> 8) & 255, c & 255];
+            rgb = [(c >> 16) & 255, (c >> 8) & 255, c & 255];
           }
+          inst.meta.pendingRgb = rgb;
+          const pendingStrip = (inst.meta.pendingStrip as Array<[number, number, number]> | undefined) ?? [];
+          while (pendingStrip.length <= idx) pendingStrip.push([0, 0, 0]);
+          pendingStrip[idx] = rgb;
+          inst.meta.pendingStrip = pendingStrip;
           return 0;
         }
         if (method === 'clear') {
           inst.meta.pendingRgb = [0, 0, 0];
+          inst.meta.pendingStrip = [];
           return 0;
         }
         if (method === 'show') {
           const rgb = (inst.meta.pendingRgb as [number, number, number] | undefined) ?? [0, 0, 0];
+          const pendingStrip = (inst.meta.pendingStrip as Array<[number, number, number]> | undefined) ?? [];
           this.neopixelRgb = rgb;
+          this.neopixelStripRgbs = pendingStrip.map((c) => [...c] as [number, number, number]);
           return 0;
         }
         if (method === 'begin') return 1;
+        return 0;
+      }
+      case 'LedControl': {
+        if (method === 'clearDisplay') {
+          this.matrixRows = [0, 0, 0, 0, 0, 0, 0, 0];
+          return 0;
+        }
+        if (method === 'setRow') {
+          const row = Math.trunc(this.asNumber(args[1]));
+          const val = Math.trunc(this.asNumber(args[2])) & 0xff;
+          if (row >= 0 && row < 8) {
+            const next = [...this.matrixRows];
+            next[row] = val;
+            this.matrixRows = next;
+          }
+          return 0;
+        }
+        if (method === 'setColumn') {
+          const col = Math.trunc(this.asNumber(args[1]));
+          const val = Math.trunc(this.asNumber(args[2])) & 0xff;
+          if (col >= 0 && col < 8) {
+            const next = [...this.matrixRows];
+            const bitMask = 1 << (7 - col);
+            for (let r = 0; r < 8; r++) {
+              if ((val & (1 << (7 - r))) !== 0) next[r] |= bitMask;
+              else next[r] &= ~bitMask;
+            }
+            this.matrixRows = next;
+          }
+          return 0;
+        }
+        if (method === 'setLed') {
+          const row = Math.trunc(this.asNumber(args[1]));
+          const col = Math.trunc(this.asNumber(args[2]));
+          const on = this.isTruthy(args[3]);
+          if (row >= 0 && row < 8 && col >= 0 && col < 8) {
+            const next = [...this.matrixRows];
+            const bit = 1 << (7 - col);
+            next[row] = on ? next[row] | bit : next[row] & ~bit;
+            this.matrixRows = next;
+          }
+          return 0;
+        }
+        return 0;
+      }
+      case 'TM1637Display': {
+        const SEG_TABLE: Record<string, number> = {
+          '0': 0x3f, '1': 0x06, '2': 0x5b, '3': 0x4f, '4': 0x66,
+          '5': 0x6d, '6': 0x7d, '7': 0x07, '8': 0x7f, '9': 0x6f,
+          '-': 0x40, ' ': 0x00,
+        };
+        if (method === 'clear') {
+          this.tm1637Digits = [0, 0, 0, 0];
+          return 0;
+        }
+        if (method === 'setSegments') {
+          const arr = Array.isArray(args[0]) ? args[0] : [];
+          const len = args.length >= 2 ? Math.min(4, Math.max(0, Math.trunc(this.asNumber(args[1])))) : 4;
+          const pos = args.length >= 3 ? Math.max(0, Math.min(3, Math.trunc(this.asNumber(args[2])))) : 0;
+          const next = [...this.tm1637Digits];
+          for (let i = 0; i < len && pos + i < 4; i++) {
+            next[pos + i] = Math.trunc(this.asNumber(arr[i])) & 0xff;
+          }
+          this.tm1637Digits = next;
+          return 0;
+        }
+        if (method === 'showNumberDec' || method === 'showNumberDecEx') {
+          const num = Math.trunc(this.asNumber(args[0]));
+          const leadingZero = args.length >= 2 ? this.isTruthy(args[1]) : false;
+          const dots = method === 'showNumberDecEx' ? Math.trunc(this.asNumber(args[1])) : 0;
+          const str = Math.abs(num).toString().slice(-4);
+          const padded = leadingZero ? str.padStart(4, '0') : str.padStart(4, ' ');
+          const next = padded.split('').map((ch, i) => {
+            let seg = SEG_TABLE[ch] ?? 0;
+            if (method === 'showNumberDecEx' && i === 1 && dots > 0) seg |= 0x80;
+            return seg;
+          });
+          this.tm1637Digits = next;
+          return 0;
+        }
+        return 0;
+      }
+      case 'DallasTemperature': {
+        const ds = this.bridge.getComponents().find((c) => c.defId === 'ds18b20');
+        if (method === 'begin' || method === 'requestTemperatures') return 1;
+        if (method === 'getTempCByIndex' || method === 'getTempC') {
+          return ds?.runtimeState.temperatureC ?? ds?.params.temperatureC ?? 27.5;
+        }
+        if (method === 'getTempFByIndex' || method === 'getTempF') {
+          const c = Number(ds?.runtimeState.temperatureC ?? ds?.params.temperatureC ?? 27.5);
+          return c * 1.8 + 32;
+        }
+        return 0;
+      }
+      case 'BH1750': {
+        const bh = this.bridge.getComponents().find((c) => c.defId === 'bh1750');
+        if (method === 'begin') {
+          const ack = Boolean(bh);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'W',
+            addressHex: '0x23',
+            deviceName: 'BH1750 Light',
+            txBytes: [0x10],
+            rxBytes: [],
+            ack: true,
+            clockHz: 100000,
+            summary: ack ? 'BH1750 Continuous High-Res Mode' : 'BH1750 Init',
+          });
+          return true;
+        }
+        if (method === 'readLightLevel') {
+          const lux = Number(bh?.runtimeState.lux ?? bh?.params.lux ?? 450);
+          const rx = this.readVirtualI2cRegisters(0x23, 0x00, 2);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x23',
+            deviceName: 'BH1750 Light',
+            txBytes: [],
+            rxBytes: rx,
+            ack: true,
+            clockHz: 100000,
+            summary: `Lux = ${lux.toFixed(1)} lx`,
+          });
+          return lux;
+        }
+        return 0;
+      }
+      case 'RTC_DS3231':
+      case 'RTC_DS1307': {
+        const rtc = this.bridge.getComponents().find((c) => c.defId === 'rtc_ds3231');
+        if (method === 'begin') {
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x68',
+            deviceName: 'DS3231 RTC',
+            registerHex: '0x00',
+            txBytes: [0x00],
+            rxBytes: this.readVirtualI2cRegisters(0x68, 0x00, 7),
+            ack: true,
+            clockHz: 100000,
+            summary: rtc ? 'DS3231 RTC Ready (0x68)' : 'DS3231 Virtual RTC',
+          });
+          return true;
+        }
+        if (method === 'now') {
+          const now = new Date();
+          const dt = this.makeObj('DateTime', []);
+          dt.meta.year = Number(rtc?.params.rtcYear ?? now.getFullYear());
+          dt.meta.month = Number(rtc?.params.rtcMonth ?? now.getMonth() + 1);
+          dt.meta.day = Number(rtc?.params.rtcDay ?? now.getDate());
+          dt.meta.hour = Number(rtc?.params.rtcHour ?? now.getHours());
+          dt.meta.minute = Number(rtc?.params.rtcMinute ?? now.getMinutes());
+          dt.meta.second = Number(rtc?.params.rtcSecond ?? now.getSeconds());
+          dt.meta.unixtime = Math.floor(now.getTime() / 1000);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x68',
+            deviceName: 'DS3231 RTC',
+            registerHex: '0x00',
+            txBytes: [0x00],
+            rxBytes: this.readVirtualI2cRegisters(0x68, 0x00, 7),
+            ack: true,
+            clockHz: 100000,
+            summary: `RTC now() ${String(dt.meta.hour).padStart(2, '0')}:${String(dt.meta.minute).padStart(2, '0')}:${String(dt.meta.second).padStart(2, '0')}`,
+          });
+          return dt;
+        }
+        if (method === 'getTemperature') return 26.5;
+        if (method === 'lostPower') return false;
+        return 0;
+      }
+      case 'DateTime': {
+        if (method === 'year') return Number(inst.meta.year ?? 2026);
+        if (method === 'month') return Number(inst.meta.month ?? 1);
+        if (method === 'day') return Number(inst.meta.day ?? 1);
+        if (method === 'hour') return Number(inst.meta.hour ?? 12);
+        if (method === 'minute') return Number(inst.meta.minute ?? 0);
+        if (method === 'second') return Number(inst.meta.second ?? 0);
+        if (method === 'unixtime') return Number(inst.meta.unixtime ?? Math.floor(Date.now() / 1000));
+        return 0;
+      }
+      case 'SDClass': {
+        const csPin = args.length > 0 ? this.asPinString(args[0]) : this.bridge.board.spi.ss;
+        if (method === 'begin') {
+          this.sdActiveUntilMs = this.simTimeMs + 300;
+          this.emitBusFrame({
+            protocol: 'SPI',
+            direction: 'INIT',
+            addressHex: `CS:${csPin}`,
+            deviceName: 'MicroSD Card',
+            txBytes: [0x40, 0x00, 0x00, 0x00, 0x00, 0x95],
+            rxBytes: [0x01],
+            ack: true,
+            clockHz: 4000000,
+            summary: `SD.begin(CS=${csPin}) FAT32 ready`,
+          });
+          return true;
+        }
+        if (method === 'exists') {
+          const fname = this.asArduinoString(args[0]);
+          return Boolean(this.sdFiles[fname]);
+        }
+        if (method === 'open') {
+          const fname = this.asArduinoString(args[0] ?? 'log.txt');
+          const mode = this.asNumber(args[1] ?? 0);
+          if (!this.sdFiles[fname] && mode > 0) {
+            this.sdFiles[fname] = { content: '', cursor: 0 };
+          } else if (this.sdFiles[fname]) {
+            this.sdFiles[fname].cursor = mode > 0 ? this.sdFiles[fname].content.length : 0;
+          }
+          this.sdActiveUntilMs = this.simTimeMs + 350;
+          const fileObj = this.makeObj('File', []);
+          fileObj.meta.fileName = fname;
+          fileObj.meta.open = Boolean(this.sdFiles[fname]);
+          return fileObj;
+        }
+        if (method === 'remove') {
+          const fname = this.asArduinoString(args[0]);
+          delete this.sdFiles[fname];
+          return true;
+        }
+        return 0;
+      }
+      case 'File': {
+        const fname = String(inst.meta.fileName ?? 'log.txt');
+        const rec = this.sdFiles[fname];
+        if (method === 'print' || method === 'println') {
+          const txt = args.map((a) => this.asArduinoString(a)).join('') + (method === 'println' ? '\n' : '');
+          if (!this.sdFiles[fname]) this.sdFiles[fname] = { content: '', cursor: 0 };
+          this.sdFiles[fname].content += txt;
+          this.sdActiveUntilMs = this.simTimeMs + 300;
+          return txt.length;
+        }
+        if (method === 'available') {
+          return rec ? Math.max(0, rec.content.length - rec.cursor) : 0;
+        }
+        if (method === 'read') {
+          if (!rec || rec.cursor >= rec.content.length) return -1;
+          return rec.content.charCodeAt(rec.cursor++);
+        }
+        if (method === 'size') return rec ? rec.content.length : 0;
+        if (method === 'name') return fname;
+        if (method === 'close') {
+          inst.meta.open = false;
+          return 0;
+        }
+        return 0;
+      }
+      case 'TinyGPSPlus': {
+        if (!inst.meta.location) {
+          inst.meta.location = this.makeObj('TinyGPSLocation', []);
+          inst.meta.satellites = this.makeObj('TinyGPSInteger', []);
+          inst.meta.speed = this.makeObj('TinyGPSSpeed', []);
+          inst.meta.time = this.makeObj('TinyGPSTime', []);
+        }
+        if (method === 'encode') return true;
+        return 0;
+      }
+      case 'TinyGPSLocation': {
+        const gps = this.bridge.getComponents().find((c) => c.defId === 'gps_neo6m');
+        if (method === 'isValid' || method === 'isUpdated') return Boolean(gps);
+        if (method === 'lat') return Number(gps?.runtimeState.gpsLat ?? gps?.params.latitude ?? 3.139);
+        if (method === 'lng') return Number(gps?.runtimeState.gpsLng ?? gps?.params.longitude ?? 101.6869);
+        return 0;
+      }
+      case 'TinyGPSInteger': {
+        const gps = this.bridge.getComponents().find((c) => c.defId === 'gps_neo6m');
+        if (method === 'value') return Number(gps?.runtimeState.gpsSats ?? gps?.params.satellites ?? 7);
+        if (method === 'isValid') return Boolean(gps);
+        return 0;
+      }
+      case 'TinyGPSSpeed': {
+        const gps = this.bridge.getComponents().find((c) => c.defId === 'gps_neo6m');
+        if (method === 'kmph') return Number(gps?.params.speedKmh ?? 0);
+        return 0;
+      }
+      case 'TinyGPSTime': {
+        const now = new Date();
+        if (method === 'hour') return now.getHours();
+        if (method === 'minute') return now.getMinutes();
+        if (method === 'second') return now.getSeconds();
+        if (method === 'isValid') return true;
+        return 0;
+      }
+      case 'Encoder': {
+        const enc = this.bridge.getComponents().find((c) => c.defId === 'rotary_encoder');
+        const offset = Number(inst.meta.offset ?? 0);
+        if (method === 'read') return (enc?.runtimeState.rotaryPos ?? 0) - offset;
+        if (method === 'write') {
+          const target = Math.trunc(this.asNumber(args[0]));
+          inst.meta.offset = (enc?.runtimeState.rotaryPos ?? 0) - target;
+          return target;
+        }
         return 0;
       }
       case 'Adafruit_MPU6050': {

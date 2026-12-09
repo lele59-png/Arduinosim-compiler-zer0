@@ -293,6 +293,30 @@ export interface ComponentParams {
   moisturePct?: number | null;
   soundLevelPct?: number | null;
   soundThresholdPct?: number | null;
+  zenerVoltage?: number | null;
+  inductanceUh?: number | null;
+  stripCount?: number | null;
+  dipMask?: number | null;
+  rotaryPosition?: number | null;
+  joyX?: number | null;
+  joyY?: number | null;
+  gasPpm?: number | null;
+  flameDetected?: boolean | null;
+  obstacleDetected?: boolean | null;
+  waterLevelPct?: number | null;
+  lux?: number | null;
+  magneticDetected?: boolean | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  speedKmh?: number | null;
+  satellites?: number | null;
+  rtcYear?: number | null;
+  rtcMonth?: number | null;
+  rtcDay?: number | null;
+  rtcHour?: number | null;
+  rtcMinute?: number | null;
+  rtcSecond?: number | null;
+  outputVoltage?: number | null;
   [key: string]: unknown;
 }
 
@@ -389,6 +413,28 @@ export interface ComponentRuntimeState {
   voltageDrop: number;
   matrixRows?: number[];
   gpsText?: string;
+  joyX?: number;
+  joyY?: number;
+  rotaryPos?: number;
+  rotaryPhaseA?: boolean;
+  rotaryPhaseB?: boolean;
+  dipStates?: boolean[];
+  obstacleDetected?: boolean;
+  flameDetected?: boolean;
+  gasPpm?: number;
+  waterLevelPct?: number;
+  lux?: number;
+  magneticDetected?: boolean;
+  rtcTimestampMs?: number;
+  gpsLat?: number;
+  gpsLng?: number;
+  gpsSats?: number;
+  tm1637Digits?: number[];
+  stripRgbs?: Array<[number, number, number]>;
+  shiftRegByte?: number;
+  sdActive?: boolean;
+  laserOn?: boolean;
+  regulatedVolts?: number;
 }
 
 export type StickyNoteColor = 'AMBER' | 'SKY' | 'EMERALD' | 'ROSE' | 'SLATE';
@@ -776,6 +822,27 @@ export function defaultRuntimeState(params?: ComponentParams): ComponentRuntimeS
     sevenSegBits: 0,
     currentMa: 0,
     voltageDrop: 0,
+    joyX: Number(params?.joyX ?? 50),
+    joyY: Number(params?.joyY ?? 50),
+    rotaryPos: Number(params?.rotaryPosition ?? 0),
+    rotaryPhaseA: false,
+    rotaryPhaseB: false,
+    dipStates: [false, false, false, false],
+    obstacleDetected: Boolean(params?.obstacleDetected ?? false),
+    flameDetected: Boolean(params?.flameDetected ?? false),
+    gasPpm: Number(params?.gasPpm ?? 180),
+    waterLevelPct: Number(params?.waterLevelPct ?? 0),
+    lux: Number(params?.lux ?? 450),
+    magneticDetected: Boolean(params?.magneticDetected ?? false),
+    gpsLat: Number(params?.latitude ?? 3.139),
+    gpsLng: Number(params?.longitude ?? 101.6869),
+    gpsSats: Number(params?.satellites ?? 7),
+    tm1637Digits: [0, 0, 0, 0],
+    stripRgbs: Array.from({ length: Number(params?.stripCount ?? 8) }, () => [0, 0, 0] as [number, number, number]),
+    shiftRegByte: 0,
+    sdActive: false,
+    laserOn: false,
+    regulatedVolts: 0,
   };
 }
 
