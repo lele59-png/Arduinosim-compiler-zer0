@@ -6,6 +6,7 @@ import {
   BarChart3,
   Binary,
   Bluetooth,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -22,6 +23,7 @@ import {
   RotateCcw,
   Send,
   Terminal,
+  Upload,
   Usb,
   Waves,
   Wifi,
@@ -71,6 +73,7 @@ export const SerialConsolePane: React.FC = () => {
     resetUsbSerialBoard,
     selectUsbPort,
     scanUsbPorts,
+    setActiveModal,
     setShowHardwareUpload,
     setShowHexInspector,
     clearSerial,
@@ -495,12 +498,30 @@ export const SerialConsolePane: React.FC = () => {
           {state.serialTab === 'COMPILE' && (
             <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
               {!state.compileResult ? (
-                <div className="h-full flex items-center justify-center text-slate-500">
-                  {t.noErrors}
+                <div className="h-full flex flex-col items-center justify-center gap-2.5 text-slate-500">
+                  <span>{t.noErrors}</span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveModal('LIBRARIES')}
+                    title={
+                      isMs
+                        ? 'Pintasan ke Import Library (.ZIP / .h / .cpp)'
+                        : 'Shortcut to Import Library (.ZIP / .h / .cpp)'
+                    }
+                    className="px-2.5 py-1 rounded-md border border-teal-500/40 bg-teal-500/12 hover:bg-teal-500/22 text-teal-600 dark:text-teal-300 font-mono-code text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>
+                      {isMs
+                        ? `Lib: ${state.libraries.filter((l) => l.installed).length} Terpasang · Import Lib`
+                        : `Lib: ${state.libraries.filter((l) => l.installed).length} Installed · Import Lib`}
+                    </span>
+                    <Upload className="w-3 h-3" />
+                  </button>
                 </div>
               ) : (
                 <>
-                  <div className="flex items-center gap-2 font-semibold">
+                  <div className="flex flex-wrap items-center gap-2 font-semibold">
                     {state.compileResult.success ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
                     ) : (
@@ -509,19 +530,38 @@ export const SerialConsolePane: React.FC = () => {
                     <span className={state.compileResult.success ? 'text-emerald-500' : 'text-rose-500'}>
                       {state.compileResult.success ? t.compileSuccess : t.compileFailed}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowHexInspector(true)}
-                      title={
-                        isMs
-                          ? 'Periksa ofset memori & saiz segmen binari HEX'
-                          : 'Inspect compiled binary HEX memory offsets and segment sizes'
-                      }
-                      className="ml-auto px-2 py-1 rounded-md border border-teal-500/40 bg-teal-500/12 hover:bg-teal-500/22 text-teal-600 dark:text-teal-300 font-mono-code text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Binary className="w-3.5 h-3.5" />
-                      <span>{isMs ? 'Periksa HEX' : 'Inspect HEX'}</span>
-                    </button>
+                    <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setActiveModal('LIBRARIES')}
+                        title={
+                          isMs
+                            ? 'Pintasan ke Import Library (.ZIP / .h / .cpp)'
+                            : 'Shortcut to Import Library (.ZIP / .h / .cpp)'
+                        }
+                        className="px-2 py-1 rounded-md border border-sky-500/40 bg-sky-500/12 hover:bg-sky-500/22 text-sky-600 dark:text-sky-300 font-mono-code text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>
+                          {isMs
+                            ? `Lib (${state.libraries.filter((l) => l.installed).length}) · Import`
+                            : `Lib (${state.libraries.filter((l) => l.installed).length}) · Import`}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowHexInspector(true)}
+                        title={
+                          isMs
+                            ? 'Periksa ofset memori & saiz segmen binari HEX'
+                            : 'Inspect compiled binary HEX memory offsets and segment sizes'
+                        }
+                        className="px-2 py-1 rounded-md border border-teal-500/40 bg-teal-500/12 hover:bg-teal-500/22 text-teal-600 dark:text-teal-300 font-mono-code text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Binary className="w-3.5 h-3.5" />
+                        <span>{isMs ? 'Periksa HEX' : 'Inspect HEX'}</span>
+                      </button>
+                    </div>
                     <span className="font-mono-code text-[10.5px] text-slate-400">
                       {state.compileResult.language.toUpperCase()}
                     </span>

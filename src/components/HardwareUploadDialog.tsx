@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { getElectronSerial, TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT } from '../hardware/webSerialAndUploader';
+import { detectIncludesInCode, matchesLibraryHeader } from '../data/defaultLibraries';
 import { useIde } from '../state/useIdeStore';
 
 export const HardwareUploadDialog: React.FC = () => {
@@ -30,6 +31,7 @@ export const HardwareUploadDialog: React.FC = () => {
     state,
     selectedBoard,
     t,
+    setActiveModal,
     setShowHardwareUpload,
     setShowHexInspector,
     selectBoard,
@@ -84,7 +86,29 @@ export const HardwareUploadDialog: React.FC = () => {
     );
   }, [state.boards, boardSearch]);
 
+  const installedLibs = useMemo(
+    () => state.libraries.filter((l) => l.installed),
+    [state.libraries]
+  );
+
+  const sketchIncludes = useMemo(() => {
+    const combinedCode = state.files.map((f) => f.content).join('\n');
+    return detectIncludesInCode(combinedCode).map((header) => {
+      const lib = state.libraries.find((l) => matchesLibraryHeader(l.headers, header));
+      return {
+        header,
+        lib,
+        installed: Boolean(lib?.installed),
+      };
+    });
+  }, [state.files, state.libraries]);
+
   if (!state.showHardwareUpload) return null;
+
+  const openImportLibShortcut = () => {
+    setShowHardwareUpload(false);
+    setActiveModal('LIBRARIES');
+  };
 
   const hw = state.hardware;
   const isEsp = selectedBoard.family === 'esp32' || selectedBoard.id === 'esp8266';
@@ -581,6 +605,75 @@ export const HardwareUploadDialog: React.FC = () => {
                       className="px-2 py-1 rounded-md border border-[var(--ide-border-subtle)] hover:border-teal-500 font-semibold text-[10.5px] cursor-pointer"
                     >
                       {isMs ? 'Buka Panduan CLI' : 'Open CLI Guide'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={openImportLibShortcut}
+                    title={
+                      isMs
+                        ? 'Buka Pengurus & Import Library (.ZIP / .h / .cpp)'
+                        : 'Open Library Manager & Import Library (.ZIP / .h / .cpp)'
+                    }
+                    className="px-2 py-0.5 rounded font-mono-code text-[10.5px] font-semibold bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/35 text-teal-600 dark:text-teal-300 flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <BookOpen className="w-3 h-3 shrink-0" />
+                    <span>
+                      {isMs
+                        ? `Lib: ${installedLibs.length} Terpasang`
+                        : `Lib: ${installedLibs.length} Installed`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openImportLibShortcut}
+                    title={
+                      isMs
+                        ? 'Pintasan terus ke Import Library (.ZIP / .h / .cpp)'
+                        : 'Shortcut to Import Library (.ZIP / .h / .cpp)'
+                    }
+                    className="px-2 py-0.5 rounded font-semibold text-[10.5px] bg-sky-600 hover:bg-sky-500 text-white flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Upload className="w-3 h-3 shrink-0" />
+                    <span>Import Lib</span>
+                  </button>
+                </div>
+              </div>
+              <div className="pt-1.5 border-t border-[var(--ide-border-subtle)]/70 flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span className="text-[10.5px] font-semibold text-slate-500 shrink-0">
+                    {isMs ? 'Lib (#include):' : 'Lib (#include):'}
+                  </span>
+                  {sketchIncludes.length > 0 ? (
+                    sketchIncludes.map((inc) => (
+                      <button
+                        key={inc.header}
+                        type="button"
+                        onClick={openImportLibShortcut}
+                        title={
+                          isMs
+                            ? `Tekan untuk pintasan ke Import Lib (${inc.header})`
+                            : `Click for Import Lib shortcut (${inc.header})`
+                        }
+                        className={`px-1.5 py-0.5 rounded font-mono-code text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                          inc.installed
+                            ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30'
+                            : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 border border-amber-500/35'
+                        }`}
+                      >
+                        <span>{inc.header}</span>
+                        <span>{inc.installed ? '✓' : '!'}</span>
+                      </button>
+                    ))
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={openImportLibShortcut}
+                      className="text-[10.5px] text-slate-500 hover:text-teal-500 underline decoration-dotted cursor-pointer text-left"
+                    >
+                      {isMs
+                        ? `${installedLibs.length} library sedia — tekan di sini untuk Import Lib (.ZIP / .h)`
+                        : `${installedLibs.length} libraries ready — click here to Import Lib (.ZIP / .h)`}
                     </button>
                   )}
                 </div>

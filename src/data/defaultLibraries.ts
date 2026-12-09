@@ -250,7 +250,7 @@ export const DEFAULT_LIBRARIES: ArduinoLibrary[] = [
     simStatus: 'STUB',
     descriptionMs: 'Penghuraian dan serialisasi JSON cekap memori untuk IoT (Stub API).',
     descriptionEn: 'Memory-efficient JSON parsing and serialization for IoT (API Stub).',
-    installed: false,
+    installed: true,
     availableVersion: '7.2.1',
     sampleSnippet: '#include <ArduinoJson.h>',
   },
@@ -264,7 +264,7 @@ export const DEFAULT_LIBRARIES: ArduinoLibrary[] = [
     simStatus: 'STUB',
     descriptionMs: 'Kawalan jalur LED beralamat WS2812B/NeoPixel (Stub API tanpa pemasaan masa nyata).',
     descriptionEn: 'WS2812B/NeoPixel addressable LED control (API Stub without cycle-exact timing).',
-    installed: false,
+    installed: true,
     availableVersion: '3.7.8',
     sampleSnippet: '#include <FastLED.h>',
   },
@@ -539,7 +539,16 @@ export async function parseLibraryZip(file: File): Promise<ArduinoLibrary> {
     const base = rel.split('/').pop() ?? rel;
     if (/\.(h|hpp|cpp|c)$/i.test(base)) {
       const content = await item.contentPromise();
-      const cleanedRel = rel.replace(/^src\//i, '');
+      let cleanedRel = rel.replace(/^src\//i, '');
+      // Prevent creating an unsupported top-level 'arch/' folder required to be absent by arduino-cli
+      if (/^arch\//i.test(cleanedRel)) {
+        const avrMatch = /^arch\/avr\/(.+)$/i.exec(cleanedRel);
+        if (avrMatch) {
+          cleanedRel = avrMatch[1];
+        } else {
+          cleanedRel = `legacy_arch/${cleanedRel.replace(/^arch\//i, '')}`;
+        }
+      }
       const key = cleanedRel.toLowerCase();
       if (!seenFilePaths.has(key)) {
         seenFilePaths.add(key);

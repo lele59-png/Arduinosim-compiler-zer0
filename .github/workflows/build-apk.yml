@@ -371,6 +371,105 @@ jobs:
           rm -rf build/tmp-arduino-downloads build/tmp-arduino-user build/bin/arduino-data/staging build/bin/arduino-data/tmp
           du -sh build/bin/arduino-data
 
+      - name: Pasang sedia semua library Arduino dalam installer Windows (.exe)
+        run: |
+          WIN_ROOT="$(pwd -W)"
+          export ARDUINO_DIRECTORIES_DATA="${WIN_ROOT}/build/bin/arduino-data"
+          export ARDUINO_DIRECTORIES_DOWNLOADS="${WIN_ROOT}/build/tmp-arduino-lib-downloads"
+          export ARDUINO_DIRECTORIES_USER="${WIN_ROOT}/build/tmp-arduino-lib-user"
+          mkdir -p build/bin/bundled-libraries build/tmp-arduino-lib-downloads build/tmp-arduino-lib-user
+
+          ./build/bin/arduino-cli.exe config init --overwrite
+          ./build/bin/arduino-cli.exe lib update-index
+
+          ESSENTIAL_LIBS=(
+            "Servo"
+            "LiquidCrystal"
+            "LiquidCrystal I2C"
+            "Adafruit GFX Library"
+            "Adafruit BusIO"
+            "Adafruit Unified Sensor"
+            "Adafruit SSD1306"
+            "Adafruit ILI9341"
+            "Adafruit ST7735 and ST7789 Library"
+            "TFT_eSPI"
+            "U8g2"
+            "DHT sensor library"
+            "NewPing"
+            "MFRC522"
+            "Keypad"
+            "IRremote"
+            "PubSubClient"
+            "ArduinoJson"
+            "FastLED"
+            "Adafruit BME280 Library"
+            "Adafruit NeoPixel"
+            "Adafruit MPU6050"
+            "LedControl"
+            "TM1637"
+            "OneWire"
+            "DallasTemperature"
+            "RTClib"
+            "BH1750"
+            "SD"
+            "TinyGPSPlus"
+            "Encoder"
+          )
+
+          EXTRA_LIBS=(
+            "Adafruit BMP280 Library"
+            "Adafruit SHT31 Library"
+            "Adafruit_VL53L0X"
+            "AccelStepper"
+            "HX711 Arduino Library"
+            "NTPClient"
+            "ESP32Servo"
+          )
+
+          if ! ./build/bin/arduino-cli.exe lib install "${ESSENTIAL_LIBS[@]}"; then
+            echo "Pemasangan kelompok terhalang — memasang satu demi satu..."
+            for LIB in "${ESSENTIAL_LIBS[@]}"; do
+              ./build/bin/arduino-cli.exe lib install "$LIB" || {
+                sleep 3
+                ./build/bin/arduino-cli.exe lib install "$LIB"
+              }
+            done
+          fi
+
+          for LIB in "${EXTRA_LIBS[@]}"; do
+            ./build/bin/arduino-cli.exe lib install "$LIB" || echo "Amaran: library opsyen '$LIB' dilangkau."
+          done
+
+          if [ -d build/tmp-arduino-lib-user/libraries ]; then
+            cp -rf build/tmp-arduino-lib-user/libraries/* build/bin/bundled-libraries/
+          fi
+
+          # Buang folder lama 'arch' (tidak disokong arduino-cli) & folder dokumentasi/ujian supaya saiz installer kekal ringan
+          rm -rf build/bin/bundled-libraries/arch build/bin/bundled-libraries/ARCH
+          find build/bin/bundled-libraries -mindepth 2 -maxdepth 3 -type d \( -iname "arch" -o -iname ".git" -o -iname ".github" -o -iname "docs" -o -iname "doc" -o -iname "test" -o -iname "tests" -o -iname "extras" \) -exec rm -rf {} + 2>/dev/null || true
+
+          LIB_COUNT=$(find build/bin/bundled-libraries -mindepth 1 -maxdepth 1 -type d | wc -l)
+          echo "Jumlah library terbina dalam .exe: $LIB_COUNT"
+          [ "${LIB_COUNT:-0}" -ge 25 ] || { echo "GAGAL: bilangan library terbina terlalu sedikit ($LIB_COUNT)."; exit 1; }
+          ls -1 build/bin/bundled-libraries
+
+          # Ujian compile CI dengan semua library terbina untuk pastikan tiada ralat "'arch' folder is no longer supported"
+          mkdir -p build/tmp-smoke/SmokeTest
+          cat << 'EOF' > build/tmp-smoke/SmokeTest/SmokeTest.ino
+          #include <Servo.h>
+          #include <DHT.h>
+          #include <Adafruit_GFX.h>
+          #include <Adafruit_SSD1306.h>
+          #include <LiquidCrystal_I2C.h>
+          #include <ArduinoJson.h>
+          void setup() { Serial.begin(9600); }
+          void loop() {}
+          EOF
+          ./build/bin/arduino-cli.exe compile --fqbn arduino:avr:uno --libraries "${WIN_ROOT}/build/bin/bundled-libraries" "${WIN_ROOT}/build/tmp-smoke/SmokeTest"
+
+          rm -rf build/tmp-arduino-lib-downloads build/tmp-arduino-lib-user build/tmp-smoke
+          du -sh build/bin/bundled-libraries
+
       - name: Bundel Ollama offline + model pemula ringan (<2GB had NSIS) dalam installer Windows
         run: |
           mkdir -p build/bin build/bin/ollama-models

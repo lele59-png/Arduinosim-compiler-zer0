@@ -469,17 +469,22 @@ function loadSavedLibraries(): ArduinoLibrary[] {
     const raw = localStorage.getItem(STORAGE_LIBS_KEY);
     if (!raw) return DEFAULT_LIBRARIES;
     const saved = JSON.parse(raw) as ArduinoLibrary[];
+    const preinstalledMigratedKey = 'arduinosim_libs_all_preinstalled_v1';
+    const needsPreinstallMigration = !localStorage.getItem(preinstalledMigratedKey);
     const merged = DEFAULT_LIBRARIES.map((def) => {
       const match = saved.find((s) => s.id === def.id);
       return match
         ? {
             ...def,
-            installed: match.installed,
-            version: match.version,
+            installed: needsPreinstallMigration ? true : match.installed,
+            version: match.version || def.version,
             files: match.files ?? def.files,
           }
         : def;
     });
+    if (needsPreinstallMigration) {
+      localStorage.setItem(preinstalledMigratedKey, '1');
+    }
     const customOnly = saved
       .filter((s) => !DEFAULT_LIBRARIES.some((d) => d.id === s.id))
       .map((s) => ({
@@ -1162,20 +1167,41 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     void loadSavedLibrariesFromStorageFolders().then((diskLibs) => {
       if (!diskLibs || diskLibs.length === 0) return;
+      const normName = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, '');
       setState((s) => {
-        const byName = new Map(s.libraries.map((l) => [l.name.toLowerCase(), l]));
+        const updated = s.libraries.map((lib) => {
+          const libSlug = normName(lib.name);
+          const matchedDisk = diskLibs.find(
+            (dl) =>
+              normName(dl.name) === libSlug ||
+              dl.headers.some((dh) => matchesLibraryHeader(lib.headers, dh))
+          );
+          if (!matchedDisk) return lib;
+          return {
+            ...lib,
+            installed: true,
+            version: matchedDisk.version || lib.version,
+            folderPath: matchedDisk.folderPath || lib.folderPath,
+            ...(matchedDisk.files && matchedDisk.files.length > 0 ? { files: matchedDisk.files } : {}),
+          };
+        });
         const additions: ArduinoLibrary[] = [];
         for (const dl of diskLibs) {
-          if (!byName.has(dl.name.toLowerCase())) {
+          const dlSlug = normName(dl.name);
+          const alreadyExists = updated.some(
+            (lib) =>
+              normName(lib.name) === dlSlug ||
+              dl.headers.some((dh) => matchesLibraryHeader(lib.headers, dh))
+          );
+          if (!alreadyExists) {
             additions.push({
               ...dl,
-              simStatus: dl.files && dl.files.length > 0 ? 'SIMULATED' : dl.simStatus,
+              simStatus: dl.files && dl.files.length > 0 ? 'SIMULATED' : dl.simStatus || 'SIMULATED',
               installed: true,
             });
           }
         }
-        if (additions.length === 0) return s;
-        return { ...s, libraries: [...additions, ...s.libraries] };
+        return { ...s, libraries: [...additions, ...updated] };
       });
     });
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {

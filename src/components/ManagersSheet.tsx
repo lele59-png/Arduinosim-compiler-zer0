@@ -951,6 +951,11 @@ export const ManagersSheet: React.FC = () => {
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold text-sm">{lib.name}</span>
                             <span className="text-[11px] font-mono-code text-slate-500">v{lib.version}</span>
+                            {lib.installed && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[10px] font-semibold">
+                                {isMs ? 'Terpasang' : 'Installed'}
+                              </span>
+                            )}
                             {inUse && (
                               <span className="px-1.5 py-0.5 rounded bg-teal-600 text-white text-[10px] font-mono-code">
                                 IN USE

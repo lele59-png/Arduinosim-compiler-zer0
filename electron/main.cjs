@@ -28,6 +28,289 @@ function getBundledArduinoDataDir() {
   return path.join(process.resourcesPath || '', 'bin', 'arduino-data');
 }
 
+function getBundledLibrariesDir() {
+  const exeDir = app.isPackaged ? path.dirname(process.execPath) : '';
+  const candidates = [
+    path.join(process.resourcesPath || '', 'bin', 'bundled-libraries'),
+    exeDir ? path.join(exeDir, 'resources', 'bin', 'bundled-libraries') : '',
+    exeDir ? path.join(exeDir, 'bundled-libraries') : '',
+    path.join(__dirname, '..', 'build', 'bin', 'bundled-libraries'),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+        return dir;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return '';
+}
+
+const BUNDLED_LIBS_SEED_MARKER = '.seeded-bundled-libs-v1';
+let activeLibsSeedPromise = null;
+
+function hasAnyCodeFilesOutsideArch(dirPath) {
+  try {
+    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    for (const ent of entries) {
+      if (ent.isDirectory()) {
+        if (/^arch$/i.test(ent.name) || /^(?:extras|docs?|tests?|\.git)$/i.test(ent.name)) continue;
+        if (/^src$/i.test(ent.name)) {
+          const srcEntries = fs.readdirSync(path.join(dirPath, ent.name));
+          if (srcEntries.some((f) => /\.(h|hpp|cpp|c)$/i.test(f))) return true;
+        }
+      } else if (ent.isFile() && /\.(h|hpp|cpp|c)$/i.test(ent.name)) {
+        return true;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+function copyDirContentsRecursiveSync(srcDir, dstDir) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const src = path.join(srcDir, ent.name);
+    const dst = path.join(dstDir, ent.name);
+    if (ent.isDirectory()) {
+      copyDirContentsRecursiveSync(src, dst);
+    } else if (ent.isFile() && !fs.existsSync(dst)) {
+      fs.copyFileSync(src, dst);
+    }
+  }
+}
+
+function removeOrQuarantineArchFolder(archPath, labelPrefix) {
+  try {
+    if (!fs.existsSync(archPath)) return false;
+    const quarantineDir = path.join(getManagedRootDir(), 'legacy-arch-quarantine');
+    fs.mkdirSync(quarantineDir, { recursive: true });
+    const dest = path.join(
+      quarantineDir,
+      `${String(labelPrefix || 'lib').replace(/[^a-zA-Z0-9_-]/g, '_')}_${Date.now()}`
+    );
+    try {
+      fs.renameSync(archPath, dest);
+    } catch {
+      fs.rmSync(archPath, { recursive: true, force: true });
+    }
+    if (fs.existsSync(archPath)) {
+      fs.rmSync(archPath, { recursive: true, force: true });
+    }
+    return true;
+  } catch {
+    try {
+      fs.rmSync(archPath, { recursive: true, force: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function sanitizeLegacyArchFoldersInDir(libsDir) {
+  let fixedCount = 0;
+  if (!libsDir || !fs.existsSync(libsDir)) return fixedCount;
+  try {
+    const topEntries = fs.readdirSync(libsDir, { withFileTypes: true });
+    for (const ent of topEntries) {
+      if (!ent.isDirectory()) continue;
+      const libPath = path.join(libsDir, ent.name);
+      // Direct <libsDir>/arch folder is invalid for arduino-cli
+      if (/^arch$/i.test(ent.name)) {
+        if (removeOrQuarantineArchFolder(libPath, 'root_arch')) fixedCount++;
+        continue;
+      }
+      try {
+        const subEntries = fs.readdirSync(libPath, { withFileTypes: true });
+        for (const sub of subEntries) {
+          if (!sub.isDirectory()) continue;
+          const subPath = path.join(libPath, sub.name);
+          if (/^arch$/i.test(sub.name)) {
+            // If this library had ALL its code only inside arch/<archName>, rescue avr/generic headers into src/
+            if (!hasAnyCodeFilesOutsideArch(libPath)) {
+              try {
+                const archSubDirs = fs
+                  .readdirSync(subPath, { withFileTypes: true })
+                  .filter((d) => d.isDirectory())
+                  .sort((a, b) => (/^avr$/i.test(a.name) ? -1 : /^avr$/i.test(b.name) ? 1 : a.name.localeCompare(b.name)));
+                if (archSubDirs.length > 0) {
+                  copyDirContentsRecursiveSync(
+                    path.join(subPath, archSubDirs[0].name),
+                    path.join(libPath, 'src')
+                  );
+                }
+              } catch {
+                // ignore rescue failure
+              }
+              const propsPath = path.join(libPath, 'library.properties');
+              if (!fs.existsSync(propsPath)) {
+                try {
+                  fs.writeFileSync(
+                    propsPath,
+                    `name=${ent.name}\nversion=1.0.0\nauthor=ArduinoSim\nmaintainer=ArduinoSim\nsentence=Auto-migrated library\nparagraph=Migrated legacy arch library\ncategory=Other\narchitectures=*\n`,
+                    'utf8'
+                  );
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            if (removeOrQuarantineArchFolder(subPath, ent.name)) fixedCount++;
+          } else if (!/^(?:src|examples?|extras|docs?|tests?|\.git)$/i.test(sub.name)) {
+            // Check 1 level deeper in case a wrapper folder held <Wrapper>/<Lib>/arch
+            try {
+              const nested = fs.readdirSync(subPath, { withFileTypes: true });
+              for (const n of nested) {
+                if (n.isDirectory() && /^arch$/i.test(n.name)) {
+                  if (removeOrQuarantineArchFolder(path.join(subPath, n.name), `${ent.name}_${sub.name}`)) {
+                    fixedCount++;
+                  }
+                }
+              }
+            } catch {
+              // ignore unreadable nested dir
+            }
+          }
+        }
+      } catch {
+        // ignore unreadable library folder
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return fixedCount;
+}
+
+function sanitizeAllLibraryRoots({ extraDirs = [], dataDir = '' } = {}) {
+  let fixed = 0;
+  const userLibsDir = path.join(getManagedRootDir(), 'arduino-user', 'libraries');
+  const targets = Array.from(
+    new Set([getArduinoSimLibrariesDir(), userLibsDir, ...extraDirs].filter(Boolean))
+  );
+  for (const dir of targets) {
+    fixed += sanitizeLegacyArchFoldersInDir(dir);
+  }
+  if (dataDir && fs.existsSync(path.join(dataDir, 'packages'))) {
+    try {
+      const pkgsDir = path.join(dataDir, 'packages');
+      for (const vendorEnt of fs.readdirSync(pkgsDir, { withFileTypes: true })) {
+        if (!vendorEnt.isDirectory()) continue;
+        const hwDir = path.join(pkgsDir, vendorEnt.name, 'hardware');
+        if (!fs.existsSync(hwDir)) continue;
+        for (const archEnt of fs.readdirSync(hwDir, { withFileTypes: true })) {
+          if (!archEnt.isDirectory()) continue;
+          const archDir = path.join(hwDir, archEnt.name);
+          for (const verEnt of fs.readdirSync(archDir, { withFileTypes: true })) {
+            if (!verEnt.isDirectory()) continue;
+            fixed += sanitizeLegacyArchFoldersInDir(path.join(archDir, verEnt.name, 'libraries'));
+          }
+        }
+      }
+    } catch {
+      // ignore package scan error
+    }
+  }
+  return fixed;
+}
+
+async function syncBundledLibrariesToUserDir(onProgress) {
+  if (activeLibsSeedPromise) {
+    return activeLibsSeedPromise;
+  }
+  activeLibsSeedPromise = (async () => {
+    const destLibsDir = getArduinoSimLibrariesDir();
+    const bundledLibsDir = getBundledLibrariesDir();
+    if (!bundledLibsDir) {
+      sanitizeLegacyArchFoldersInDir(destLibsDir);
+      return false;
+    }
+
+    let bundledFolders = [];
+    try {
+      bundledFolders = fs
+        .readdirSync(bundledLibsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && !/^arch$/i.test(d.name))
+        .map((d) => d.name);
+    } catch {
+      bundledFolders = [];
+    }
+
+    if (bundledFolders.length === 0) {
+      sanitizeLegacyArchFoldersInDir(destLibsDir);
+      return false;
+    }
+
+    const appVer = typeof app.getVersion === 'function' ? app.getVersion() : '1.0.0';
+    const markerDir = getManagedRootDir();
+    fs.mkdirSync(markerDir, { recursive: true });
+    const markerPath = path.join(markerDir, BUNDLED_LIBS_SEED_MARKER);
+
+    let seededAlready = false;
+    if (fs.existsSync(markerPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+        const allPresent = bundledFolders.every((fn) => fs.existsSync(path.join(destLibsDir, fn)));
+        if (parsed?.appVersion === appVer && allPresent) {
+          seededAlready = true;
+        }
+      } catch {
+        seededAlready = false;
+      }
+    }
+
+    if (!seededAlready) {
+      const missingFolders = bundledFolders.filter((fn) => !fs.existsSync(path.join(destLibsDir, fn)));
+      const foldersToSync = missingFolders.length > 0 ? missingFolders : bundledFolders;
+      if (foldersToSync.length > 0) {
+        onProgress?.(`Menyediakan ${foldersToSync.length} library terbina dalam .exe...`);
+      }
+      for (const fn of foldersToSync) {
+        const srcFolder = path.join(bundledLibsDir, fn);
+        const dstFolder = path.join(destLibsDir, fn);
+        // Never overwrite user's custom-edited library folder that already has .arduinosim.lib.json
+        if (fs.existsSync(path.join(dstFolder, '.arduinosim.lib.json'))) {
+          continue;
+        }
+        try {
+          fs.cpSync(srcFolder, dstFolder, { recursive: true, force: true });
+        } catch {
+          if (process.platform === 'win32') {
+            await new Promise((resolve) => {
+              execFile(
+                'robocopy.exe',
+                [srcFolder, dstFolder, '/E', '/MT:8', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
+                { timeout: 60000 },
+                () => resolve(true)
+              );
+            });
+          }
+        }
+      }
+      try {
+        fs.writeFileSync(
+          markerPath,
+          JSON.stringify({ appVersion: appVer, count: bundledFolders.length, updatedAt: Date.now() }),
+          'utf8'
+        );
+      } catch {
+        // ignore marker write failure
+      }
+    }
+
+    sanitizeLegacyArchFoldersInDir(destLibsDir);
+    return true;
+  })().finally(() => {
+    activeLibsSeedPromise = null;
+  });
+  return activeLibsSeedPromise;
+}
+
 function getManagedRootDir() {
   const base = process.env.LOCALAPPDATA || app.getPath('userData');
   return path.join(base, 'ArduinoSimDroid');
@@ -139,8 +422,10 @@ async function resolveSpaceFreeDir(preferredDir, publicFallbackSubdir) {
   return shortDir;
 }
 
-async function resolveSafeLibrariesDir() {
+async function resolveSafeLibrariesDir(onProgress) {
+  await syncBundledLibrariesToUserDir(onProgress);
   const libsDir = getArduinoSimLibrariesDir();
+  sanitizeLegacyArchFoldersInDir(libsDir);
   let hasEntries = false;
   try {
     hasEntries = fs.readdirSync(libsDir).length > 0;
@@ -1097,6 +1382,12 @@ function formatReadableArduinoCliStderr(rawStderr, { fqbn, port, missingCore } =
   const joined = lines.join('\n');
   const translatedNotices = [];
 
+  if (/['"]?arch['"]?\s+folder is no longer supported/i.test(joined)) {
+    translatedNotices.push(
+      '[Struktur Library Lama ("arch")] Terdapat folder "arch" lama di dalam salah satu folder library yang tidak lagi disokong oleh arduino-cli.\nCadangan: Aplikasi cuba membaiki struktur ini secara automatik. Klik Compile semula; jika masih berlaku, buang atau kemas kini library lama di Documents\\ArduinoSim Droid\\libraries.'
+    );
+  }
+
   if (/unknown flag|flag provided but not defined|has been deprecated|deprecated/i.test(joined)) {
     translatedNotices.push(
       '[Flag CLI Lapuk / Tidak Disokong] Terdapat flag arduino-cli yang lapuk (deprecated) atau tidak serasi dengan versi CLI pada PC anda.\nCadangan: Kemas kini arduino-cli ke versi terkini atau cuba compile semula supaya aplikasi menyesuaikan argumen automatik.'
@@ -1298,8 +1589,10 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
   const [safeRoot, dataDir, libsDir] = await Promise.all([
     resolveSpaceFreeDir(getManagedRootDir(), 'root'),
     resolveArduinoCliDataDir({ requireWrite: true, onProgress }),
-    resolveSafeLibrariesDir(),
+    resolveSafeLibrariesDir(onProgress),
   ]);
+
+  sanitizeAllLibraryRoots({ extraDirs: [libsDir] });
 
   const cacheRoot = path.join(safeRoot, 'build-cache');
   const coreCacheDir = path.join(cacheRoot, 'core-cache', fqbnSlug);
@@ -1318,7 +1611,7 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
     hadCoreCache = false;
   }
 
-  const libsFingerprint = getLibrariesFingerprint(libsDir);
+  let libsFingerprint = getLibrariesFingerprint(libsDir);
   const sketchHash = computeSketchCacheKey(targetFqbn, files, libsFingerprint);
   const baseEnv = await buildArduinoCliEnv(dataDir);
   const env = { ...baseEnv, NO_COLOR: '1', ARDUINO_BUILD_CACHE_PATH: coreCacheDir };
@@ -1481,6 +1774,20 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
   }
 
   let staleWiped = false;
+  if (!proc.ok && /['"]?arch['"]?\s+folder is no longer supported/i.test(String(proc.stderr || ''))) {
+    onProgress?.("Mengesan folder 'arch' lama dalam library — membaiki automatik & mengompil semula...");
+    sanitizeAllLibraryRoots({ extraDirs: [libsDir], dataDir });
+    compiledArtifactCache.clear();
+    const buildLibsDir = path.join(buildDir, 'libraries');
+    if (fs.existsSync(buildLibsDir)) {
+      fs.rmSync(buildLibsDir, { recursive: true, force: true });
+    }
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.mkdirSync(outDir, { recursive: true });
+    libsFingerprint = getLibrariesFingerprint(libsDir);
+    proc = await runSpawnStream(bin, buildArgs(), { timeout: 600000, env }, onProgress);
+  }
+
   if (!proc.ok && hadExistingCache && isStaleBuildCacheError(proc.stderr)) {
     staleWiped = true;
     onProgress?.('Membersihkan cache binaan lama & mengompil semula...');
@@ -1719,8 +2026,51 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('fs:list-libraries', async () => {
+    await syncBundledLibrariesToUserDir();
     const libsDir = getArduinoSimLibrariesDir();
+    sanitizeLegacyArchFoldersInDir(libsDir);
     const out = [];
+    const parseProps = (propsPath) => {
+      try {
+        if (!fs.existsSync(propsPath)) return null;
+        const txt = fs.readFileSync(propsPath, 'utf8');
+        const getVal = (key) => {
+          const m = new RegExp(`^${key}\\s*=\\s*(.+)$`, 'mi').exec(txt);
+          return m ? m[1].trim() : null;
+        };
+        const rawIncludes = getVal('includes');
+        return {
+          name: getVal('name'),
+          version: getVal('version'),
+          author: getVal('author') || getVal('maintainer'),
+          category: getVal('category'),
+          description: getVal('sentence') || getVal('paragraph'),
+          includes: rawIncludes
+            ? rawIncludes
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : [],
+        };
+      } catch {
+        return null;
+      }
+    };
+    const collectHeadersFromDir = (dirPath) => {
+      const found = [];
+      try {
+        for (const fn of fs.readdirSync(dirPath)) {
+          const fp = path.join(dirPath, fn);
+          if (fs.statSync(fp).isFile() && /\.(h|hpp)$/i.test(fn)) {
+            found.push(fn);
+          }
+        }
+      } catch {
+        // ignore
+      }
+      return found;
+    };
+
     try {
       const entries = fs.readdirSync(libsDir, { withFileTypes: true });
       for (const ent of entries) {
@@ -1731,40 +2081,48 @@ function registerIpcHandlers() {
           try {
             const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
             if (parsed && parsed.name) {
-              out.push({ ...parsed, folderPath: folder });
+              out.push({ ...parsed, installed: true, folderPath: folder });
               continue;
             }
           } catch {
-            // fall through to folder file scan
+            // fall through to library.properties / header scan
           }
         }
         try {
-          const files = [];
-          const headers = [];
+          const props = parseProps(path.join(folder, 'library.properties'));
+          const rootFiles = [];
+          const rootHeaders = [];
           for (const fn of fs.readdirSync(folder)) {
             const fp = path.join(folder, fn);
             if (!fs.statSync(fp).isFile()) continue;
             if (/\.(h|hpp|cpp|c)$/i.test(fn) || fn === 'library.properties') {
-              const content = fs.readFileSync(fp, 'utf8');
-              files.push({ name: fn, content });
-              if (/\.(h|hpp)$/i.test(fn)) headers.push(fn);
+              if (!props) {
+                rootFiles.push({ name: fn, content: fs.readFileSync(fp, 'utf8') });
+              }
+              if (/\.(h|hpp)$/i.test(fn)) rootHeaders.push(fn);
             }
           }
-          if (headers.length > 0) {
+          const srcDir = path.join(folder, 'src');
+          const srcHeaders = fs.existsSync(srcDir) ? collectHeadersFromDir(srcDir) : [];
+          const headers = Array.from(
+            new Set([...(props?.includes || []), ...rootHeaders, ...srcHeaders].filter(Boolean))
+          );
+          if (headers.length > 0 || props?.name) {
+            const displayName = props?.name || ent.name;
             out.push({
-              id: `custom_${ent.name.toLowerCase()}`,
-              name: ent.name,
-              version: '1.0.0',
-              author: 'Custom',
-              category: 'Custom',
-              headers,
+              id: `bundled_${ent.name.toLowerCase()}`,
+              name: displayName,
+              version: props?.version || '1.0.0',
+              author: props?.author || 'Arduino',
+              category: props?.category || 'Other',
+              headers: headers.length > 0 ? headers : [`${ent.name}.h`],
               simStatus: 'SIMULATED',
-              descriptionMs: `Library tersuai dalam folder ${ent.name}`,
-              descriptionEn: `Custom library in folder ${ent.name}`,
+              descriptionMs: props?.description || `Library ${displayName} terpasang dalam ${ent.name}`,
+              descriptionEn: props?.description || `Library ${displayName} installed in ${ent.name}`,
               installed: true,
-              isCustomCreated: true,
+              isCustomCreated: !props,
               folderPath: folder,
-              files,
+              ...(rootFiles.length > 0 ? { files: rootFiles } : {}),
             });
           }
         } catch {
@@ -1779,20 +2137,25 @@ function registerIpcHandlers() {
 
   ipcMain.handle('fs:write-library', async (_ev, payload) => {
     const libsDir = getArduinoSimLibrariesDir();
-    const rawSlug = String(payload?.folderName || payload?.lib?.name || 'CustomLib')
-      .replace(/[^a-zA-Z0-9_-]/g, '_')
-      .replace(/^_+|_+$/g, '') || 'CustomLib';
+    const rawSlug =
+      String(payload?.folderName || payload?.lib?.name || 'CustomLib')
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .replace(/^_+|_+$/g, '') || 'CustomLib';
     const libDir = path.join(libsDir, rawSlug);
     fs.mkdirSync(libDir, { recursive: true });
     const lib = payload?.lib || {};
     const files = Array.isArray(lib.files) ? lib.files : [];
     for (const f of files) {
-      const relParts = String(f.name || 'lib.h')
+      let relParts = String(f.name || 'lib.h')
         .replace(/\\/g, '/')
         .split('/')
         .map((p) => p.trim())
         .filter((p) => p && p !== '.' && p !== '..');
       if (relParts.length === 0) continue;
+      // Never write a top-level 'arch' subfolder inside a library (arduino-cli rejects legacy 'arch' folders)
+      if (/^arch$/i.test(relParts[0])) {
+        relParts = ['extras', 'legacy_arch', ...relParts.slice(1)];
+      }
       const destPath = path.join(libDir, ...relParts);
       fs.mkdirSync(path.dirname(destPath), { recursive: true });
       fs.writeFileSync(destPath, String(f.content ?? ''), 'utf8');
@@ -1811,6 +2174,7 @@ function registerIpcHandlers() {
       ].join('\n');
       fs.writeFileSync(path.join(libDir, 'library.properties'), props, 'utf8');
     }
+    sanitizeLegacyArchFoldersInDir(libsDir);
     const metaToSave = { ...lib, folderPath: libDir };
     fs.writeFileSync(
       path.join(libDir, '.arduinosim.lib.json'),
@@ -3758,6 +4122,11 @@ function registerOllamaIpcHandlers() {
 app.whenReady().then(() => {
   registerIpcHandlers();
   createWindow();
+  // Seed bundled libraries & sanitize any legacy 'arch' folders immediately on launch
+  setTimeout(() => {
+    void syncBundledLibrariesToUserDir();
+    sanitizeAllLibraryRoots();
+  }, 150);
   // Seed bundled cores (arduino:avr / esp32:esp32) into space-free writable AppData in background immediately
   setTimeout(() => {
     const bundled = getBundledArduinoDataDir();
