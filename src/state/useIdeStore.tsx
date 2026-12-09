@@ -13,7 +13,11 @@ import {
   compileArduinoSketch,
   type CompiledProgramPayload,
 } from '../compiler/arduinoCompiler';
-import { checkLatestRelease, INSTALLED_VERSION_NAME } from '../data/appUpdateChecker';
+import {
+  checkLatestRelease,
+  INSTALLED_VERSION_NAME,
+  normalizeRepoSlug,
+} from '../data/appUpdateChecker';
 import {
   ANDROID_LIBRARIES_PATH,
   ANDROID_STORAGE_PATH,
@@ -120,6 +124,7 @@ import {
   type BreadboardColor,
   type BuildCacheStats,
   type BuiltInExample,
+  type BusTrafficFrame,
   type CircuitNote,
   type CompileResult,
   type ComponentDefinition,
@@ -133,6 +138,7 @@ import {
   type HardwareUploadUiState,
   type LanguageCode,
   type LayoutMode,
+  type LogicTransitionEvent,
   type MainMenuSection,
   type OscilloscopeSample,
   type PendingUnsavedAction,
@@ -237,6 +243,7 @@ export interface IdeState {
   showComponentLabels: boolean;
   fontSize: number;
   layoutMode: LayoutMode;
+  simZoomPct: number;
   buzzerAudio: boolean;
   autoSaveEnabled: boolean;
   autoSaveIntervalSec: number;
@@ -249,6 +256,8 @@ export interface IdeState {
   showKeyboardShortcuts: boolean;
   showThemeCustomizer: boolean;
   showHardwareUpload: boolean;
+  showHexInspector: boolean;
+  showExportConfig: boolean;
   showOllamaAssistant: boolean;
   ollamaEnabled: boolean;
 
@@ -294,6 +303,8 @@ export interface IdeState {
   usbMonitorStatus: string | null;
 
   oscilloscopeSamples: OscilloscopeSample[];
+  logicTransitions: LogicTransitionEvent[];
+  busTraffic: BusTrafficFrame[];
   wireless: WirelessSimState;
   hardware: HardwareUploadUiState;
 
@@ -542,6 +553,8 @@ export interface IdeContextValue {
   setShowKeyboardShortcuts: (show: boolean) => void;
   setShowThemeCustomizer: (show: boolean) => void;
   setShowHardwareUpload: (show: boolean) => void;
+  setShowHexInspector: (show: boolean) => void;
+  setShowExportConfig: (show: boolean) => void;
   setShowOllamaAssistant: (show: boolean) => void;
   ollamaStatus: OllamaStatus | null;
   ollamaPowerBusy: boolean;
@@ -634,6 +647,8 @@ export interface IdeContextValue {
   resetUsbSerialBoard: () => Promise<void>;
   clearSerial: () => void;
   sendSerialText: (text: string) => void;
+  clearBusTraffic: () => void;
+  appendBusTrafficFrame: (frame: Omit<BusTrafficFrame, 'id'>) => void;
 
   triggerVirtualWirelessRx: (protocol: WirelessPacket['protocol'], topicOrPeer: string, payload: string) => void;
   clearWirelessPackets: () => void;
@@ -703,11 +718,13 @@ export interface IdeContextValue {
   toggleComponentLabels: () => void;
   setFontSize: (size: number) => void;
   setLayoutMode: (mode: LayoutMode) => void;
+  setSimZoomPct: (pct: number) => void;
+  applyHeaderZoom: (action: 'IN' | 'OUT' | 'RESET' | 'SET', pct?: number) => void;
   setBuzzerAudio: (enabled: boolean) => void;
   setAutoSaveEnabled: (enabled: boolean) => void;
   setAutoSaveIntervalSec: (seconds: number) => void;
   setGithubRepo: (repo: string) => void;
-  checkForAppUpdates: (repoOverride?: string) => Promise<void>;
+  checkForAppUpdates: (repoOverride?: string, opts?: { silent?: boolean }) => Promise<void>;
 
   connectGithub: (token: string, remember: boolean) => Promise<boolean>;
   disconnectGithub: () => void;
@@ -816,6 +833,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showComponentLabels: initialPrefs.showComponentLabels ?? true,
     fontSize: initialPrefs.fontSize ?? 14,
     layoutMode: initialPrefs.layoutMode ?? 'AUTO',
+    simZoomPct: 100,
     buzzerAudio: initialPrefs.buzzerAudio ?? true,
     autoSaveEnabled: initialPrefs.autoSaveEnabled ?? true,
     autoSaveIntervalSec: initialPrefs.autoSaveIntervalSec ?? 15,
@@ -828,6 +846,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showKeyboardShortcuts: false,
     showThemeCustomizer: false,
     showHardwareUpload: false,
+    showHexInspector: false,
+    showExportConfig: false,
     showOllamaAssistant: false,
     ollamaEnabled: (() => {
       try {
@@ -882,6 +902,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     usbMonitorStatus: null,
 
     oscilloscopeSamples: [],
+    logicTransitions: [],
+    busTraffic: [],
     wireless: { ...INITIAL_WIRELESS_STATE },
     hardware: {
       connectedPortLabel: null,
@@ -955,6 +977,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     result: null,
   });
   const buildCacheSessionRef = useRef<{ hits: number; misses: number }>({ hits: 0, misses: 0 });
+  const updateCheckInFlightRef = useRef<Promise<void> | null>(null);
 
   const recordBuildCacheStats = useCallback(
     (
@@ -1156,13 +1179,25 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     });
     if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-      void checkLatestRelease(stateRef.current.githubRepo)
-        .then((info) => {
-          setState((s) => ({ ...s, updateInfo: info }));
+      if (!updateCheckInFlightRef.current) {
+        setState((s) => ({ ...s, updateChecking: true, updateError: null }));
+        const p = checkLatestRelease(stateRef.current.githubRepo, {
+          token: stateRef.current.githubAuth.token,
         })
-        .catch(() => {
-          // ignore offline / unpublished release errors on startup
-        });
+          .then((info) => {
+            setState((s) => ({ ...s, updateChecking: false, updateInfo: info, updateError: null }));
+          })
+          .catch(() => {
+            // ignore offline / unpublished release errors on startup
+            setState((s) => ({ ...s, updateChecking: false }));
+          })
+          .finally(() => {
+            if (updateCheckInFlightRef.current === p) {
+              updateCheckInFlightRef.current = null;
+            }
+          });
+        updateCheckInFlightRef.current = p;
+      }
     }
   }, []);
 
@@ -1719,15 +1754,27 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           voltages[pin] = st.digitalOut ? board.voltage : 0;
         }
       }
-      for (const aPin of board.analogPins.slice(0, 4)) {
+      for (const aPin of board.analogPins.slice(0, 8)) {
         const inv = nl.getBoardPinInputVoltage(aPin);
         if (inv !== null) voltages[aPin] = inv;
+      }
+      for (const dPin of board.digitalPins) {
+        if (voltages[dPin] === undefined) {
+          const inv = nl.getBoardPinInputVoltage(dPin);
+          if (inv !== null) voltages[dPin] = inv;
+        }
       }
 
       const sample: OscilloscopeSample = {
         timeMs: vm.simTimeMs,
         voltages,
       };
+      const newLogic = vm.consumeLogicTransitions();
+      const rawBus = vm.consumeBusTraffic();
+      const newBus: BusTrafficFrame[] = rawBus.map((b, idx) => ({
+        ...b,
+        id: `bus_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+      }));
 
       setState((s) => ({
         ...s,
@@ -1737,7 +1784,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         simTimeMs: vm.simTimeMs,
         activeSimLine: vm.currentLine,
         simRunning: vm.running,
-        oscilloscopeSamples: [...s.oscilloscopeSamples.slice(-119), sample],
+        oscilloscopeSamples: [...s.oscilloscopeSamples.slice(-239), sample],
+        logicTransitions:
+          newLogic.length > 0
+            ? [...s.logicTransitions, ...newLogic].slice(-1000)
+            : s.logicTransitions,
+        busTraffic:
+          newBus.length > 0
+            ? [...s.busTraffic, ...newBus].slice(-250)
+            : s.busTraffic,
       }));
 
       timer = window.setTimeout(stepFrame, 32);
@@ -1892,6 +1947,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       simPaused: false,
       simTimeMs: 0,
       oscilloscopeSamples: [],
+      logicTransitions: [],
+      busTraffic: [],
       wireless: { ...INITIAL_WIRELESS_STATE },
       serialTab: s.serialTab === 'COMPILE' ? 'MONITOR' : s.serialTab,
     }));
@@ -1943,6 +2000,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       vmRef.current = vm;
     }
     vm.stepOnce();
+    const rawTransitions = vm.consumeLogicTransitions();
+    const rawBus = vm.consumeBusTraffic();
+    const newBus: BusTrafficFrame[] = rawBus.map((b, idx) => ({
+      ...b,
+      id: `bus_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+    }));
     const cur = stateRef.current;
     const board = cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
     const { nl, updatedComps } = recomputeStaticNetlist(
@@ -1961,12 +2024,24 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       components: updatedComps,
       simTimeMs: vm!.simTimeMs,
       activeSimLine: vm!.currentLine,
+      logicTransitions:
+        rawTransitions.length > 0
+          ? [...s.logicTransitions, ...rawTransitions].slice(-1000)
+          : s.logicTransitions,
+      busTraffic:
+        newBus.length > 0 ? [...s.busTraffic, ...newBus].slice(-250) : s.busTraffic,
     }));
   }, [createVmAndBridge, recomputeStaticNetlist, verifyCode]);
 
   const resetSimulation = useCallback(() => {
     stopSimulation();
-    setState((s) => ({ ...s, serialLines: [], oscilloscopeSamples: [] }));
+    setState((s) => ({
+      ...s,
+      serialLines: [],
+      oscilloscopeSamples: [],
+      logicTransitions: [],
+      busTraffic: [],
+    }));
   }, [stopSimulation]);
 
   // Saving helpers
@@ -2142,6 +2217,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           compileResult: null,
           serialLines: [],
           oscilloscopeSamples: [],
+          logicTransitions: [],
+          busTraffic: [],
           wireless: { ...INITIAL_WIRELESS_STATE },
           hasUnsaved: false,
           activeScreen: 'IDE',
@@ -2184,6 +2261,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           compileResult: null,
           serialLines: [],
           oscilloscopeSamples: [],
+          logicTransitions: [],
+          busTraffic: [],
           wireless: { ...INITIAL_WIRELESS_STATE },
           hasUnsaved: false,
           currentSaveLocation: sk.saveLocation,
@@ -2216,6 +2295,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           compileResult: null,
           serialLines: [],
           oscilloscopeSamples: [],
+          logicTransitions: [],
+          busTraffic: [],
           wireless: { ...INITIAL_WIRELESS_STATE },
           hasUnsaved: true,
           activeScreen: 'IDE',
@@ -2808,6 +2889,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setShowThemeCustomizer: (show) =>
         setState((s) => ({ ...s, showThemeCustomizer: show })),
       setShowHardwareUpload: (show) => setState((s) => ({ ...s, showHardwareUpload: show })),
+      setShowHexInspector: (show) => setState((s) => ({ ...s, showHexInspector: show })),
+      setShowExportConfig: (show) => setState((s) => ({ ...s, showExportConfig: show })),
       setShowOllamaAssistant: (show) => setState((s) => ({ ...s, showOllamaAssistant: show })),
       ollamaStatus,
       ollamaPowerBusy,
@@ -3979,6 +4062,18 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           void writer.write(new TextEncoder().encode(text)).finally(() => writer.releaseLock());
         }
       },
+      clearBusTraffic: () => setState((s) => ({ ...s, busTraffic: [] })),
+      appendBusTrafficFrame: (frame) =>
+        setState((s) => ({
+          ...s,
+          busTraffic: [
+            ...s.busTraffic.slice(-249),
+            {
+              ...frame,
+              id: `bus_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            },
+          ],
+        })),
 
       triggerVirtualWirelessRx: (protocol, topicOrPeer, payload) => {
         handleWirelessEvent({
@@ -4906,6 +5001,30 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState((s) => ({ ...s, showComponentLabels: !s.showComponentLabels })),
       setFontSize: (fontSize) => setState((s) => ({ ...s, fontSize })),
       setLayoutMode: (layoutMode) => setState((s) => ({ ...s, layoutMode })),
+      setSimZoomPct: (pct) =>
+        setState((s) => {
+          const clamped = Math.max(25, Math.min(500, Math.round(pct)));
+          return s.simZoomPct === clamped ? s : { ...s, simZoomPct: clamped };
+        }),
+      applyHeaderZoom: (action, pct) => {
+        const cur = stateRef.current;
+        if (cur.paneView === 'CODE') {
+          let nextSize = cur.fontSize;
+          if (action === 'IN') nextSize = Math.min(22, cur.fontSize + 1);
+          else if (action === 'OUT') nextSize = Math.max(11, cur.fontSize - 1);
+          else if (action === 'RESET') nextSize = 14;
+          else if (action === 'SET' && typeof pct === 'number') {
+            nextSize = Math.max(11, Math.min(22, Math.round((14 * pct) / 100)));
+          }
+          setState((s) => ({ ...s, fontSize: nextSize }));
+          return;
+        }
+        window.dispatchEvent(
+          new CustomEvent('arduinosim:canvas-zoom', {
+            detail: { action, pct },
+          })
+        );
+      },
       setBuzzerAudio: (buzzerAudio) => setState((s) => ({ ...s, buzzerAudio })),
       setAutoSaveEnabled: (autoSaveEnabled) => setState((s) => ({ ...s, autoSaveEnabled })),
       setAutoSaveIntervalSec: (autoSaveIntervalSec) =>
@@ -4913,20 +5032,64 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...s,
           autoSaveIntervalSec: Math.max(5, Math.min(300, autoSaveIntervalSec)),
         })),
-      setGithubRepo: (githubRepo) => setState((s) => ({ ...s, githubRepo })),
-      checkForAppUpdates: async (repoOverride) => {
-        const repo = repoOverride ?? stateRef.current.githubRepo;
-        setState((s) => ({ ...s, updateChecking: true, updateError: null }));
-        try {
-          const info = await checkLatestRelease(repo);
-          setState((s) => ({ ...s, updateChecking: false, updateInfo: info }));
-        } catch (err) {
-          setState((s) => ({
-            ...s,
-            updateChecking: false,
-            updateError: err instanceof Error ? err.message : 'Gagal menyemak kemas kini.',
-          }));
+      setGithubRepo: (githubRepo) =>
+        setState((s) => ({ ...s, githubRepo: normalizeRepoSlug(githubRepo) })),
+      checkForAppUpdates: async (repoOverride, opts) => {
+        if (updateCheckInFlightRef.current) {
+          await updateCheckInFlightRef.current;
+          return;
         }
+        const rawRepo = repoOverride ?? stateRef.current.githubRepo;
+        const repo = normalizeRepoSlug(rawRepo);
+        const silent = Boolean(opts?.silent);
+        setState((s) => ({
+          ...s,
+          githubRepo: repo,
+          updateChecking: true,
+          updateError: null,
+        }));
+        let task: Promise<void> | null = null;
+        task = (async () => {
+          try {
+            const info = await checkLatestRelease(repo, {
+              token: stateRef.current.githubAuth.token,
+            });
+            setState((s) => {
+              const isMs = s.lang === 'ms';
+              const toast = silent
+                ? s.statusMessage
+                : info.hasUpdate
+                ? isMs
+                  ? `Kemas kini baharu ${info.latestTag} tersedia!`
+                  : `New update ${info.latestTag} available!`
+                : isMs
+                ? `Anda sudah menggunakan versi terkini (${info.latestTag}).`
+                : `You are on the latest version (${info.latestTag}).`;
+              return {
+                ...s,
+                updateChecking: false,
+                updateInfo: info,
+                updateError: null,
+                statusMessage: toast,
+              };
+            });
+          } catch (err) {
+            const msg =
+              err instanceof Error ? err.message : 'Gagal menyemak kemas kini.';
+            setState((s) => ({
+              ...s,
+              updateChecking: false,
+              updateError: msg,
+              statusMessage: silent ? s.statusMessage : msg,
+            }));
+          } finally {
+            if (updateCheckInFlightRef.current === task) {
+              updateCheckInFlightRef.current = null;
+            }
+          }
+        })();
+        updateCheckInFlightRef.current = task;
+        await task;
       },
 
       connectGithub: async (token, remember) => {

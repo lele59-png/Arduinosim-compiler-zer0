@@ -10,6 +10,7 @@ import {
   ClipboardPaste,
   CopyPlus,
   Crosshair,
+  FileJson,
   Grid3x3,
   Hand,
   LayoutGrid,
@@ -82,7 +83,7 @@ import {
 } from './componentArtworkCanvas';
 import { ComponentLibraryPane } from './ComponentLibraryPane';
 import { ComponentPropertiesModal } from './ComponentPropertiesModal';
-import { exportCircuitToPngFile } from './circuitPngExport';
+import { exportCircuitToPngFile, exportWiringDiagramJsonFile } from './circuitPngExport';
 import { SimulationTransportBar } from './SimulationTransportBar';
 import { SimulatorMoreMenu } from './SimulatorMoreMenu';
 
@@ -148,6 +149,7 @@ export const Simulator2DCanvas: React.FC = () => {
     selectedBoard,
     t,
     setSimViewMode,
+    setSimZoomPct,
     returnToMainWorkspace,
     toggleComponentLabels,
     addComponent,
@@ -176,6 +178,7 @@ export const Simulator2DCanvas: React.FC = () => {
     undoCircuit,
     redoCircuit,
     pushCircuitUndoSnapshot,
+    setShowExportConfig,
   } = useIde();
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -250,6 +253,7 @@ export const Simulator2DCanvas: React.FC = () => {
   const [svgTick, setSvgTick] = useState(0);
   const [isExportingPng, setIsExportingPng] = useState(false);
   const [pngExportSuccess, setPngExportSuccess] = useState(false);
+  const [jsonExportSuccess, setJsonExportSuccess] = useState(false);
   const [canScroll2dLeft, setCanScroll2dLeft] = useState(false);
   const [canScroll2dRight, setCanScroll2dRight] = useState(false);
   const toolbar2dRef = useRef<HTMLDivElement | null>(null);
@@ -511,6 +515,32 @@ export const Simulator2DCanvas: React.FC = () => {
     };
   }, [fitView]);
 
+  useEffect(() => {
+    setSimZoomPct(Math.round(zoom * 100));
+  }, [zoom, setSimZoomPct]);
+
+  useEffect(() => {
+    const onHeaderZoom = (e: Event) => {
+      const detail = (e as CustomEvent<{ action: 'IN' | 'OUT' | 'RESET' | 'SET'; pct?: number }>).detail;
+      if (!detail) return;
+      const cx = canvasSize.w / 2;
+      const cy = canvasSize.h / 2;
+      if (detail.action === 'IN') {
+        zoomAtScreenPoint(cx, cy, 1.18);
+      } else if (detail.action === 'OUT') {
+        zoomAtScreenPoint(cx, cy, 0.85);
+      } else if (detail.action === 'RESET') {
+        fitView(canvasSize.w, canvasSize.h, 1, true);
+      } else if (detail.action === 'SET' && typeof detail.pct === 'number') {
+        const targetZoom = Math.max(0.3, Math.min(5.0, detail.pct / 100));
+        const curZoom = Math.max(0.05, viewRef.current.zoom);
+        zoomAtScreenPoint(cx, cy, targetZoom / curZoom);
+      }
+    };
+    window.addEventListener('arduinosim:canvas-zoom', onHeaderZoom);
+    return () => window.removeEventListener('arduinosim:canvas-zoom', onHeaderZoom);
+  }, [canvasSize.w, canvasSize.h, fitView, zoomAtScreenPoint]);
+
   const screenToWorld = useCallback(
     (sx: number, sy: number): [number, number] => [(sx - pan.x) / zoom, (sy - pan.y) / zoom],
     [pan.x, pan.y, zoom]
@@ -634,6 +664,31 @@ export const Simulator2DCanvas: React.FC = () => {
     state.showComponentLabels,
     state.sketchName,
     state.theme,
+    state.wires,
+  ]);
+
+  const handleExportWiringJson = useCallback(() => {
+    exportWiringDiagramJsonFile({
+      sketchName: state.sketchName,
+      viewMode: 'VIEW_2D',
+      board: selectedBoard,
+      components: state.components,
+      definitions: state.definitions,
+      wires: state.wires,
+      notes: state.notes,
+      netlist: state.netlist,
+      breadboardColor: state.breadboardColor,
+    });
+    setJsonExportSuccess(true);
+    window.setTimeout(() => setJsonExportSuccess(false), 2000);
+  }, [
+    selectedBoard,
+    state.breadboardColor,
+    state.components,
+    state.definitions,
+    state.netlist,
+    state.notes,
+    state.sketchName,
     state.wires,
   ]);
 
@@ -2995,8 +3050,8 @@ export const Simulator2DCanvas: React.FC = () => {
             disabled={isExportingPng}
             title={
               isMs
-                ? 'Eksport litar breadboard semasa sebagai imej PNG'
-                : 'Export current breadboard circuit as PNG image'
+                ? 'Eksport litar breadboard semasa sebagai imej PNG resolusi tinggi'
+                : 'Export current 2D breadboard wiring diagram as high-resolution PNG'
             }
             className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
               pngExportSuccess
@@ -3010,6 +3065,40 @@ export const Simulator2DCanvas: React.FC = () => {
               <Camera className="w-3.5 h-3.5" />
             )}
             <span>{pngExportSuccess ? (isMs ? 'Dieksport' : 'Saved PNG') : 'PNG'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportWiringJson}
+            title={
+              isMs
+                ? 'Eksport rajah pendawaian breadboard semasa sebagai fail JSON'
+                : 'Export current breadboard wiring diagram as JSON file'
+            }
+            className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+              jsonExportSuccess
+                ? 'bg-emerald-500/20 border-emerald-500 text-emerald-600 dark:text-emerald-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-amber-500'
+            }`}
+          >
+            {jsonExportSuccess ? (
+              <Check className="w-3.5 h-3.5" />
+            ) : (
+              <FileJson className="w-3.5 h-3.5" />
+            )}
+            <span>{jsonExportSuccess ? (isMs ? 'Disimpan' : 'Saved') : 'JSON'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowExportConfig(true)}
+            title={
+              isMs
+                ? 'Konfigurasi Eksport Lanjutan (Resolusi PNG, DPI & Format JSON)'
+                : 'Advanced Export Config (PNG Resolution, DPI & JSON Format)'
+            }
+            aria-label={isMs ? 'Tetapan Eksport' : 'Export Settings'}
+            className="h-7 w-7 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-slate-600 dark:text-slate-300 hover:border-sky-500 hover:text-sky-500 flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
           </button>
           <SimulatorMoreMenu />
         </div>

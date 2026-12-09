@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Binary,
   BookOpen,
   Cable,
   Check,
@@ -30,6 +31,7 @@ export const HardwareUploadDialog: React.FC = () => {
     selectedBoard,
     t,
     setShowHardwareUpload,
+    setShowHexInspector,
     selectBoard,
     scanUsbPorts,
     refreshHardwareDiagnostics,
@@ -842,6 +844,15 @@ export const HardwareUploadDialog: React.FC = () => {
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>{isMs ? 'Muat Turun Firmware' : 'Download Firmware'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowHexInspector(true)}
+                      className="px-2.5 py-1.5 rounded-lg bg-teal-600/15 hover:bg-teal-600/25 border border-teal-500/35 text-teal-600 dark:text-teal-300 font-mono-code font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Binary className="w-3.5 h-3.5" />
+                      <span>{isMs ? 'Periksa HEX' : 'Inspect HEX'}</span>
                     </button>
                   </div>
                 </div>

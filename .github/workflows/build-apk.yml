@@ -298,22 +298,23 @@ jobs:
         run: |
           mkdir -p build
           if [ ! -f build/icon.ico ]; then
-            SRC_PNG="public/icon-512.png"
+            SRC_PNG="public/icon-192.png"
+            [ -f "$SRC_PNG" ] || SRC_PNG="public/icon-512.png"
             [ -f "$SRC_PNG" ] || SRC_PNG="assets/icon-only.png"
             if command -v magick >/dev/null 2>&1; then
               magick "$SRC_PNG" -background none -define icon:auto-resize=256,128,64,48,32,16 build/icon.ico
-            elif command -v convert >/dev/null 2>&1; then
-              convert "$SRC_PNG" -background none -define icon:auto-resize=256,128,64,48,32,16 build/icon.ico
             else
               node -e '
               const fs = require("fs");
               const png = fs.readFileSync(process.argv[1]);
+              const w = png.readUInt32BE(16);
+              const h = png.readUInt32BE(20);
               const dir = Buffer.alloc(22);
               dir.writeUInt16LE(0, 0);
               dir.writeUInt16LE(1, 2);
               dir.writeUInt16LE(1, 4);
-              dir.writeUInt8(0, 6);
-              dir.writeUInt8(0, 7);
+              dir.writeUInt8(w >= 256 ? 0 : w, 6);
+              dir.writeUInt8(h >= 256 ? 0 : h, 7);
               dir.writeUInt8(0, 8);
               dir.writeUInt8(0, 9);
               dir.writeUInt16LE(1, 10);
@@ -377,9 +378,9 @@ jobs:
           powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath 'ollama-win.zip' -DestinationPath 'build/bin' -Force"
           rm -f ollama-win.zip "build/bin/ollama app.exe" build/bin/LICENSE* build/bin/README* 2>/dev/null || true
 
-          # Buang pustaka GPU besar (CUDA/ROCm/HIP/Vulkan) supaya kekal selamat bawah had 2 GB NSIS dan serasi semua PC Windows CPU
+          # Buang pustaka GPU besar (CUDA/ROCm/HIP/Vulkan/SYCL) supaya kekal selamat bawah had 2 GB NSIS dan serasi semua PC Windows CPU
           if [ -d build/bin/lib/ollama ]; then
-            find build/bin/lib/ollama -maxdepth 3 \( -iname "*cuda*" -o -iname "*cublas*" -o -iname "*cudnn*" -o -iname "*roc*" -o -iname "*hip*" -o -iname "*vulkan*" -o -iname "*mlx*" \) -exec rm -rf {} + 2>/dev/null || true
+            find build/bin/lib/ollama -maxdepth 3 \( -iname "*cuda*" -o -iname "*cublas*" -o -iname "*cudnn*" -o -iname "*roc*" -o -iname "*hip*" -o -iname "*vulkan*" -o -iname "*mlx*" -o -iname "*sycl*" -o -iname "*oneapi*" \) -exec rm -rf {} + 2>/dev/null || true
             ls -lh build/bin/lib/ollama || true
           fi
           ls -lh build/bin/ollama.exe
@@ -402,12 +403,15 @@ jobs:
           done
           [ "$READY" = "1" ] || { cat build/ollama-ci.log || true; echo "GAGAL memulakan pelayan Ollama CI."; exit 1; }
 
-          # Nota: NSIS (makensis.exe 32-bit) & GitHub Releases mempunyai had keras 2 GB per fail installer.
-          # Bundel qwen2.5-coder:1.5b (~940 MB) dalam .exe untuk kegunaan offline serta-merta,
-          # manakala qwen2.5-coder:7b (~4.5 GB) dipasang automatik paling utama ke AppData semasa pelancaran (diikuti qwen3:4b & qwen3:8b).
-          BUNDLED_MODELS="qwen2.5-coder:1.5b"
-          for MODEL in $BUNDLED_MODELS; do
-            OK=0
+          # Nota: NSIS 32-bit (makensis.exe) menghadapi ralat "Installer integrity check has failed" jika saiz unpacked melebihi ~1.7 GB
+          # atau fail .exe menghampiri 2 GB. Pilih qwen2.5-coder:1.5b jika muat dalam bajet selamat (<=1250 MB); jika tidak, turun ke qwen2.5-coder:0.5b (~398 MB).
+          PRIMARY_MODEL="qwen2.5-coder:1.5b"
+          FALLBACK_MODEL="qwen2.5-coder:0.5b"
+          CHOSEN_MODEL="$PRIMARY_MODEL"
+
+          pull_and_verify_model() {
+            local MODEL="$1"
+            local OK=0
             for i in 1 2 3; do
               if ./build/bin/ollama.exe pull "$MODEL"; then
                 OK=1
@@ -416,26 +420,35 @@ jobs:
               echo "Percubaan $i menarik model $MODEL gagal. Cuba semula dalam 10 saat..."
               sleep 10
             done
-            [ "$OK" = "1" ] || { echo "GAGAL memuat turun model offline $MODEL untuk .exe."; exit 1; }
-          done
-
-          ./build/bin/ollama.exe list
-          for MODEL in $BUNDLED_MODELS; do
-            FAM="${MODEL%%:*}"
-            TAG="${MODEL#*:}"
+            [ "$OK" = "1" ] || return 1
+            local FAM="${MODEL%%:*}"
+            local TAG="${MODEL#*:}"
             ./build/bin/ollama.exe list | grep -q "$MODEL"
             test -f "build/bin/ollama-models/manifests/registry.ollama.ai/library/${FAM}/${TAG}"
-          done
+          }
+
+          pull_and_verify_model "$CHOSEN_MODEL" || { echo "GAGAL memuat turun model offline $CHOSEN_MODEL untuk .exe."; exit 1; }
+
+          BIN_MB=$(du -sm build/bin | awk '{print $1}')
+          echo "Saiz unpacked build/bin dengan $CHOSEN_MODEL: ${BIN_MB} MB"
+          if [ "${BIN_MB:-0}" -gt 1250 ]; then
+            echo "AMARAN: build/bin (${BIN_MB} MB) melebihi ambang selamat NSIS 1250 MB. Bertukar ke $FALLBACK_MODEL untuk elak NSIS integrity error..."
+            rm -rf build/bin/ollama-models/*
+            mkdir -p build/bin/ollama-models
+            CHOSEN_MODEL="$FALLBACK_MODEL"
+            pull_and_verify_model "$CHOSEN_MODEL" || { echo "GAGAL memuat turun model fallback $CHOSEN_MODEL."; exit 1; }
+            BIN_MB=$(du -sm build/bin | awk '{print $1}')
+            echo "Saiz unpacked build/bin dengan $CHOSEN_MODEL: ${BIN_MB} MB"
+          fi
+
           find build/bin/ollama-models/blobs -type f -size +100M | grep -q .
 
           # Ujian inferens CPU sebenar secara offline untuk sahkan model terpasang berjalan tanpa ralat DLL
-          for MODEL in $BUNDLED_MODELS; do
-            GEN_OUT="$(curl -sf --max-time 180 "http://127.0.0.1:11439/api/generate" \
-              -H "Content-Type: application/json" \
-              -d "{\"model\":\"${MODEL}\",\"prompt\":\"void setup() {\",\"stream\":false,\"options\":{\"num_predict\":3}}")"
-            echo "Ujian CPU Ollama CI ($MODEL):" "$GEN_OUT"
-            echo "$GEN_OUT" | grep -q '"response"'
-          done
+          GEN_OUT="$(curl -sf --max-time 180 "http://127.0.0.1:11439/api/generate" \
+            -H "Content-Type: application/json" \
+            -d "{\"model\":\"${CHOSEN_MODEL}\",\"prompt\":\"void setup() {\",\"stream\":false,\"options\":{\"num_predict\":3}}")"
+          echo "Ujian CPU Ollama CI ($CHOSEN_MODEL):" "$GEN_OUT"
+          echo "$GEN_OUT" | grep -q '"response"'
 
           kill "$OLLAMA_PID" 2>/dev/null || true
           wait "$OLLAMA_PID" 2>/dev/null || true
@@ -443,9 +456,9 @@ jobs:
           trap - EXIT
           du -sh build/bin/ollama-models build/bin
           BIN_MB=$(du -sm build/bin | awk '{print $1}')
-          echo "Saiz unpacked build/bin: ${BIN_MB} MB"
-          if [ "${BIN_MB:-0}" -gt 1750 ]; then
-            echo "GAGAL: build/bin (${BIN_MB} MB) melebihi julat selamat NSIS 2 GB!"
+          echo "Saiz akhir unpacked build/bin: ${BIN_MB} MB"
+          if [ "${BIN_MB:-0}" -gt 1350 ]; then
+            echo "GAGAL: build/bin (${BIN_MB} MB) terlalu besar untuk NSIS selamat!"
             exit 1
           fi
 
@@ -473,11 +486,16 @@ jobs:
           }
           const mb = st.size / (1024 * 1024);
           console.log("Saiz installer Windows:", mb.toFixed(1), "MB");
-          if (st.size < 30 * 1024 * 1024 || st.size > 1990 * 1024 * 1024) {
-            throw new Error("Saiz installer di luar julat selamat NSIS: " + mb.toFixed(1) + " MB");
+          if (st.size < 30 * 1024 * 1024 || st.size > 1550 * 1024 * 1024) {
+            throw new Error("Saiz installer di luar julat selamat NSIS (<1550 MB): " + mb.toFixed(1) + " MB");
           }
           '
-          sha256sum "$EXE_NAME" || certutil -hashfile "$EXE_NAME" SHA256
+          if command -v 7z >/dev/null 2>&1; then
+            7z l "$EXE_NAME" > /dev/null
+            echo "Semakan arkib NSIS 7z berjaya untuk $EXE_NAME"
+          fi
+          sha256sum "$EXE_NAME" > "${EXE_NAME}.sha256" || certutil -hashfile "$EXE_NAME" SHA256
+          cat "${EXE_NAME}.sha256" || true
 
       - name: Upload artifact EXE
         uses: actions/upload-artifact@v4

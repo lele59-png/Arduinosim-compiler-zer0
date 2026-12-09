@@ -1,15 +1,18 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
   AlertTriangle,
   BarChart3,
+  Binary,
   Bluetooth,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cpu,
   Eraser,
   EyeOff,
+  Gauge,
   GripHorizontal,
   Maximize2,
   Minimize2,
@@ -28,6 +31,9 @@ import { useIde } from '../state/useIdeStore';
 import type { WirelessPacket } from '../types/models';
 import { ProjectStatsTab } from './ProjectStatsTab';
 import { SerialPlotterPane } from './SerialPlotterPane';
+import { OscilloscopeAnalysisPane } from './OscilloscopeAnalysisPane';
+import { BusProtocolSnifferPane } from './BusProtocolSnifferPane';
+import { I2cTelemetryChartPane } from './I2cTelemetryChartPane';
 
 const BAUD_OPTIONS = [
   300,
@@ -50,7 +56,6 @@ const LINE_ENDINGS = [
   { label: 'NL+CR', suffix: '\r\n' },
   { label: 'None', suffix: '' },
 ];
-const PLOTTER_COLORS = ['#2dd4bf', '#fbbf24', '#38bdf8', '#fb7185', '#a78bfa', '#34d399'];
 
 export const SerialConsolePane: React.FC = () => {
   const {
@@ -67,6 +72,7 @@ export const SerialConsolePane: React.FC = () => {
     selectUsbPort,
     scanUsbPorts,
     setShowHardwareUpload,
+    setShowHexInspector,
     clearSerial,
     sendSerialText,
     jumpToCodeLine,
@@ -93,8 +99,6 @@ export const SerialConsolePane: React.FC = () => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const logScrollRef = useRef<HTMLDivElement | null>(null);
-  const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const logicCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const isMs = state.lang === 'ms';
 
@@ -138,149 +142,6 @@ export const SerialConsolePane: React.FC = () => {
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
   };
-
-  // Active oscilloscope channels derived purely from real VM/netlist samples
-  const scopePins = useMemo(() => {
-    const set = new Set<string>();
-    for (const s of state.oscilloscopeSamples.slice(-40)) {
-      for (const k of Object.keys(s.voltages)) {
-        set.add(k);
-      }
-    }
-    for (const k of Object.keys(state.pinStates)) {
-      set.add(k);
-    }
-    return Array.from(set).slice(0, 6);
-  }, [state.oscilloscopeSamples, state.pinStates]);
-
-  // Draw Simulation-Driven Virtual Oscilloscope & Logic Analyzer
-  useEffect(() => {
-    if (state.serialHidden || state.serialCollapsed || state.serialTab !== 'OSCILLOSCOPE') return;
-    const samples = state.oscilloscopeSamples;
-    const maxV = Math.max(3.3, selectedBoard.voltage);
-
-    // 1. Oscilloscope Analog/PWM Waveform Canvas
-    const scopeCanvas = scopeCanvasRef.current;
-    if (scopeCanvas && samples.length > 0 && scopePins.length > 0) {
-      const rect = scopeCanvas.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        const dpr = window.devicePixelRatio || 1;
-        scopeCanvas.width = Math.round(rect.width * dpr);
-        scopeCanvas.height = Math.round(rect.height * dpr);
-        const ctx = scopeCanvas.getContext('2d');
-        if (ctx) {
-          ctx.scale(dpr, dpr);
-          const w = rect.width;
-          const h = rect.height;
-          ctx.clearRect(0, 0, w, h);
-
-          // Graticule grid
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
-          ctx.lineWidth = 1;
-          for (let g = 1; g <= 3; g++) {
-            const gy = (h * g) / 4;
-            ctx.beginPath();
-            ctx.moveTo(0, gy);
-            ctx.lineTo(w, gy);
-            ctx.stroke();
-          }
-          for (let xDiv = 1; xDiv <= 7; xDiv++) {
-            const gx = (w * xDiv) / 8;
-            ctx.beginPath();
-            ctx.moveTo(gx, 0);
-            ctx.lineTo(gx, h);
-            ctx.stroke();
-          }
-
-          ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
-          ctx.font = '10px monospace';
-          ctx.fillText(`${maxV.toFixed(1)}V`, 4, 11);
-          ctx.fillText('0.0V', 4, h - 4);
-
-          const stepX = samples.length > 1 ? w / (samples.length - 1) : w;
-          scopePins.forEach((pin, idx) => {
-            ctx.strokeStyle = PLOTTER_COLORS[idx % PLOTTER_COLORS.length];
-            ctx.lineWidth = 1.8;
-            ctx.beginPath();
-            samples.forEach((s, si) => {
-              const v = s.voltages[pin] ?? 0;
-              const clamped = Math.max(0, Math.min(maxV, v));
-              const x = si * stepX;
-              const y = h - 6 - (clamped / maxV) * (h - 14);
-              if (si === 0) ctx.moveTo(x, y);
-              else ctx.lineTo(x, y);
-            });
-            ctx.stroke();
-          });
-        }
-      }
-    }
-
-    // 2. Digital Logic Analyzer Lanes
-    const logicCanvas = logicCanvasRef.current;
-    if (logicCanvas && samples.length > 0 && scopePins.length > 0) {
-      const rect = logicCanvas.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        const dpr = window.devicePixelRatio || 1;
-        logicCanvas.width = Math.round(rect.width * dpr);
-        logicCanvas.height = Math.round(rect.height * dpr);
-        const ctx = logicCanvas.getContext('2d');
-        if (ctx) {
-          ctx.scale(dpr, dpr);
-          const w = rect.width;
-          const h = rect.height;
-          ctx.clearRect(0, 0, w, h);
-
-          const lanes = scopePins.slice(0, 4);
-          const laneH = h / Math.max(1, lanes.length);
-          const threshold = maxV * 0.45;
-          const labelOffset = 40;
-          const graphW = Math.max(20, w - labelOffset - 6);
-          const stepX = samples.length > 1 ? graphW / (samples.length - 1) : graphW;
-
-          lanes.forEach((pin, li) => {
-            const topY = li * laneH;
-            const highY = topY + 5;
-            const lowY = topY + laneH - 5;
-
-            ctx.fillStyle = PLOTTER_COLORS[li % PLOTTER_COLORS.length];
-            ctx.font = 'bold 10px monospace';
-            ctx.fillText(`D:${pin}`, 4, topY + laneH * 0.62);
-
-            ctx.strokeStyle = 'rgba(148,163,184,0.12)';
-            ctx.beginPath();
-            ctx.moveTo(0, topY + laneH);
-            ctx.lineTo(w, topY + laneH);
-            ctx.stroke();
-
-            ctx.strokeStyle = PLOTTER_COLORS[li % PLOTTER_COLORS.length];
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            let prevHigh = (samples[0].voltages[pin] ?? 0) >= threshold;
-            ctx.moveTo(labelOffset, prevHigh ? highY : lowY);
-            samples.forEach((s, si) => {
-              const isHigh = (s.voltages[pin] ?? 0) >= threshold;
-              const x = labelOffset + si * stepX;
-              if (isHigh !== prevHigh) {
-                ctx.lineTo(x, prevHigh ? highY : lowY);
-                ctx.lineTo(x, isHigh ? highY : lowY);
-                prevHigh = isHigh;
-              } else {
-                ctx.lineTo(x, isHigh ? highY : lowY);
-              }
-            });
-            ctx.stroke();
-          });
-        }
-      }
-    }
-  }, [state.oscilloscopeSamples, state.serialHidden, state.serialCollapsed, state.serialTab, scopePins, selectedBoard.voltage, panelHeight, isMaximized]);
-
-  // Live Pin & Component Multimeter Summary
-  const totalCurrentMa = useMemo(
-    () => state.components.reduce((acc, c) => acc + (c.runtimeState.currentMa || 0), 0),
-    [state.components]
-  );
 
   const errCount = state.compileResult?.errors.length ?? 0;
   const diagCount = state.netlist.diagnostics.length;
@@ -399,6 +260,37 @@ export const SerialConsolePane: React.FC = () => {
               {diagCount}
             </span>
           )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSerialTab('BUS_SNIFFER')}
+          className={`h-7 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer ${
+            state.serialTab === 'BUS_SNIFFER'
+              ? 'bg-teal-600/20 text-teal-600 dark:text-teal-400 font-semibold'
+              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
+          }`}
+        >
+          <Cpu className="w-3.5 h-3.5" />
+          <span>I2C / SPI</span>
+          {state.busTraffic.length > 0 && (
+            <span className="px-1 rounded bg-teal-500/20 text-teal-500 text-[10px] font-bold">
+              {state.busTraffic.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSerialTab('I2C_TELEMETRY')}
+          className={`h-7 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer ${
+            state.serialTab === 'I2C_TELEMETRY'
+              ? 'bg-teal-600/20 text-teal-600 dark:text-teal-400 font-semibold'
+              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
+          }`}
+        >
+          <Gauge className="w-3.5 h-3.5" />
+          <span>{isMs ? 'Telemetri I2C' : 'I2C Charts'}</span>
         </button>
 
         <button
@@ -617,7 +509,20 @@ export const SerialConsolePane: React.FC = () => {
                     <span className={state.compileResult.success ? 'text-emerald-500' : 'text-rose-500'}>
                       {state.compileResult.success ? t.compileSuccess : t.compileFailed}
                     </span>
-                    <span className="ml-auto font-mono-code text-[10.5px] text-slate-400">
+                    <button
+                      type="button"
+                      onClick={() => setShowHexInspector(true)}
+                      title={
+                        isMs
+                          ? 'Periksa ofset memori & saiz segmen binari HEX'
+                          : 'Inspect compiled binary HEX memory offsets and segment sizes'
+                      }
+                      className="ml-auto px-2 py-1 rounded-md border border-teal-500/40 bg-teal-500/12 hover:bg-teal-500/22 text-teal-600 dark:text-teal-300 font-mono-code text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Binary className="w-3.5 h-3.5" />
+                      <span>{isMs ? 'Periksa HEX' : 'Inspect HEX'}</span>
+                    </button>
+                    <span className="font-mono-code text-[10.5px] text-slate-400">
                       {state.compileResult.language.toUpperCase()}
                     </span>
                   </div>
@@ -896,106 +801,14 @@ export const SerialConsolePane: React.FC = () => {
 
           {state.serialTab === 'PLOTTER' && <SerialPlotterPane />}
 
-          {/* ================= VIRTUAL OSCILLOSCOPE, LOGIC ANALYZER & METER ================= */}
-          {state.serialTab === 'OSCILLOSCOPE' && (
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
-              {/* Live Voltage & Current Meter Bar */}
-              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono-code">
-                <span className="px-2 py-1 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]">
-                  Vbus: <strong className="text-teal-500">{selectedBoard.voltage.toFixed(1)}V</strong>
-                </span>
-                <span className="px-2 py-1 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]">
-                  Iload: <strong className="text-sky-500">{totalCurrentMa.toFixed(1)}mA</strong>
-                </span>
-                <span className="px-2 py-1 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]">
-                  P: <strong className="text-amber-500">{(selectedBoard.voltage * totalCurrentMa).toFixed(1)}mW</strong>
-                </span>
-                {scopePins.map((pin, idx) => {
-                  const st = state.pinStates[pin];
-                  const latestV =
-                    state.oscilloscopeSamples[state.oscilloscopeSamples.length - 1]?.voltages[pin];
-                  return (
-                    <span
-                      key={pin}
-                      className="px-2 py-1 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)] flex items-center gap-1.5"
-                    >
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: PLOTTER_COLORS[idx % PLOTTER_COLORS.length] }}
-                      />
-                      <span>Pin {pin}:</span>
-                      <strong>
-                        {latestV !== undefined ? `${latestV.toFixed(2)}V` : st?.digitalOut ? `${selectedBoard.voltage}V` : '0.00V'}
-                      </strong>
-                      {st && st.pwmDuty > 0 && st.pwmDuty < 1 && (
-                        <span className="text-amber-500">({Math.round(st.pwmDuty * 100)}% PWM)</span>
-                      )}
-                    </span>
-                  );
-                })}
-              </div>
+          {/* ================= VIRTUAL OSCILLOSCOPE, LOGIC ANALYZER & WAVEFORM ANALYSIS ================= */}
+          {state.serialTab === 'OSCILLOSCOPE' && <OscilloscopeAnalysisPane />}
 
-              {/* Circuit Diagnostics */}
-              {state.netlist.diagnostics.length > 0 ? (
-                <div className="space-y-1">
-                  {state.netlist.diagnostics.map((d, idx) => (
-                    <div
-                      key={`${d.code}_${idx}`}
-                      className={`px-2.5 py-1.5 rounded-md flex items-center gap-2 font-mono-code text-[11px] ${
-                        d.severity === 'error'
-                          ? 'bg-rose-500/15 text-rose-500 border border-rose-500/30'
-                          : 'bg-amber-500/12 text-amber-500 border border-amber-500/30'
-                      }`}
-                    >
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        [{d.code}] {isMs ? d.messageMs : d.messageEn}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="px-2.5 py-1 rounded-md bg-emerald-500/10 text-emerald-500 text-[11px] flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>
-                    {isMs
-                      ? 'Diagnostik litar sihat — tiada litar pintas atau konflik pin.'
-                      : 'Circuit diagnostics healthy — zero short circuits or pin conflicts.'}
-                  </span>
-                </div>
-              )}
+          {/* ================= I2C / SPI BUS TRAFFIC PROTOCOL SNIFFER ================= */}
+          {state.serialTab === 'BUS_SNIFFER' && <BusProtocolSnifferPane />}
 
-              {/* Oscilloscope + Logic Analyzer Canvases */}
-              {state.oscilloscopeSamples.length === 0 || scopePins.length === 0 ? (
-                <div className="py-6 text-center text-slate-500">
-                  {isMs
-                    ? 'Jalankan simulasi untuk merakam gelombang Osiloskop & Penganalisis Logik daripada pin aktif.'
-                    : 'Run the simulation to capture real-time Oscilloscope & Logic Analyzer waveforms from active pins.'}
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  <div className="space-y-1">
-                    <div className="text-[10.5px] font-mono-code text-slate-400">
-                      {isMs ? 'Osiloskop Voltan / PWM Sebenar' : 'Voltage / PWM Oscilloscope'}
-                    </div>
-                    <canvas
-                      ref={scopeCanvasRef}
-                      className="w-full h-28 rounded-md bg-[var(--ide-canvas-bench)] border border-[var(--ide-border-subtle)]"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-[10.5px] font-mono-code text-slate-400">
-                      {isMs ? 'Penganalisis Logik Digital (HIGH/LOW)' : 'Digital Logic Analyzer (HIGH/LOW)'}
-                    </div>
-                    <canvas
-                      ref={logicCanvasRef}
-                      className="w-full h-28 rounded-md bg-[var(--ide-canvas-bench)] border border-[var(--ide-border-subtle)]"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+          {/* ================= MULTI-SENSOR I2C REAL-TIME TELEMETRY CHARTS ================= */}
+          {state.serialTab === 'I2C_TELEMETRY' && <I2cTelemetryChartPane />}
 
           {/* ================= VIRTUAL WI-FI, MQTT & BLUETOOTH SIMULATOR ================= */}
           {state.serialTab === 'WIRELESS' && (

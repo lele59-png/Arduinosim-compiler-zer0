@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { GripHorizontal, GripVertical, Minimize2 } from 'lucide-react';
 import { CodeEditorPane } from './components/CodeEditorPane';
 import { HardwareUploadDialog } from './components/HardwareUploadDialog';
+import { HexInspectorModal } from './components/HexInspectorModal';
+import { ExportConfigModal } from './components/ExportConfigModal';
 import { IdeTopBar } from './components/IdeTopBar';
 import { MainMenuScreen } from './components/MainMenuScreen';
 import { ManagersSheet } from './components/ManagersSheet';
@@ -39,6 +41,40 @@ export const App: React.FC = () => {
   });
   const [splitRatio, setSplitRatio] = useState(0.5);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const [renderedToast, setRenderedToast] = useState<string | null>(null);
+  const [toastPhase, setToastPhase] = useState<'entering' | 'visible' | 'exiting'>('exiting');
+
+  useEffect(() => {
+    let rafId = 0;
+    let rafId2 = 0;
+    let exitTimer = 0;
+    let autoDismissTimer = 0;
+
+    if (state.statusMessage) {
+      setRenderedToast(state.statusMessage);
+      setToastPhase('entering');
+      rafId = window.requestAnimationFrame(() => {
+        rafId2 = window.requestAnimationFrame(() => {
+          setToastPhase('visible');
+        });
+      });
+      autoDismissTimer = window.setTimeout(() => {
+        clearStatusMessage();
+      }, 4500);
+    } else {
+      setToastPhase('exiting');
+      exitTimer = window.setTimeout(() => {
+        setRenderedToast(null);
+      }, 280);
+    }
+
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (rafId2) window.cancelAnimationFrame(rafId2);
+      if (exitTimer) window.clearTimeout(exitTimer);
+      if (autoDismissTimer) window.clearTimeout(autoDismissTimer);
+    };
+  }, [state.statusMessage, clearStatusMessage]);
 
   useEffect(() => {
     const onResize = () => {
@@ -313,13 +349,19 @@ export const App: React.FC = () => {
       )}
 
       {/* Status Toast */}
-      {state.statusMessage && (
+      {renderedToast && (
         <button
           type="button"
           onClick={clearStatusMessage}
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900/95 dark:bg-slate-800/95 text-teal-300 border border-teal-500/40 text-xs font-semibold shadow-xl cursor-pointer"
+          className={`fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900/95 dark:bg-slate-800/95 text-teal-300 border border-teal-500/40 text-xs font-semibold shadow-xl cursor-pointer transition-[opacity,transform] duration-300 ease-out will-change-[opacity,transform] ${
+            toastPhase === 'visible'
+              ? 'opacity-100 translate-y-0 scale-100'
+              : toastPhase === 'entering'
+              ? 'opacity-0 -translate-y-4 scale-95'
+              : 'opacity-0 translate-y-3 scale-95 pointer-events-none'
+          }`}
         >
-          {state.statusMessage}
+          {renderedToast}
         </button>
       )}
 
@@ -329,6 +371,8 @@ export const App: React.FC = () => {
       <KeyboardShortcutsDialog />
       <ThemeCustomizerDialog />
       <HardwareUploadDialog />
+      <HexInspectorModal />
+      <ExportConfigModal />
       {isElectronExe && <OllamaAssistantModal />}
 
       {/* Unsaved Changes Prompt */}

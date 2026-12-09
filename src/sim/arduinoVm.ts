@@ -1,8 +1,10 @@
 import type { ASTNode, ClassDefPayload, CompiledProgramPayload } from '../compiler/arduinoCompiler';
 import type {
   BoardDefinition,
+  BusTrafficFrame,
   DisplayDrawOp,
   DisplayFrameBuffer,
+  LogicTransitionEvent,
   PlacedComponent,
   WirelessPacket,
 } from '../types/models';
@@ -221,6 +223,10 @@ export class ArduinoVM {
   private rfidConsumeLatch = false;
   private btRxQueue: number[] = [];
   private ledcChannelPins: Record<number, { pin: string; maxDuty: number }> = {};
+  private pendingLogicTransitions: LogicTransitionEvent[] = [];
+  private pendingBusFrames: Array<Omit<BusTrafficFrame, 'id'>> = [];
+  private lastLogicLevelByPin: Record<string, 0 | 1> = {};
+  private i2cLastRegByAddr: Record<number, number> = {};
   private activeInstanceStack: Array<{
     inst: ArduinoObjectInstance;
     cls: ClassDefPayload;
@@ -258,6 +264,10 @@ export class ArduinoVM {
     this.rfidConsumeLatch = false;
     this.btRxQueue = [];
     this.ledcChannelPins = {};
+    this.pendingLogicTransitions = [];
+    this.pendingBusFrames = [];
+    this.lastLogicLevelByPin = {};
+    this.i2cLastRegByAddr = {};
     this.pinStates = {};
     this.servoAnglesByPin = {};
     this.buzzerStateByPin = {};
@@ -323,6 +333,15 @@ export class ArduinoVM {
     // Built-in virtual library objects usable without explicit var decls
     this.globalEnv.set('WiFi', this.makeObj('WiFiClass', []));
     this.globalEnv.set('BLEDevice', this.makeObj('BLEDeviceClass', []));
+    this.globalEnv.set('Wire', this.makeObj('TwoWire', []));
+    this.globalEnv.set('Wire1', this.makeObj('TwoWire', []));
+    this.globalEnv.set('SPI', this.makeObj('SPIClass', []));
+    this.globalEnv.set('MSBFIRST', 1);
+    this.globalEnv.set('LSBFIRST', 0);
+    this.globalEnv.set('SPI_MODE0', 0);
+    this.globalEnv.set('SPI_MODE1', 1);
+    this.globalEnv.set('SPI_MODE2', 2);
+    this.globalEnv.set('SPI_MODE3', 3);
     this.globalEnv.set('Pin', {
       __isPinFactory: true,
       OUT: 1,
@@ -381,6 +400,240 @@ export class ArduinoVM {
     };
   }
 
+  consumeLogicTransitions(): LogicTransitionEvent[] {
+    if (this.pendingLogicTransitions.length === 0) return [];
+    const out = this.pendingLogicTransitions;
+    this.pendingLogicTransitions = [];
+    return out;
+  }
+
+  consumeBusTraffic(): Array<Omit<BusTrafficFrame, 'id'>> {
+    if (this.pendingBusFrames.length === 0) return [];
+    const out = this.pendingBusFrames;
+    this.pendingBusFrames = [];
+    return out;
+  }
+
+  private recordLogicPin(
+    pin: string,
+    level: 0 | 1,
+    source: LogicTransitionEvent['source'],
+    force = false
+  ): void {
+    const prev = this.lastLogicLevelByPin[pin];
+    if (!force && prev === level) return;
+    this.lastLogicLevelByPin[pin] = level;
+    if (this.pendingLogicTransitions.length >= 480) {
+      this.pendingLogicTransitions.shift();
+    }
+    this.pendingLogicTransitions.push({
+      timeMs: this.simTimeMs,
+      pin,
+      level,
+      source,
+    });
+  }
+
+  private resolveI2cDeviceInfo(addr: number): {
+    deviceName: string;
+    comp?: PlacedComponent;
+    ack: boolean;
+  } {
+    const comps = this.bridge.getComponents();
+    if (addr === 0x76 || addr === 0x77) {
+      const c = comps.find((x) => x.defId === 'bme280');
+      return { deviceName: 'BME280', comp: c, ack: Boolean(c) || comps.length === 0 };
+    }
+    if (addr === 0x68 || addr === 0x69) {
+      const c = comps.find((x) => x.defId === 'mpu6050');
+      return { deviceName: 'MPU6050', comp: c, ack: Boolean(c) || comps.length === 0 };
+    }
+    if (addr === 0x3c || addr === 0x3d) {
+      const c = comps.find((x) => x.defId === 'oled_ssd1306');
+      return { deviceName: 'SSD1306 OLED', comp: c, ack: Boolean(c) || comps.length === 0 };
+    }
+    if (addr === 0x27 || addr === 0x3f) {
+      const c = comps.find((x) => x.defId === 'lcd_i2c');
+      return { deviceName: 'PCF8574 LCD1602', comp: c, ack: Boolean(c) || comps.length === 0 };
+    }
+    if (addr === 0x23 || addr === 0x5c) {
+      return { deviceName: 'BH1750 Light', ack: true };
+    }
+    if (addr === 0x48 || addr === 0x49) {
+      return { deviceName: 'ADS1115 ADC', ack: true };
+    }
+    if (addr === 0x40 || addr === 0x41) {
+      return { deviceName: 'INA219 Power', ack: true };
+    }
+    return { deviceName: `I2C_0x${addr.toString(16).toUpperCase().padStart(2, '0')}`, ack: true };
+  }
+
+  private readVirtualI2cRegisters(addr: number, startReg: number, count: number): number[] {
+    const comps = this.bridge.getComponents();
+    const out: number[] = [];
+    if (addr === 0x76 || addr === 0x77) {
+      const bme = comps.find((c) => c.defId === 'bme280');
+      const tempC = Number(bme?.runtimeState.temperatureC ?? bme?.params.temperatureC ?? 27.5);
+      const humPct = Number(bme?.runtimeState.humidityPct ?? bme?.params.humidityPct ?? 58);
+      const pressHpa = Number(bme?.runtimeState.pressureHpa ?? bme?.params.pressureHpa ?? 1013.2);
+      const rawP = Math.max(0, Math.round(pressHpa * 256)) & 0xfffff;
+      const rawT = Math.max(0, Math.round((tempC + 40) * 5120)) & 0xfffff;
+      const rawH = Math.max(0, Math.round(humPct * 512)) & 0xffff;
+      for (let i = 0; i < count; i++) {
+        const reg = (startReg + i) & 0xff;
+        if (reg === 0xd0) out.push(0x60); // CHIP_ID
+        else if (reg === 0xf3) out.push(0x00); // STATUS
+        else if (reg === 0xf7) out.push((rawP >> 12) & 0xff);
+        else if (reg === 0xf8) out.push((rawP >> 4) & 0xff);
+        else if (reg === 0xf9) out.push((rawP << 4) & 0xf0);
+        else if (reg === 0xfa) out.push((rawT >> 12) & 0xff);
+        else if (reg === 0xfb) out.push((rawT >> 4) & 0xff);
+        else if (reg === 0xfc) out.push((rawT << 4) & 0xf0);
+        else if (reg === 0xfd) out.push((rawH >> 8) & 0xff);
+        else if (reg === 0xfe) out.push(rawH & 0xff);
+        else out.push(0x00);
+      }
+      return out;
+    }
+    if (addr === 0x68 || addr === 0x69) {
+      const mpu = comps.find((c) => c.defId === 'mpu6050');
+      const tempC = Number(mpu?.runtimeState.temperatureC ?? mpu?.params.temperatureC ?? 28.4);
+      const ax = Math.round(Math.sin(this.simTimeMs / 650) * 2400);
+      const ay = Math.round(Math.cos(this.simTimeMs / 750) * 1800);
+      const az = 16384;
+      const rawT = Math.round((tempC - 36.53) * 340);
+      const gx = Math.round(Math.cos(this.simTimeMs / 500) * 420);
+      const gy = Math.round(Math.sin(this.simTimeMs / 550) * 310);
+      const gz = Math.round(Math.sin(this.simTimeMs / 900) * 140);
+      const regs16: Record<number, number> = {
+        0x3b: ax,
+        0x3d: ay,
+        0x3f: az,
+        0x41: rawT,
+        0x43: gx,
+        0x45: gy,
+        0x47: gz,
+      };
+      for (let i = 0; i < count; i++) {
+        const reg = (startReg + i) & 0xff;
+        if (reg === 0x75) {
+          out.push(0x68); // WHO_AM_I
+        } else {
+          const baseEven = reg & ~1;
+          if (regs16[baseEven] !== undefined) {
+            const word = regs16[baseEven] & 0xffff;
+            out.push(reg % 2 === 1 ? (word >> 8) & 0xff : word & 0xff);
+          } else {
+            out.push(0x00);
+          }
+        }
+      }
+      return out;
+    }
+    if (addr === 0x3c || addr === 0x3d) {
+      for (let i = 0; i < count; i++) out.push(i === 0 ? 0x06 : 0x00);
+      return out;
+    }
+    for (let i = 0; i < count; i++) {
+      out.push((startReg + i) & 0xff);
+    }
+    return out;
+  }
+
+  private describeKnownRegister(addrOrDevice: number | string, reg: number): string | undefined {
+    const r = reg & 0xff;
+    if (addrOrDevice === 0x76 || addrOrDevice === 0x77 || addrOrDevice === 'BME280') {
+      const map: Record<number, string> = {
+        0xd0: 'CHIP_ID',
+        0xe0: 'RESET',
+        0xf2: 'CTRL_HUM',
+        0xf3: 'STATUS',
+        0xf4: 'CTRL_MEAS',
+        0xf5: 'CONFIG',
+        0xf7: 'PRESS_MSB',
+        0xf8: 'PRESS_LSB',
+        0xf9: 'PRESS_XLSB',
+        0xfa: 'TEMP_MSB',
+        0xfb: 'TEMP_LSB',
+        0xfd: 'HUM_MSB',
+        0xfe: 'HUM_LSB',
+      };
+      return map[r];
+    }
+    if (addrOrDevice === 0x68 || addrOrDevice === 0x69 || addrOrDevice === 'MPU6050') {
+      const map: Record<number, string> = {
+        0x19: 'SMPLRT_DIV',
+        0x1a: 'CONFIG',
+        0x1b: 'GYRO_CONFIG',
+        0x1c: 'ACCEL_CONFIG',
+        0x3b: 'ACCEL_XOUT_H',
+        0x3d: 'ACCEL_YOUT_H',
+        0x3f: 'ACCEL_ZOUT_H',
+        0x41: 'TEMP_OUT_H',
+        0x43: 'GYRO_XOUT_H',
+        0x6b: 'PWR_MGMT_1',
+        0x75: 'WHO_AM_I',
+      };
+      return map[r];
+    }
+    if (addrOrDevice === 0x3c || addrOrDevice === 0x3d || addrOrDevice === 'SSD1306 OLED') {
+      return r === 0x00 ? 'CMD_STREAM' : r === 0x40 ? 'GDDRAM_DATA' : undefined;
+    }
+    if (addrOrDevice === 'MFRC522') {
+      const regAddr = (r >> 1) & 0x3f;
+      const map: Record<number, string> = {
+        0x01: 'CommandReg',
+        0x04: 'ComIrqReg',
+        0x09: 'FIFODataReg',
+        0x0a: 'FIFOLevelReg',
+        0x14: 'TxControlReg',
+        0x37: 'VersionReg',
+      };
+      return map[regAddr] ?? map[r];
+    }
+    if (addrOrDevice === 'ILI9341' || addrOrDevice === 'ST7735') {
+      const map: Record<number, string> = {
+        0x01: 'SWRESET',
+        0x11: 'SLPOUT',
+        0x29: 'DISPON',
+        0x2a: 'CASET',
+        0x2b: 'PASET',
+        0x2c: 'RAMWR',
+        0x36: 'MADCTL',
+      };
+      return map[r];
+    }
+    return undefined;
+  }
+
+  private emitBusFrame(frame: Omit<BusTrafficFrame, 'id' | 'timeMs'>): void {
+    if (this.pendingBusFrames.length >= 160) {
+      this.pendingBusFrames.shift();
+    }
+    this.pendingBusFrames.push({
+      ...frame,
+      timeMs: this.simTimeMs,
+    });
+
+    // Also pulse I2C or SPI hardware pins in Logic Analyzer stream
+    if (frame.protocol === 'I2C') {
+      const sda = this.bridge.board.i2c.sda;
+      const scl = this.bridge.board.i2c.scl;
+      this.recordLogicPin(scl, 0, 'i2c', true);
+      this.recordLogicPin(sda, frame.direction === 'R' ? 1 : 0, 'i2c', true);
+      this.recordLogicPin(scl, 1, 'i2c', true);
+      this.recordLogicPin(sda, 1, 'i2c', true);
+    } else {
+      const { sck, mosi, miso, ss } = this.bridge.board.spi;
+      this.recordLogicPin(ss, 0, 'spi', true);
+      this.recordLogicPin(sck, 1, 'spi', true);
+      this.recordLogicPin(mosi, frame.txBytes.length > 0 && (frame.txBytes[0] & 1) ? 1 : 0, 'spi', true);
+      this.recordLogicPin(miso, frame.rxBytes.length > 0 && (frame.rxBytes[0] & 1) ? 1 : 0, 'spi', true);
+      this.recordLogicPin(sck, 0, 'spi', true);
+      this.recordLogicPin(ss, 1, 'spi', true);
+    }
+  }
+
   tick(deltaMs: number): void {
     if (!this.activeIter || !this.running || this.paused) return;
     this.simTimeMs += deltaMs;
@@ -392,6 +645,7 @@ export class ArduinoVM {
         this.buzzerStateByPin[pin] = { on: false, freq: 0 };
         if (this.pinStates[pin]) {
           this.pinStates[pin] = { ...this.pinStates[pin], digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
+          this.recordLogicPin(pin, 0, 'tone');
         }
       }
     }
@@ -1018,12 +1272,14 @@ export class ArduinoVM {
           const modeNum = this.asNumber(args[1]);
           const mode = modeNum === 1 ? 'OUTPUT' : modeNum === 2 ? 'INPUT_PULLUP' : 'INPUT';
           this.pinStates[pin] = { mode, digitalOut: 0, pwmDuty: 1, toneFreq: 0 };
+          this.recordLogicPin(pin, 0, 'digital');
           return this.makeObj('MicroPythonPin', [pin]);
         }
         case 'PWM': {
           const pArg = args[0];
           const pin = isArduinoObject(pArg) ? pArg.pin ?? '0' : this.asPinString(pArg);
           this.pinStates[pin] = { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
+          this.recordLogicPin(pin, 0, 'pwm');
           return this.makeObj('MicroPythonPWM', [pin]);
         }
         case 'ADC': {
@@ -1068,6 +1324,7 @@ export class ArduinoVM {
           const valInt = this.isTruthy(args[1]) ? 1 : 0;
           const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 1, toneFreq: 0 };
           this.pinStates[pin] = { ...prev, digitalOut: valInt, pwmDuty: valInt !== 0 ? 1 : 0 };
+          this.recordLogicPin(pin, valInt ? 1 : 0, 'digital');
           return 0;
         }
         case 'digitalRead': {
@@ -1103,6 +1360,7 @@ export class ArduinoVM {
               ? Math.round(duty * this.bridge.board.voltage * 1000) / 1000
               : null,
           };
+          this.recordLogicPin(pin, raw > 0 ? 1 : 0, 'pwm');
           return 0;
         }
         case 'dacWrite': {
@@ -1117,6 +1375,7 @@ export class ArduinoVM {
             pwmDuty: duty,
             analogOutVoltage: Math.round(duty * this.bridge.board.voltage * 1000) / 1000,
           };
+          this.recordLogicPin(pin, raw > 127 ? 1 : 0, 'pwm');
           return 0;
         }
         case 'ledcSetup': {
@@ -1162,6 +1421,7 @@ export class ArduinoVM {
             digitalOut: duty > 0.5 ? 1 : 0,
             pwmDuty: duty,
           };
+          this.recordLogicPin(pin, duty > 0 ? 1 : 0, 'pwm');
           return 0;
         }
         case 'ledcWriteTone': {
@@ -1173,11 +1433,13 @@ export class ArduinoVM {
             this.buzzerStateByPin[pin] = { on: true, freq };
             const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
             this.pinStates[pin] = { ...prev, mode: 'OUTPUT', digitalOut: 1, pwmDuty: 0.5, toneFreq: freq };
+            this.recordLogicPin(pin, 1, 'tone');
           } else {
             this.buzzerStateByPin[pin] = { on: false, freq: 0 };
             if (this.pinStates[pin]) {
               this.pinStates[pin] = { ...this.pinStates[pin], digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
             }
+            this.recordLogicPin(pin, 0, 'tone');
           }
           return freq;
         }
@@ -1193,6 +1455,7 @@ export class ArduinoVM {
           }
           const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 1, toneFreq: 0 };
           this.pinStates[pin] = { ...prev, mode: 'OUTPUT', digitalOut: 1, pwmDuty: 0.5, toneFreq: freq };
+          this.recordLogicPin(pin, 1, 'tone');
           return 0;
         }
         case 'noTone': {
@@ -1202,7 +1465,21 @@ export class ArduinoVM {
           if (this.pinStates[pin]) {
             this.pinStates[pin] = { ...this.pinStates[pin], digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
           }
+          this.recordLogicPin(pin, 0, 'tone');
           return 0;
+        }
+        case 'shiftOut': {
+          const dataPin = this.asPinString(args[0]);
+          const clockPin = this.asPinString(args[1]);
+          const val = Math.trunc(this.asNumber(args[3])) & 0xff;
+          this.recordLogicPin(clockPin, 1, 'spi', true);
+          this.recordLogicPin(dataPin, val & 1 ? 1 : 0, 'spi', true);
+          this.recordLogicPin(clockPin, 0, 'spi', true);
+          return 0;
+        }
+        case 'SPISettings': {
+          const clockHz = this.asNumber(args[0]) || 4000000;
+          return { clockHz };
         }
         case 'pgm_read_byte':
         case 'pgm_read_word':
@@ -1585,16 +1862,19 @@ export class ArduinoVM {
         const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 1, toneFreq: 0 };
         if (method === 'on') {
           this.pinStates[pin] = { ...prev, mode: 'OUTPUT', digitalOut: 1, pwmDuty: 1 };
+          this.recordLogicPin(pin, 1, 'digital');
           return 0;
         }
         if (method === 'off') {
           this.pinStates[pin] = { ...prev, mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0 };
+          this.recordLogicPin(pin, 0, 'digital');
           return 0;
         }
         if (method === 'value') {
           if (args.length > 0) {
             const v = this.isTruthy(args[0]) ? 1 : 0;
             this.pinStates[pin] = { ...prev, mode: 'OUTPUT', digitalOut: v, pwmDuty: v };
+            this.recordLogicPin(pin, v ? 1 : 0, 'digital');
             return v;
           }
           const netV = this.bridge.getNetlist().getBoardPinInputVoltage(pin);
@@ -1608,11 +1888,208 @@ export class ArduinoVM {
           const duty = Math.min(1, Math.max(0, this.asNumber(args[0]) / 65535));
           const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
           this.pinStates[pin] = { ...prev, mode: 'OUTPUT', digitalOut: duty > 0.5 ? 1 : 0, pwmDuty: duty };
+          this.recordLogicPin(pin, duty > 0 ? 1 : 0, 'pwm');
           return 0;
         }
         if (method === 'freq') {
           const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
           this.pinStates[pin] = { ...prev, toneFreq: this.asNumber(args[0]) };
+          return 0;
+        }
+        return 0;
+      }
+      case 'TwoWire': {
+        const clockHz = Number(inst.meta.clockHz ?? 100000);
+        if (method === 'begin') {
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'INIT',
+            addressHex: 'BUS',
+            deviceName: 'I2C TwoWire',
+            txBytes: [],
+            rxBytes: [],
+            ack: true,
+            clockHz,
+            summary: `Wire.begin (SDA:${this.bridge.board.i2c.sda}, SCL:${this.bridge.board.i2c.scl})`,
+          });
+          return 1;
+        }
+        if (method === 'setClock') {
+          inst.meta.clockHz = Math.max(10000, Math.trunc(this.asNumber(args[0])));
+          return 0;
+        }
+        if (method === 'beginTransmission') {
+          inst.meta.txAddr = Math.trunc(this.asNumber(args[0])) & 0x7f;
+          inst.meta.txBuf = [];
+          return 0;
+        }
+        if (method === 'write') {
+          const buf = (inst.meta.txBuf as number[] | undefined) ?? [];
+          if (typeof args[0] === 'string') {
+            for (let i = 0; i < args[0].length; i++) buf.push(args[0].charCodeAt(i) & 0xff);
+          } else {
+            buf.push(Math.trunc(this.asNumber(args[0])) & 0xff);
+          }
+          inst.meta.txBuf = buf;
+          return 1;
+        }
+        if (method === 'endTransmission') {
+          const addr = Number(inst.meta.txAddr ?? 0);
+          const txBytes = ((inst.meta.txBuf as number[] | undefined) ?? []).slice();
+          const info = this.resolveI2cDeviceInfo(addr);
+          const reg = txBytes.length > 0 ? txBytes[0] : undefined;
+          if (reg !== undefined) this.i2cLastRegByAddr[addr] = reg;
+          const regHex = reg !== undefined ? `0x${reg.toString(16).toUpperCase().padStart(2, '0')}` : undefined;
+          const regName = reg !== undefined ? this.describeKnownRegister(addr, reg) : undefined;
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'W',
+            addressHex: `0x${addr.toString(16).toUpperCase().padStart(2, '0')}`,
+            deviceName: info.deviceName,
+            registerHex: regHex,
+            registerName: regName,
+            txBytes,
+            rxBytes: [],
+            ack: info.ack,
+            clockHz,
+            summary:
+              txBytes.length === 0
+                ? `Address probe (${info.ack ? 'ACK' : 'NACK'})`
+                : `Write ${txBytes.length}B${regName ? ` → ${regName}` : ''}`,
+          });
+          return info.ack ? 0 : 2;
+        }
+        if (method === 'requestFrom') {
+          const addr = Math.trunc(this.asNumber(args[0])) & 0x7f;
+          const qty = Math.min(64, Math.max(0, Math.trunc(this.asNumber(args[1] ?? 1))));
+          const info = this.resolveI2cDeviceInfo(addr);
+          const startReg = this.i2cLastRegByAddr[addr] ?? 0x00;
+          const rxBytes = info.ack ? this.readVirtualI2cRegisters(addr, startReg, qty) : [];
+          inst.meta.rxBuf = rxBytes;
+          inst.meta.rxIdx = 0;
+          const regHex = `0x${startReg.toString(16).toUpperCase().padStart(2, '0')}`;
+          const regName = this.describeKnownRegister(addr, startReg);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: `0x${addr.toString(16).toUpperCase().padStart(2, '0')}`,
+            deviceName: info.deviceName,
+            registerHex: regHex,
+            registerName: regName,
+            txBytes: [],
+            rxBytes,
+            ack: info.ack,
+            clockHz,
+            summary: `Read ${rxBytes.length}B${regName ? ` ← ${regName}` : ''}`,
+          });
+          return rxBytes.length;
+        }
+        if (method === 'available') {
+          const buf = (inst.meta.rxBuf as number[] | undefined) ?? [];
+          const idx = Number(inst.meta.rxIdx ?? 0);
+          return Math.max(0, buf.length - idx);
+        }
+        if (method === 'read') {
+          const buf = (inst.meta.rxBuf as number[] | undefined) ?? [];
+          const idx = Number(inst.meta.rxIdx ?? 0);
+          if (idx >= buf.length) return -1;
+          inst.meta.rxIdx = idx + 1;
+          return buf[idx];
+        }
+        return 0;
+      }
+      case 'SPIClass': {
+        const ssPin = this.bridge.board.spi.ss;
+        const clockHz = Number(inst.meta.clockHz ?? 4000000);
+        const resolveSpiTarget = (): string => {
+          const comps = this.bridge.getComponents();
+          if (comps.some((c) => c.defId === 'rfid_rc522')) return 'MFRC522';
+          if (comps.some((c) => c.defId === 'tft_ili9341')) return 'ILI9341';
+          return 'SPI_SLAVE';
+        };
+        if (method === 'begin') {
+          this.emitBusFrame({
+            protocol: 'SPI',
+            direction: 'INIT',
+            addressHex: `SS:${ssPin}`,
+            deviceName: resolveSpiTarget(),
+            txBytes: [],
+            rxBytes: [],
+            ack: true,
+            clockHz,
+            summary: `SPI.begin (SCK:${this.bridge.board.spi.sck} MOSI:${this.bridge.board.spi.mosi} MISO:${this.bridge.board.spi.miso})`,
+          });
+          return 0;
+        }
+        if (method === 'beginTransaction') {
+          const settings = args[0] as { clockHz?: number } | undefined;
+          if (settings?.clockHz) inst.meta.clockHz = settings.clockHz;
+          inst.meta.inTx = true;
+          inst.meta.txBuf = [];
+          inst.meta.rxBuf = [];
+          return 0;
+        }
+        if (method === 'transfer' || method === 'transfer16') {
+          const raw = Math.trunc(this.asNumber(args[0]));
+          const bytes = method === 'transfer16' ? [(raw >> 8) & 0xff, raw & 0xff] : [raw & 0xff];
+          const dev = resolveSpiTarget();
+          const rx = bytes.map((b) => {
+            if (dev === 'MFRC522' && (b & 0x80) !== 0) {
+              const reg = (b >> 1) & 0x3f;
+              if (reg === 0x37) return 0x92;
+              if (reg === 0x04) return 0x30;
+              return 0x00;
+            }
+            return b ^ 0x55;
+          });
+          if (inst.meta.inTx) {
+            const tBuf = (inst.meta.txBuf as number[] | undefined) ?? [];
+            const rBuf = (inst.meta.rxBuf as number[] | undefined) ?? [];
+            tBuf.push(...bytes);
+            rBuf.push(...rx);
+            inst.meta.txBuf = tBuf;
+            inst.meta.rxBuf = rBuf;
+          } else {
+            const firstReg = bytes[0];
+            const regName = this.describeKnownRegister(dev, firstReg);
+            this.emitBusFrame({
+              protocol: 'SPI',
+              direction: 'WR',
+              addressHex: `SS:${ssPin}`,
+              deviceName: dev,
+              registerHex: `0x${firstReg.toString(16).toUpperCase().padStart(2, '0')}`,
+              registerName: regName,
+              txBytes: bytes,
+              rxBytes: rx,
+              ack: true,
+              clockHz,
+              summary: `Full-duplex ${bytes.length}B${regName ? ` (${regName})` : ''}`,
+            });
+          }
+          return method === 'transfer16' ? ((rx[0] << 8) | (rx[1] ?? 0)) : rx[0];
+        }
+        if (method === 'endTransaction') {
+          const txBytes = ((inst.meta.txBuf as number[] | undefined) ?? []).slice();
+          const rxBytes = ((inst.meta.rxBuf as number[] | undefined) ?? []).slice();
+          inst.meta.inTx = false;
+          if (txBytes.length > 0) {
+            const dev = resolveSpiTarget();
+            const firstReg = txBytes[0];
+            const regName = this.describeKnownRegister(dev, firstReg);
+            this.emitBusFrame({
+              protocol: 'SPI',
+              direction: 'WR',
+              addressHex: `SS:${ssPin}`,
+              deviceName: dev,
+              registerHex: `0x${firstReg.toString(16).toUpperCase().padStart(2, '0')}`,
+              registerName: regName,
+              txBytes,
+              rxBytes,
+              ack: true,
+              clockHz,
+              summary: `Transaction ${txBytes.length}B${regName ? ` (${regName})` : ''}`,
+            });
+          }
           return 0;
         }
         return 0;
@@ -1678,18 +2155,61 @@ export class ArduinoVM {
           else this.lcdParallelState = current;
           inst.cursorCol = 0;
           inst.cursorRow = 0;
+          if (isI2c) {
+            this.emitBusFrame({
+              protocol: 'I2C',
+              direction: 'INIT',
+              addressHex: '0x27',
+              deviceName: 'PCF8574 LCD1602',
+              registerHex: '0x00',
+              registerName: 'HD44780_4BIT_INIT',
+              txBytes: [0x33, 0x32, 0x28, 0x0c, 0x06, 0x01],
+              rxBytes: [],
+              ack: true,
+              clockHz: 100000,
+              summary: 'LCD1602 4-bit I2C init + backlight ON',
+            });
+          }
           return 0;
         }
         if (method === 'backlight') {
           current = { ...current, backlight: true };
-          if (isI2c) this.lcdI2cState = current;
-          else this.lcdParallelState = current;
+          if (isI2c) {
+            this.lcdI2cState = current;
+            this.emitBusFrame({
+              protocol: 'I2C',
+              direction: 'W',
+              addressHex: '0x27',
+              deviceName: 'PCF8574 LCD1602',
+              registerHex: '0x08',
+              registerName: 'BACKLIGHT_BIT',
+              txBytes: [0x08],
+              rxBytes: [],
+              ack: true,
+              clockHz: 100000,
+              summary: 'Backlight ON (P3=1)',
+            });
+          } else this.lcdParallelState = current;
           return 0;
         }
         if (method === 'noBacklight') {
           current = { ...current, backlight: false };
-          if (isI2c) this.lcdI2cState = current;
-          else this.lcdParallelState = current;
+          if (isI2c) {
+            this.lcdI2cState = current;
+            this.emitBusFrame({
+              protocol: 'I2C',
+              direction: 'W',
+              addressHex: '0x27',
+              deviceName: 'PCF8574 LCD1602',
+              registerHex: '0x00',
+              registerName: 'BACKLIGHT_BIT',
+              txBytes: [0x00],
+              rxBytes: [],
+              ack: true,
+              clockHz: 100000,
+              summary: 'Backlight OFF (P3=0)',
+            });
+          } else this.lcdParallelState = current;
           return 0;
         }
         if (method === 'home') {
@@ -1699,8 +2219,22 @@ export class ArduinoVM {
         }
         if (method === 'clear') {
           current = { ...current, lines: ['', ''] };
-          if (isI2c) this.lcdI2cState = current;
-          else this.lcdParallelState = current;
+          if (isI2c) {
+            this.lcdI2cState = current;
+            this.emitBusFrame({
+              protocol: 'I2C',
+              direction: 'W',
+              addressHex: '0x27',
+              deviceName: 'PCF8574 LCD1602',
+              registerHex: '0x01',
+              registerName: 'CLEAR_DISPLAY',
+              txBytes: [0x0c, 0x08, 0x1c, 0x18],
+              rxBytes: [],
+              ack: true,
+              clockHz: 100000,
+              summary: 'CMD 0x01 Clear DDRAM',
+            });
+          } else this.lcdParallelState = current;
           inst.cursorCol = 0;
           inst.cursorRow = 0;
           return 0;
@@ -1728,6 +2262,22 @@ export class ArduinoVM {
         if (method === 'print' || method === 'println') {
           const txt = args.length > 0 ? this.asArduinoString(args[0]) : '';
           writeTextToLcd(txt, method === 'println');
+          if (isI2c && txt.length > 0) {
+            const tx = Array.from(txt.slice(0, 16)).map((c) => c.charCodeAt(0) & 0xff);
+            this.emitBusFrame({
+              protocol: 'I2C',
+              direction: 'W',
+              addressHex: '0x27',
+              deviceName: 'PCF8574 LCD1602',
+              registerHex: '0x01',
+              registerName: 'DDRAM_DATA',
+              txBytes: tx,
+              rxBytes: [],
+              ack: true,
+              clockHz: 100000,
+              summary: `DDRAM Write "${txt.slice(0, 16)}"`,
+            });
+          }
           return txt.length;
         }
         if (method === 'scrollDisplayLeft') {
@@ -1779,6 +2329,19 @@ export class ArduinoVM {
             revision: this.oledFrame.revision + 1,
             ops: [],
           };
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'INIT',
+            addressHex: '0x3C',
+            deviceName: 'SSD1306 OLED',
+            registerHex: '0x00',
+            registerName: 'CMD_DISPLAYON',
+            txBytes: [0x00, 0xae, 0x8d, 0x14, 0xaf],
+            rxBytes: [],
+            ack: true,
+            clockHz: 400000,
+            summary: 'Charge Pump + Display ON (128x64)',
+          });
           return 1;
         }
         if (method === 'clearDisplay' || method === 'clearBuffer' || method === 'firstPage') {
@@ -1797,6 +2360,19 @@ export class ArduinoVM {
             revision: this.oledFrame.revision + 1,
             ops: [...this.oledPendingOps],
           };
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'W',
+            addressHex: '0x3C',
+            deviceName: 'SSD1306 OLED',
+            registerHex: '0x40',
+            registerName: 'GDDRAM_DATA',
+            txBytes: [0x40, this.oledPendingOps.length & 0xff, 0x00, 0x7f],
+            rxBytes: [],
+            ack: true,
+            clockHz: 400000,
+            summary: `Flush GDDRAM (${this.oledPendingOps.length} draw ops)`,
+          });
           return method === 'nextPage' ? 0 : 1;
         }
         if (method === 'invertDisplay') {
@@ -2023,6 +2599,20 @@ export class ArduinoVM {
             revision: this.tftFrame.revision + 1,
             ops: [],
           };
+          const devName = inst.className === 'Adafruit_ST7735' ? 'ST7735' : 'ILI9341';
+          this.emitBusFrame({
+            protocol: 'SPI',
+            direction: 'INIT',
+            addressHex: `SS:${this.bridge.board.spi.ss}`,
+            deviceName: devName,
+            registerHex: '0x11',
+            registerName: 'SLPOUT/DISPON',
+            txBytes: [0x01, 0x11, 0x29],
+            rxBytes: [],
+            ack: true,
+            clockHz: 24000000,
+            summary: `${devName} SPI Reset + SleepOut + DisplayOn`,
+          });
           return 1;
         }
         if (method === 'setRotation') {
@@ -2040,6 +2630,7 @@ export class ArduinoVM {
         }
         if (method === 'fillScreen') {
           const bgCss = resolveTftColor(args[0], '#020617');
+          const c565 = Math.trunc(this.asNumber(args[0])) & 0xffff;
           this.tftLines = [];
           this.tftCursorX = 0;
           this.tftCursorY = 0;
@@ -2049,6 +2640,19 @@ export class ArduinoVM {
             revision: this.tftFrame.revision + 1,
             ops: [{ op: 'clear', color: bgCss }],
           };
+          this.emitBusFrame({
+            protocol: 'SPI',
+            direction: 'W',
+            addressHex: `SS:${this.bridge.board.spi.ss}`,
+            deviceName: inst.className === 'Adafruit_ST7735' ? 'ST7735' : 'ILI9341',
+            registerHex: '0x2C',
+            registerName: 'RAMWR',
+            txBytes: [0x2c, (c565 >> 8) & 0xff, c565 & 0xff],
+            rxBytes: [],
+            ack: true,
+            clockHz: 24000000,
+            summary: `fillScreen RGB565=0x${c565.toString(16).toUpperCase().padStart(4, '0')}`,
+          });
           return 0;
         }
         if (method === 'setCursor') {
@@ -2249,11 +2853,91 @@ export class ArduinoVM {
       }
       case 'Adafruit_BME280': {
         const bme = this.bridge.getComponents().find((c) => c.defId === 'bme280');
-        if (method === 'begin') return Boolean(bme);
-        if (method === 'readTemperature') return bme?.runtimeState.temperatureC ?? bme?.params.temperatureC ?? 27.5;
-        if (method === 'readHumidity') return bme?.runtimeState.humidityPct ?? bme?.params.humidityPct ?? 58;
+        const ack = Boolean(bme);
+        if (method === 'begin') {
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x76',
+            deviceName: 'BME280',
+            registerHex: '0xD0',
+            registerName: 'CHIP_ID',
+            txBytes: [0xd0],
+            rxBytes: ack ? [0x60] : [],
+            ack,
+            clockHz: 400000,
+            summary: ack ? 'Chip ID = 0x60 (BME280 detected)' : 'NACK (No BME280 on bus)',
+          });
+          if (ack) {
+            this.emitBusFrame({
+              protocol: 'I2C',
+              direction: 'W',
+              addressHex: '0x76',
+              deviceName: 'BME280',
+              registerHex: '0xF4',
+              registerName: 'CTRL_MEAS',
+              txBytes: [0xf2, 0x01, 0xf4, 0x27],
+              rxBytes: [],
+              ack: true,
+              clockHz: 400000,
+              summary: 'Oversampling x1, Normal mode',
+            });
+          }
+          return ack;
+        }
+        if (method === 'readTemperature') {
+          const tempC = bme?.runtimeState.temperatureC ?? bme?.params.temperatureC ?? 27.5;
+          const rx = this.readVirtualI2cRegisters(0x76, 0xfa, 3);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x76',
+            deviceName: 'BME280',
+            registerHex: '0xFA',
+            registerName: 'TEMP_MSB..XLSB',
+            txBytes: [0xfa],
+            rxBytes: rx,
+            ack: true,
+            clockHz: 400000,
+            summary: `Temp = ${Number(tempC).toFixed(2)} °C`,
+          });
+          return tempC;
+        }
+        if (method === 'readHumidity') {
+          const hum = bme?.runtimeState.humidityPct ?? bme?.params.humidityPct ?? 58;
+          const rx = this.readVirtualI2cRegisters(0x76, 0xfd, 2);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x76',
+            deviceName: 'BME280',
+            registerHex: '0xFD',
+            registerName: 'HUM_MSB..LSB',
+            txBytes: [0xfd],
+            rxBytes: rx,
+            ack: true,
+            clockHz: 400000,
+            summary: `Humidity = ${Number(hum).toFixed(1)} %`,
+          });
+          return hum;
+        }
         if (method === 'readPressure') {
-          return (bme?.runtimeState.pressureHpa ?? bme?.params.pressureHpa ?? 1013.2) * 100;
+          const hpa = bme?.runtimeState.pressureHpa ?? bme?.params.pressureHpa ?? 1013.2;
+          const rx = this.readVirtualI2cRegisters(0x76, 0xf7, 3);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x76',
+            deviceName: 'BME280',
+            registerHex: '0xF7',
+            registerName: 'PRESS_MSB..XLSB',
+            txBytes: [0xf7],
+            rxBytes: rx,
+            ack: true,
+            clockHz: 400000,
+            summary: `Pressure = ${Number(hpa).toFixed(1)} hPa`,
+          });
+          return hpa * 100;
         }
         if (method === 'readAltitude') {
           const p = bme?.runtimeState.pressureHpa ?? bme?.params.pressureHpa ?? 1013.2;
@@ -2293,8 +2977,55 @@ export class ArduinoVM {
         return 0;
       }
       case 'Adafruit_MPU6050': {
+        const mpu = this.bridge.getComponents().find((c) => c.defId === 'mpu6050');
+        const ack = Boolean(mpu);
         if (method === 'begin') {
-          return Boolean(this.bridge.getComponents().find((c) => c.defId === 'mpu6050'));
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x68',
+            deviceName: 'MPU6050',
+            registerHex: '0x75',
+            registerName: 'WHO_AM_I',
+            txBytes: [0x75],
+            rxBytes: ack ? [0x68] : [],
+            ack,
+            clockHz: 400000,
+            summary: ack ? 'WHO_AM_I = 0x68 (MPU6050 ready)' : 'NACK (No MPU6050)',
+          });
+          if (ack) {
+            this.emitBusFrame({
+              protocol: 'I2C',
+              direction: 'W',
+              addressHex: '0x68',
+              deviceName: 'MPU6050',
+              registerHex: '0x6B',
+              registerName: 'PWR_MGMT_1',
+              txBytes: [0x6b, 0x00],
+              rxBytes: [],
+              ack: true,
+              clockHz: 400000,
+              summary: 'Wake up IMU (CLKSEL=0)',
+            });
+          }
+          return ack;
+        }
+        if (method === 'getEvent') {
+          const rx = this.readVirtualI2cRegisters(0x68, 0x3b, 14);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x68',
+            deviceName: 'MPU6050',
+            registerHex: '0x3B',
+            registerName: 'ACCEL_XOUT_H..GYRO_Z',
+            txBytes: [0x3b],
+            rxBytes: rx,
+            ack: true,
+            clockHz: 400000,
+            summary: 'Burst read 14B Accel/Temp/Gyro',
+          });
+          return 1;
         }
         return 0;
       }
@@ -2305,10 +3036,61 @@ export class ArduinoVM {
       case 'MFRC522': {
         const rfid = this.bridge.getComponents().find((c) => c.defId === 'rfid_rc522');
         const present = Boolean(rfid?.runtimeState.rfidPresent);
-        if (method === 'PICC_IsNewCardPresent') return present && !this.rfidConsumeLatch;
+        const ssPin = this.bridge.board.spi.ss;
+        if (method === 'PCD_Init') {
+          this.emitBusFrame({
+            protocol: 'SPI',
+            direction: 'WR',
+            addressHex: `SS:${ssPin}`,
+            deviceName: 'MFRC522',
+            registerHex: '0x37',
+            registerName: 'VersionReg',
+            txBytes: [(0x37 << 1) | 0x80, 0x00],
+            rxBytes: [0x00, 0x92],
+            ack: true,
+            clockHz: 4000000,
+            summary: 'PCD_Init VersionReg=0x92 (v2.0)',
+          });
+          return 0;
+        }
+        if (method === 'PICC_IsNewCardPresent') {
+          const detected = present && !this.rfidConsumeLatch;
+          this.emitBusFrame({
+            protocol: 'SPI',
+            direction: 'WR',
+            addressHex: `SS:${ssPin}`,
+            deviceName: 'MFRC522',
+            registerHex: '0x04',
+            registerName: 'ComIrqReg',
+            txBytes: [(0x04 << 1) | 0x80, 0x00],
+            rxBytes: [0x00, detected ? 0x30 : 0x00],
+            ack: true,
+            clockHz: 4000000,
+            summary: detected ? 'REQA Tag Present (RxIRq)' : 'REQA Poll (No Tag)',
+          });
+          return detected;
+        }
         if (method === 'PICC_ReadCardSerial') {
+          const uidStr = String(rfid?.runtimeState.rfidUid ?? rfid?.params.uid ?? 'A3 B4 19 0F');
+          const uidBytes = uidStr
+            .split(/[\s:,-]+/)
+            .map((h) => parseInt(h, 16))
+            .filter((n) => Number.isFinite(n));
           if (present) {
             this.rfidConsumeLatch = true;
+            this.emitBusFrame({
+              protocol: 'SPI',
+              direction: 'R',
+              addressHex: `SS:${ssPin}`,
+              deviceName: 'MFRC522',
+              registerHex: '0x09',
+              registerName: 'FIFODataReg',
+              txBytes: [(0x09 << 1) | 0x80],
+              rxBytes: uidBytes.length > 0 ? uidBytes : [0xa3, 0xb4, 0x19, 0x0f],
+              ack: true,
+              clockHz: 4000000,
+              summary: `UID Read: ${uidStr}`,
+            });
             return true;
           }
           this.rfidConsumeLatch = false;

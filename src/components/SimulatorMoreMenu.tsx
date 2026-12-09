@@ -6,6 +6,7 @@ import {
   Check,
   CopyPlus,
   Download,
+  FileJson,
   Folder,
   GraduationCap,
   Home,
@@ -15,6 +16,7 @@ import {
   Palette,
   Puzzle,
   Settings,
+  SlidersHorizontal,
   Smartphone,
   StickyNote,
   Tag,
@@ -22,13 +24,17 @@ import {
 } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
 import { BREADBOARD_COLOR_OPTIONS } from '../types/models';
-import { exportCircuitToPngFile } from './circuitPngExport';
+import { exportCircuitToPngFile, exportWiringDiagramJsonFile } from './circuitPngExport';
 
 interface SimulatorMoreMenuProps {
   buttonClassName?: string;
+  onExportPng?: () => Promise<void> | void;
 }
 
-export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({ buttonClassName }) => {
+export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({
+  buttonClassName,
+  onExportPng,
+}) => {
   const {
     state,
     selectedBoard,
@@ -44,6 +50,7 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({ buttonClas
     setShowTeaching,
     setShowKeyboardShortcuts,
     setShowThemeCustomizer,
+    setShowExportConfig,
     setBreadboardColor,
     toggleComponentLabels,
     clearNotes,
@@ -129,26 +136,68 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({ buttonClas
             type="button"
             onClick={() => {
               setOpen(false);
-              void exportCircuitToPngFile({
-                sketchName: state.sketchName,
-                board: selectedBoard,
-                components: state.components,
-                definitions: state.definitions,
-                wires: state.wires,
-                notes: state.notes,
-                pinStates: state.pinStates,
-                netlist: state.netlist,
-                breadboardColor: state.breadboardColor,
-                showComponentLabels: state.showComponentLabels,
-                isDark: state.theme !== 'LIGHT',
-                lang: state.lang,
-              });
+              if (onExportPng) {
+                void onExportPng();
+              } else {
+                void exportCircuitToPngFile({
+                  sketchName: state.sketchName,
+                  board: selectedBoard,
+                  components: state.components,
+                  definitions: state.definitions,
+                  wires: state.wires,
+                  notes: state.notes,
+                  pinStates: state.pinStates,
+                  netlist: state.netlist,
+                  breadboardColor: state.breadboardColor,
+                  showComponentLabels: state.showComponentLabels,
+                  isDark: state.theme !== 'LIGHT',
+                  lang: state.lang,
+                });
+              }
             }}
             className="w-full px-3 py-2.5 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
           >
             <Camera className="w-4 h-4 text-teal-500 shrink-0" />
             <span className="font-medium">
-              {isMs ? 'Eksport Litar sebagai PNG' : 'Export Circuit as PNG'}
+              {isMs ? 'Eksport Rajah Litar (PNG HD)' : 'Export Wiring Diagram (HD PNG)'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              exportWiringDiagramJsonFile({
+                sketchName: state.sketchName,
+                viewMode: state.simViewMode,
+                board: selectedBoard,
+                components: state.components,
+                definitions: state.definitions,
+                wires: state.wires,
+                notes: state.notes,
+                netlist: state.netlist,
+                breadboardColor: state.breadboardColor,
+              });
+            }}
+            className="w-full px-3 py-2.5 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
+          >
+            <FileJson className="w-4 h-4 text-amber-500 shrink-0" />
+            <span className="font-medium">
+              {isMs ? 'Eksport Rajah Pendawaian (JSON)' : 'Export Wiring Diagram (JSON)'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setShowExportConfig(true);
+            }}
+            className="w-full px-3 py-2.5 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer"
+          >
+            <SlidersHorizontal className="w-4 h-4 text-sky-500 shrink-0" />
+            <span className="font-medium">
+              {isMs ? 'Tetapan Eksport Lanjutan (DPI / JSON)...' : 'Advanced Export Settings (DPI / JSON)...'}
             </span>
           </button>
 

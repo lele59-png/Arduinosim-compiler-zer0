@@ -44,7 +44,8 @@
     "appId": "com.zer0.arduinosimdroid",
     "productName": "ArduinoSim Droid",
     "icon": "build/icon.ico",
-    "compression": "maximum",
+    "compression": "normal",
+    "asar": true,
     "directories": {
       "output": "release"
     },
@@ -79,6 +80,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
+      "differentialPackage": false,
       "unicode": true,
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",

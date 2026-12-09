@@ -29,13 +29,16 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_GITHUB_REPO,
   extractWhatNewBullets,
+  VERSION_CHANGELOG,
 } from '../data/appUpdateChecker';
 import {
   buildCustomLibraryTemplate,
   detectIncludesInCode,
   exportLibraryAsZip,
   matchesLibraryHeader,
+  PRESET_I2C_LIBRARY_TEMPLATES,
   sanitizeLibraryIdentifier,
 } from '../data/defaultLibraries';
 import { ANDROID_LIBRARIES_PATH } from '../data/deviceStorageFolder';
@@ -135,6 +138,7 @@ export const ManagersSheet: React.FC = () => {
   }, [state.githubRepo]);
 
   const [showEsp32QuickExamples, setShowEsp32QuickExamples] = useState(true);
+  const [showI2cPresets, setShowI2cPresets] = useState(true);
 
   const isMs = state.lang === 'ms';
 
@@ -507,6 +511,34 @@ export const ManagersSheet: React.FC = () => {
                     </button>
                   </div>
 
+                  {!editingLibId && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-slate-500 font-semibold">
+                        {isMs ? 'Templat Pantas I2C:' : 'I2C Sensor Presets:'}
+                      </span>
+                      {PRESET_I2C_LIBRARY_TEMPLATES.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            setCustomLibName(preset.name);
+                            setCustomLibAuthor(preset.author);
+                            setCustomLibDesc(isMs ? preset.descriptionMs : preset.descriptionEn);
+                            setCustomLibHeaderCode(preset.headerCode);
+                            setCustomLibCppCode(preset.cppCode);
+                          }}
+                          className={`px-2 py-0.5 rounded-md border font-mono-code cursor-pointer transition-colors ${
+                            customLibName === preset.name
+                              ? 'bg-teal-600 text-white border-teal-500 font-semibold'
+                              : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] hover:border-teal-500 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {preset.name} ({preset.addressHex})
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <div>
                       <label className="block text-[10px] font-mono-code text-slate-500 mb-1">
@@ -632,6 +664,126 @@ export const ManagersSheet: React.FC = () => {
                   ))}
                 </div>
               )}
+
+              {/* Preset Library Templates for Common I2C Sensors (MPU6050, BME280, SHT31, BH1750) */}
+              <section className="rounded-xl border border-teal-500/35 bg-teal-500/6 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowI2cPresets((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] cursor-pointer text-left"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Sparkles className="w-4 h-4 text-teal-500 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-bold text-xs sm:text-sm truncate">
+                        {isMs
+                          ? 'Templat Library Sensor I2C Pratetap (MPU6050, BME280, SHT31, BH1750)'
+                          : 'Preset I2C Sensor Library Templates (MPU6050, BME280, SHT31, BH1750)'}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {isMs
+                          ? 'Cipta atau ubah suai pemacu daftar I2C Wire.h (.h & .cpp) terus ke folder library.'
+                          : 'Install or customize Wire.h I2C register driver templates (.h & .cpp) straight into your library folder.'}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="flex items-center gap-1.5 text-[11px] font-mono-code text-teal-600 dark:text-teal-400 shrink-0">
+                    <span>{PRESET_I2C_LIBRARY_TEMPLATES.length}</span>
+                    {showI2cPresets ? (
+                      <ChevronUp className="w-4 h-4" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4" />
+                    )}
+                  </span>
+                </button>
+
+                {showI2cPresets && (
+                  <div className="p-3 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {PRESET_I2C_LIBRARY_TEMPLATES.map((preset) => {
+                      const alreadySaved = state.libraries.some((l) =>
+                        l.headers.some((h) => h.toLowerCase() === preset.headerName.toLowerCase())
+                      );
+                      return (
+                        <div
+                          key={preset.id}
+                          className="p-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] flex flex-col justify-between gap-2"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-xs font-mono-code text-teal-600 dark:text-teal-300 truncate">
+                                {preset.chip}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-300 font-mono-code text-[10px] font-bold shrink-0">
+                                I2C {preset.addressHex}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              {isMs ? preset.descriptionMs : preset.descriptionEn}
+                            </p>
+                            <div className="text-[10.5px] font-mono-code text-slate-400">
+                              #include &lt;{preset.headerName}&gt;
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingLibId(undefined);
+                                setCustomLibName(preset.name);
+                                setCustomLibAuthor(preset.author);
+                                setCustomLibDesc(isMs ? preset.descriptionMs : preset.descriptionEn);
+                                setCustomLibHeaderCode(preset.headerCode);
+                                setCustomLibCppCode(preset.cppCode);
+                                setShowCustomLibForm(true);
+                              }}
+                              className="px-2 py-1 rounded-md border border-[var(--ide-border-subtle)] hover:border-teal-500 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>{isMs ? 'Ubah Suai' : 'Customize'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const saved = await createOrUpdateCustomLibrary({
+                                  name: preset.name,
+                                  author: preset.author,
+                                  description: isMs ? preset.descriptionMs : preset.descriptionEn,
+                                  headerName: preset.headerName,
+                                  headerCode: preset.headerCode,
+                                  cppName: preset.cppName,
+                                  cppCode: preset.cppCode,
+                                });
+                                setLibMessage(
+                                  isMs
+                                    ? `Templat I2C '${saved.name}' dipasang. Guna #include <${saved.headers[0]}> dalam kod anda.`
+                                    : `I2C template '${saved.name}' installed. Use #include <${saved.headers[0]}> in your sketch.`
+                                );
+                              }}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
+                                alreadySaved
+                                  ? 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-300'
+                                  : 'bg-teal-600 hover:bg-teal-500 text-white'
+                              }`}
+                            >
+                              {alreadySaved ? <Check className="w-3 h-3" /> : <Plus className="w-3 h-3" />}
+                              <span>
+                                {alreadySaved
+                                  ? isMs
+                                    ? 'Pasang Lagi'
+                                    : 'Installed'
+                                  : isMs
+                                  ? 'Pasang Templat'
+                                  : 'Install Template'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
 
               {/* Pre-loaded Common ESP32 Quick-Start Sketches */}
               {esp32QuickExamples.length > 0 && (
@@ -1415,8 +1567,22 @@ export const ManagersSheet: React.FC = () => {
                     value={repoInput}
                     onChange={(e) => setRepoInput(e.target.value)}
                     onBlur={() => setGithubRepo(repoInput)}
+                    placeholder={DEFAULT_GITHUB_REPO}
                     className="flex-1 h-8 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs"
                   />
+                  {repoInput.trim() !== DEFAULT_GITHUB_REPO && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRepoInput(DEFAULT_GITHUB_REPO);
+                        setGithubRepo(DEFAULT_GITHUB_REPO);
+                        void checkForAppUpdates(DEFAULT_GITHUB_REPO);
+                      }}
+                      className="h-8 px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs font-medium hover:border-teal-500 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={state.updateChecking}
@@ -1424,10 +1590,18 @@ export const ManagersSheet: React.FC = () => {
                       setGithubRepo(repoInput);
                       void checkForAppUpdates(repoInput);
                     }}
-                    className="h-8 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    className="h-8 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${state.updateChecking ? 'animate-spin' : ''}`} />
-                    <span>{isMs ? 'Semak' : 'Check'}</span>
+                    <span>
+                      {state.updateChecking
+                        ? isMs
+                          ? 'Menyemak...'
+                          : 'Checking...'
+                        : isMs
+                        ? 'Semak'
+                        : 'Check'}
+                    </span>
                   </button>
                 </div>
 
@@ -1437,31 +1611,50 @@ export const ManagersSheet: React.FC = () => {
 
                 {state.updateInfo && (
                   <div className="p-2.5 rounded-lg bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] space-y-2 text-xs">
-                    <div className="font-semibold flex items-center justify-between gap-2">
+                    <div className="font-semibold flex flex-wrap items-center justify-between gap-2">
                       <span>
                         {state.updateInfo.hasUpdate
                           ? `${isMs ? 'Versi baharu tersedia' : 'Update available'}: ${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''}`
                           : `${isMs ? 'Anda menggunakan versi terkini' : 'You are on the latest version'} (${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''})`}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveModal(null);
-                          openMainMenuSection('UPDATES');
-                        }}
-                        className="text-[11px] text-teal-500 hover:underline font-semibold shrink-0 cursor-pointer"
-                      >
-                        {isMs ? 'Lihat Apa Yang Baharu →' : "View What's New →"}
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {state.updateInfo.checkedAt && (
+                          <span className="text-[10px] font-mono-code text-slate-400">
+                            {new Date(state.updateInfo.checkedAt).toLocaleTimeString()}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveModal(null);
+                            openMainMenuSection('UPDATES');
+                          }}
+                          className="text-[11px] text-teal-500 hover:underline font-semibold cursor-pointer"
+                        >
+                          {isMs ? 'Lihat Apa Yang Baharu →' : "View What's New →"}
+                        </button>
+                      </div>
                     </div>
 
                     {(() => {
+                      const matchingLocalLog = VERSION_CHANGELOG.find(
+                        (c) =>
+                          c.version === state.updateInfo?.latestVersionName ||
+                          c.version === state.installedVersionName
+                      );
+                      const rawFallback = extractWhatNewBullets(state.updateInfo.releaseNotes);
                       const relBullets =
                         state.updateInfo.newerReleases && state.updateInfo.newerReleases.length > 0
                           ? state.updateInfo.newerReleases.flatMap((rel) =>
                               extractWhatNewBullets(rel.notes).map((line) => `${rel.tag}: ${line}`)
                             )
-                          : extractWhatNewBullets(state.updateInfo.releaseNotes);
+                          : rawFallback.length > 0
+                          ? rawFallback
+                          : matchingLocalLog
+                          ? isMs
+                            ? matchingLocalLog.highlightsMs
+                            : matchingLocalLog.highlightsEn
+                          : [];
                       const commits = state.updateInfo.recentCommits ?? [];
                       if (relBullets.length === 0 && commits.length === 0) return null;
                       return (

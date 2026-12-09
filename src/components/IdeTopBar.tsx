@@ -17,6 +17,7 @@ import {
   Keyboard,
   LayoutGrid,
   Maximize2,
+  MonitorSmartphone,
   Pause,
   Play,
   Power,
@@ -24,12 +25,16 @@ import {
   Save,
   Search,
   Settings,
+  Smartphone,
   Sparkles,
   Square,
+  Tablet,
   Trash2,
   Usb,
   X,
   Zap,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { getElectronOllama } from '../hardware/ollamaClient';
 import { useIde } from '../state/useIdeStore';
@@ -63,6 +68,8 @@ export const IdeTopBar: React.FC = () => {
     toggleOllamaEnabled,
     setActiveScreen,
     setPaneView,
+    setLayoutMode,
+    applyHeaderZoom,
     selectFileTab,
     jumpToCodeLine,
     verifyCode,
@@ -416,7 +423,7 @@ export const IdeTopBar: React.FC = () => {
             }
           }}
           onPointerDown={(e) => {
-            if (e.button !== 0 || (e.target as HTMLElement).closest('button,input')) return;
+            if (e.button !== 0 || (e.target as HTMLElement).closest('button,input,select')) return;
             const el = toolbarScrollRef.current;
             if (!el) return;
             dragScrollStateRef.current = {
@@ -531,6 +538,145 @@ export const IdeTopBar: React.FC = () => {
             </button>
           );
         })}
+      </div>
+
+      {/* Quick Action Toolbar: Layout Modes & Zoom Levels */}
+      <div
+        role="toolbar"
+        aria-label={isMs ? 'Bar Tindakan Pantas Susun Atur & Zum' : 'Quick Layout & Zoom Toolbar'}
+        className="h-8 px-1 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 border border-[var(--ide-border-subtle)] flex items-center gap-1 shrink-0"
+      >
+        {/* Layout Mode Switcher (Auto / Tablet Side-by-Side / Phone Stacked) */}
+        <div className="flex items-center gap-0.5">
+          {(
+            [
+              [
+                'AUTO',
+                isMs ? 'Auto' : 'Auto',
+                isMs ? 'Susun Atur Auto Responsif' : 'Auto Responsive Layout',
+                MonitorSmartphone,
+              ],
+              [
+                'TABLET',
+                isMs ? 'Tablet' : 'Tablet',
+                isMs ? 'Susun Atur Tablet (Bersebelahan)' : 'Tablet Side-by-Side Layout',
+                Tablet,
+              ],
+              [
+                'PHONE',
+                isMs ? 'Telefon' : 'Phone',
+                isMs ? 'Susun Atur Telefon (Atas/Bawah)' : 'Phone Stacked Layout',
+                Smartphone,
+              ],
+            ] as const
+          ).map(([mode, shortLabel, tooltip, Icon]) => {
+            const active = state.layoutMode === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => {
+                  setLayoutMode(mode);
+                  if (mode !== 'AUTO' && state.paneView !== 'SPLIT') {
+                    setPaneView('SPLIT');
+                  }
+                }}
+                title={tooltip}
+                aria-label={tooltip}
+                aria-pressed={active}
+                className={`h-6 px-1.5 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-teal-600 text-white font-semibold shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-300/60 dark:hover:bg-slate-700/60'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">{shortLabel}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="h-4 w-px bg-[var(--ide-border-subtle)]" />
+
+        {/* Zoom Level Quick Controls */}
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => applyHeaderZoom('OUT')}
+            title={
+              state.paneView === 'CODE'
+                ? isMs
+                  ? 'Kecilkan saiz teks editor'
+                  : 'Zoom out code editor'
+                : isMs
+                ? 'Zum keluar kanvas simulator'
+                : 'Zoom out simulator canvas'
+            }
+            aria-label={isMs ? 'Zum keluar' : 'Zoom out'}
+            className="h-6 w-6 rounded-md flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-300/60 dark:hover:bg-slate-700/60 hover:text-teal-500 cursor-pointer transition-colors"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+
+          {(() => {
+            const displayZoomPct =
+              state.paneView === 'CODE'
+                ? Math.round((state.fontSize / 14) * 100)
+                : state.simZoomPct;
+            const presets = [50, 75, 100, 125, 150, 200];
+            const hasExact = presets.includes(displayZoomPct);
+            return (
+              <select
+                value={String(displayZoomPct)}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (val === 100) {
+                    applyHeaderZoom('RESET');
+                  } else {
+                    applyHeaderZoom('SET', val);
+                  }
+                }}
+                title={
+                  state.paneView === 'CODE'
+                    ? isMs
+                      ? 'Tahap zum editor kod'
+                      : 'Code editor zoom level'
+                    : isMs
+                    ? 'Tahap zum litar simulator'
+                    : 'Simulator zoom level'
+                }
+                aria-label={isMs ? 'Pilih tahap zum' : 'Select zoom level'}
+                className="h-6 px-1 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-mono-code font-semibold text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none focus:border-teal-500"
+              >
+                {!hasExact && <option value={String(displayZoomPct)}>{displayZoomPct}%</option>}
+                {presets.map((p) => (
+                  <option key={p} value={String(p)}>
+                    {p === 100 ? (isMs ? '100% (Muat)' : '100% (Fit)') : `${p}%`}
+                  </option>
+                ))}
+              </select>
+            );
+          })()}
+
+          <button
+            type="button"
+            onClick={() => applyHeaderZoom('IN')}
+            title={
+              state.paneView === 'CODE'
+                ? isMs
+                  ? 'Besarkan saiz teks editor'
+                  : 'Zoom in code editor'
+                : isMs
+                ? 'Zum masuk kanvas simulator'
+                : 'Zoom in simulator canvas'
+            }
+            aria-label={isMs ? 'Zum masuk' : 'Zoom in'}
+            className="h-6 w-6 rounded-md flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-300/60 dark:hover:bg-slate-700/60 hover:text-teal-500 cursor-pointer transition-colors"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Verify */}

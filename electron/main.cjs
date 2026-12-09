@@ -2738,7 +2738,7 @@ function registerSerialMonitorIpcHandlers() {
 // ============================================================================
 // Dedicated port 11435 avoids colliding with any separate system Ollama on 11434 whose models folder lacks bundled models.
 const OLLAMA_HOST = process.env.ASIM_OLLAMA_HOST || 'http://127.0.0.1:11435';
-const PREBUNDLED_OLLAMA_MODELS = ['qwen2.5-coder:1.5b'];
+const PREBUNDLED_OLLAMA_MODELS = ['qwen2.5-coder:1.5b', 'qwen2.5-coder:0.5b'];
 const PRIORITY_OLLAMA_7B_MODEL = 'qwen2.5-coder:7b';
 const AUTO_INSTALL_OLLAMA_MODELS = [PRIORITY_OLLAMA_7B_MODEL, 'qwen3:4b', 'qwen3:8b'];
 const DEFAULT_OLLAMA_MODEL = PREBUNDLED_OLLAMA_MODELS[0];
@@ -3196,7 +3196,9 @@ async function getOllamaStatus() {
     bundledModels: diskModels,
     version,
     host: OLLAMA_HOST,
-    defaultModel: has7bModel ? PRIORITY_OLLAMA_7B_MODEL : DEFAULT_OLLAMA_MODEL,
+    defaultModel: has7bModel
+      ? PRIORITY_OLLAMA_7B_MODEL
+      : diskModels[0] || models[0]?.name || DEFAULT_OLLAMA_MODEL,
     priorityModel: PRIORITY_OLLAMA_7B_MODEL,
     has7bModel,
     autoInstallingModel: activeAutoInstallingModel,

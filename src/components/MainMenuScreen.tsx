@@ -43,6 +43,7 @@ import { getElectronOllama } from '../hardware/ollamaClient';
 import { BUILTIN_EXAMPLES, getExamplesForBoard } from '../data/builtinExamples';
 import {
   compareSemVer,
+  DEFAULT_GITHUB_REPO,
   extractWhatNewBullets,
   INSTALLED_VERSION_CODE,
   VERSION_CHANGELOG,
@@ -190,7 +191,7 @@ export const MainMenuScreen: React.FC = () => {
     if (autoCheckedUpdatesRef.current) return;
     if (!state.updateInfo && !state.updateChecking && !state.updateError) {
       autoCheckedUpdatesRef.current = true;
-      void checkForAppUpdates();
+      void checkForAppUpdates(undefined, { silent: true });
     }
   }, [state.updateInfo, state.updateChecking, state.updateError, checkForAppUpdates]);
 
@@ -2017,8 +2018,23 @@ export const MainMenuScreen: React.FC = () => {
                       value={repoInput}
                       onChange={(e) => setRepoInput(e.target.value)}
                       onBlur={() => setGithubRepo(repoInput)}
+                      placeholder={DEFAULT_GITHUB_REPO}
                       className="flex-1 h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs"
                     />
+                    {repoInput.trim() !== DEFAULT_GITHUB_REPO && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRepoInput(DEFAULT_GITHUB_REPO);
+                          setGithubRepo(DEFAULT_GITHUB_REPO);
+                          void checkForAppUpdates(DEFAULT_GITHUB_REPO);
+                        }}
+                        title={isMs ? 'Set semula ke repo rasmi' : 'Reset to official repo'}
+                        className="h-9 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs font-medium hover:border-teal-500 cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={state.updateChecking}
@@ -2026,16 +2042,44 @@ export const MainMenuScreen: React.FC = () => {
                         setGithubRepo(repoInput);
                         void checkForAppUpdates(repoInput);
                       }}
-                      className="h-9 px-3.5 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                      className="h-9 px-3.5 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${state.updateChecking ? 'animate-spin' : ''}`} />
-                      <span>{isMs ? 'Semak Update' : 'Check Updates'}</span>
+                      <span>
+                        {state.updateChecking
+                          ? isMs
+                            ? 'Menyemak...'
+                            : 'Checking...'
+                          : isMs
+                          ? 'Semak Update'
+                          : 'Check Updates'}
+                      </span>
                     </button>
                   </div>
                 </div>
 
+                {state.updateChecking && !state.updateInfo && (
+                  <div className="p-3 rounded-lg border border-teal-500/30 bg-teal-500/10 text-xs text-teal-600 dark:text-teal-300 flex items-center gap-2">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span>
+                      {isMs
+                        ? 'Sedang menyemak keluaran terbaru di GitHub...'
+                        : 'Checking GitHub for the latest release...'}
+                    </span>
+                  </div>
+                )}
+
                 {state.updateError && (
-                  <p className="text-xs text-rose-500">{state.updateError}</p>
+                  <div className="p-2.5 rounded-lg border border-rose-500/35 bg-rose-500/10 text-xs text-rose-500 flex items-center justify-between gap-2">
+                    <span>{state.updateError}</span>
+                    <button
+                      type="button"
+                      onClick={() => void checkForAppUpdates(repoInput)}
+                      className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold shrink-0 cursor-pointer"
+                    >
+                      {isMs ? 'Cuba Lagi' : 'Retry'}
+                    </button>
+                  </div>
                 )}
 
                 {state.updateInfo && (
@@ -2046,17 +2090,36 @@ export const MainMenuScreen: React.FC = () => {
                           ? `${isMs ? 'Versi Baharu Tersedia' : 'New Version Available'}: v${state.installedVersionName} → ${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''}`
                           : `${isMs ? 'Anda menggunakan versi terbaru' : 'Up to date'} (${state.updateInfo.latestTag}${state.updateInfo.latestVersionCode ? ` · Build ${state.updateInfo.latestVersionCode}` : ''})`}
                       </span>
-                      {state.updateInfo.publishedAt && (
-                        <span className="font-mono-code text-slate-500 tabular-nums">
-                          {new Date(state.updateInfo.publishedAt).toLocaleDateString()}
-                        </span>
-                      )}
+                      <div className="flex items-center gap-2 font-mono-code text-[11px] text-slate-500 tabular-nums">
+                        {state.updateInfo.publishedAt && (
+                          <span>{new Date(state.updateInfo.publishedAt).toLocaleDateString()}</span>
+                        )}
+                        {state.updateInfo.checkedAt && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-500/10 text-[10px]">
+                            {isMs ? 'Disemak' : 'Checked'}{' '}
+                            {new Date(state.updateInfo.checkedAt).toLocaleTimeString()}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     {/* Prominent What's New in This / Latest Update section */}
                     {(() => {
                       const newerReleases = state.updateInfo.newerReleases ?? [];
-                      const fallbackBullets = extractWhatNewBullets(state.updateInfo.releaseNotes);
+                      const matchingLocalLog = VERSION_CHANGELOG.find(
+                        (c) =>
+                          c.version === state.updateInfo?.latestVersionName ||
+                          c.version === state.installedVersionName
+                      );
+                      const rawFallbackBullets = extractWhatNewBullets(state.updateInfo.releaseNotes);
+                      const fallbackBullets =
+                        rawFallbackBullets.length > 0
+                          ? rawFallbackBullets
+                          : matchingLocalLog
+                          ? isMs
+                            ? matchingLocalLog.highlightsMs
+                            : matchingLocalLog.highlightsEn
+                          : [];
                       const recentCommits = state.updateInfo.recentCommits ?? [];
                       const newerChangelogEntries = VERSION_CHANGELOG.filter(
                         (c) => compareSemVer(c.version, state.installedVersionName) > 0

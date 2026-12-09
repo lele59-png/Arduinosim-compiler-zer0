@@ -138,7 +138,15 @@ export type ActiveModalType =
   | 'SETTINGS'
   | null;
 
-export type SerialTab = 'COMPILE' | 'MONITOR' | 'PLOTTER' | 'OSCILLOSCOPE' | 'WIRELESS' | 'STATS';
+export type SerialTab =
+  | 'COMPILE'
+  | 'MONITOR'
+  | 'PLOTTER'
+  | 'OSCILLOSCOPE'
+  | 'BUS_SNIFFER'
+  | 'I2C_TELEMETRY'
+  | 'WIRELESS'
+  | 'STATS';
 export type FirmwareSource = 'BRIDGE' | 'BRIDGE_DIRECT' | 'FILE';
 
 export interface BoardUart {
@@ -569,6 +577,32 @@ export interface OscilloscopeSample {
   voltages: Record<string, number>;
 }
 
+export interface LogicTransitionEvent {
+  timeMs: number;
+  pin: string;
+  level: 0 | 1;
+  source: 'digital' | 'pwm' | 'tone' | 'i2c' | 'spi';
+}
+
+export type BusProtocol = 'I2C' | 'SPI';
+export type BusDirection = 'W' | 'R' | 'WR' | 'INIT';
+
+export interface BusTrafficFrame {
+  id: string;
+  timeMs: number;
+  protocol: BusProtocol;
+  direction: BusDirection;
+  addressHex: string;
+  deviceName: string;
+  registerHex?: string;
+  registerName?: string;
+  txBytes: number[];
+  rxBytes: number[];
+  ack: boolean;
+  clockHz?: number;
+  summary: string;
+}
+
 export interface WirelessPacket {
   id: string;
   timestampMs: number;
@@ -636,6 +670,8 @@ export interface ReleaseUpdateInfo {
   releaseNotes: string;
   newerReleases?: ReleaseSummaryEntry[];
   recentCommits?: ReleaseCommitSummary[];
+  checkedAt?: string;
+  source?: 'GITHUB_API' | 'RAW_FALLBACK';
 }
 
 export interface BoardMemoryReport {

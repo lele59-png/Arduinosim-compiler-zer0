@@ -657,6 +657,293 @@ int ${sym.toLowerCase()}Add(int a, int b) {
   return { headerName, cppName, headerCode, cppCode };
 }
 
+export interface I2cSensorLibraryPreset {
+  id: string;
+  name: string;
+  chip: string;
+  addressHex: string;
+  author: string;
+  descriptionEn: string;
+  descriptionMs: string;
+  headerName: string;
+  cppName: string;
+  headerCode: string;
+  cppCode: string;
+}
+
+export const PRESET_I2C_LIBRARY_TEMPLATES: I2cSensorLibraryPreset[] = [
+  {
+    id: 'preset_mpu6050_i2c',
+    name: 'MPU6050Sensor',
+    chip: 'MPU6050 6-Axis IMU',
+    addressHex: '0x68',
+    author: 'ArduinoSim I2C Presets',
+    descriptionEn: 'I2C register template for MPU6050 accelerometer, gyroscope, and WHO_AM_I check.',
+    descriptionMs: 'Templat daftar I2C untuk pecutan, giroskop, dan semakan WHO_AM_I MPU6050.',
+    headerName: 'MPU6050Sensor.h',
+    cppName: 'MPU6050Sensor.cpp',
+    headerCode: `#ifndef MPU6050_SENSOR_H
+#define MPU6050_SENSOR_H
+
+#include <Arduino.h>
+#include <Wire.h>
+
+class MPU6050Sensor {
+  public:
+    MPU6050Sensor(uint8_t addr = 0x68);
+    bool begin();
+    uint8_t readWhoAmI();
+    float readAccelX();
+    float readAccelY();
+    float readAccelZ();
+    float readGyroZ();
+  private:
+    uint8_t _addr;
+    int16_t readReg16(uint8_t reg);
+};
+
+#endif
+`,
+    cppCode: `#include "MPU6050Sensor.h"
+
+MPU6050Sensor::MPU6050Sensor(uint8_t addr) {
+  _addr = addr;
+}
+
+bool MPU6050Sensor::begin() {
+  Wire.begin();
+  Wire.beginTransmission(_addr);
+  Wire.write(0x6B); // PWR_MGMT_1
+  Wire.write(0x00); // Wake up MPU6050
+  return Wire.endTransmission() == 0;
+}
+
+uint8_t MPU6050Sensor::readWhoAmI() {
+  Wire.beginTransmission(_addr);
+  Wire.write(0x75); // WHO_AM_I
+  Wire.endTransmission(false);
+  Wire.requestFrom(_addr, 1);
+  return Wire.available() ? Wire.read() : 0;
+}
+
+int16_t MPU6050Sensor::readReg16(uint8_t reg) {
+  Wire.beginTransmission(_addr);
+  Wire.write(reg);
+  Wire.endTransmission(false);
+  Wire.requestFrom(_addr, 2);
+  if (Wire.available() < 2) return 0;
+  int16_t hi = Wire.read();
+  int16_t lo = Wire.read();
+  return (hi << 8) | lo;
+}
+
+float MPU6050Sensor::readAccelX() { return readReg16(0x3B) / 16384.0; }
+float MPU6050Sensor::readAccelY() { return readReg16(0x3D) / 16384.0; }
+float MPU6050Sensor::readAccelZ() { return readReg16(0x3F) / 16384.0; }
+float MPU6050Sensor::readGyroZ()  { return readReg16(0x47) / 131.0; }
+`,
+  },
+  {
+    id: 'preset_bme280_i2c',
+    name: 'BME280Sensor',
+    chip: 'BME280 Env (T/H/P)',
+    addressHex: '0x76',
+    author: 'ArduinoSim I2C Presets',
+    descriptionEn: 'I2C driver template for BME280 chip_id (0xD0), ctrl_meas (0xF4), and P/T/H registers.',
+    descriptionMs: 'Templat pemacu I2C untuk chip_id (0xD0), ctrl_meas (0xF4), & daftar P/T/H BME280.',
+    headerName: 'BME280Sensor.h',
+    cppName: 'BME280Sensor.cpp',
+    headerCode: `#ifndef BME280_SENSOR_H
+#define BME280_SENSOR_H
+
+#include <Arduino.h>
+#include <Wire.h>
+
+class BME280Sensor {
+  public:
+    BME280Sensor(uint8_t addr = 0x76);
+    bool begin();
+    uint8_t readChipId();
+    float readTemperatureC();
+    float readHumidityPct();
+    float readPressureHpa();
+  private:
+    uint8_t _addr;
+};
+
+#endif
+`,
+    cppCode: `#include "BME280Sensor.h"
+
+BME280Sensor::BME280Sensor(uint8_t addr) {
+  _addr = addr;
+}
+
+bool BME280Sensor::begin() {
+  Wire.begin();
+  Wire.beginTransmission(_addr);
+  Wire.write(0xF4); // ctrl_meas
+  Wire.write(0x27); // Normal mode, 1x oversampling
+  return Wire.endTransmission() == 0;
+}
+
+uint8_t BME280Sensor::readChipId() {
+  Wire.beginTransmission(_addr);
+  Wire.write(0xD0); // chip_id
+  Wire.endTransmission(false);
+  Wire.requestFrom(_addr, 1);
+  return Wire.available() ? Wire.read() : 0;
+}
+
+float BME280Sensor::readTemperatureC() {
+  Wire.beginTransmission(_addr);
+  Wire.write(0xFA); // temp_msb
+  Wire.endTransmission(false);
+  Wire.requestFrom(_addr, 2);
+  if (Wire.available() < 2) return 0.0;
+  int raw = (Wire.read() << 8) | Wire.read();
+  return (raw / 100.0) - 40.0;
+}
+
+float BME280Sensor::readHumidityPct() {
+  Wire.beginTransmission(_addr);
+  Wire.write(0xFD); // hum_msb
+  Wire.endTransmission(false);
+  Wire.requestFrom(_addr, 2);
+  if (Wire.available() < 2) return 0.0;
+  int raw = (Wire.read() << 8) | Wire.read();
+  return raw / 100.0;
+}
+
+float BME280Sensor::readPressureHpa() {
+  Wire.beginTransmission(_addr);
+  Wire.write(0xF7); // press_msb
+  Wire.endTransmission(false);
+  Wire.requestFrom(_addr, 2);
+  if (Wire.available() < 2) return 0.0;
+  int raw = (Wire.read() << 8) | Wire.read();
+  return raw / 10.0;
+}
+`,
+  },
+  {
+    id: 'preset_sht31_i2c',
+    name: 'SHT31Sensor',
+    chip: 'SHT31 Temp & Humidity',
+    addressHex: '0x44',
+    author: 'ArduinoSim I2C Presets',
+    descriptionEn: 'I2C single-shot temperature & relative humidity library template for SHT31-D.',
+    descriptionMs: 'Templat library suhu & kelembapan relatif I2C untuk sensor SHT31-D.',
+    headerName: 'SHT31Sensor.h',
+    cppName: 'SHT31Sensor.cpp',
+    headerCode: `#ifndef SHT31_SENSOR_H
+#define SHT31_SENSOR_H
+
+#include <Arduino.h>
+#include <Wire.h>
+
+class SHT31Sensor {
+  public:
+    SHT31Sensor(uint8_t addr = 0x44);
+    bool begin();
+    float readTemperature();
+    float readHumidity();
+  private:
+    uint8_t _addr;
+};
+
+#endif
+`,
+    cppCode: `#include "SHT31Sensor.h"
+
+SHT31Sensor::SHT31Sensor(uint8_t addr) {
+  _addr = addr;
+}
+
+bool SHT31Sensor::begin() {
+  Wire.begin();
+  Wire.beginTransmission(_addr);
+  return Wire.endTransmission() == 0;
+}
+
+float SHT31Sensor::readTemperature() {
+  Wire.beginTransmission(_addr);
+  Wire.write(0x24);
+  Wire.write(0x00);
+  Wire.endTransmission();
+  delay(15);
+  Wire.requestFrom(_addr, 6);
+  if (Wire.available() < 2) return 25.0;
+  uint16_t raw = (Wire.read() << 8) | Wire.read();
+  return -45.0 + 175.0 * (raw / 65535.0);
+}
+
+float SHT31Sensor::readHumidity() {
+  Wire.beginTransmission(_addr);
+  Wire.write(0x24);
+  Wire.write(0x00);
+  Wire.endTransmission();
+  delay(15);
+  Wire.requestFrom(_addr, 6);
+  if (Wire.available() < 5) return 55.0;
+  Wire.read();
+  Wire.read();
+  Wire.read();
+  uint16_t raw = (Wire.read() << 8) | Wire.read();
+  return 100.0 * (raw / 65535.0);
+}
+`,
+  },
+  {
+    id: 'preset_bh1750_i2c',
+    name: 'BH1750Light',
+    chip: 'BH1750 Digital Lux',
+    addressHex: '0x23',
+    author: 'ArduinoSim I2C Presets',
+    descriptionEn: 'I2C ambient light lux meter template for BH1750FVI continuous high-res mode.',
+    descriptionMs: 'Templat meter cahaya lux I2C untuk BH1750FVI mod resolusi tinggi berterusan.',
+    headerName: 'BH1750Light.h',
+    cppName: 'BH1750Light.cpp',
+    headerCode: `#ifndef BH1750_LIGHT_H
+#define BH1750_LIGHT_H
+
+#include <Arduino.h>
+#include <Wire.h>
+
+class BH1750Light {
+  public:
+    BH1750Light(uint8_t addr = 0x23);
+    bool begin();
+    float readLightLevel();
+  private:
+    uint8_t _addr;
+};
+
+#endif
+`,
+    cppCode: `#include "BH1750Light.h"
+
+BH1750Light::BH1750Light(uint8_t addr) {
+  _addr = addr;
+}
+
+bool BH1750Light::begin() {
+  Wire.begin();
+  Wire.beginTransmission(_addr);
+  Wire.write(0x10); // Continuous High-Resolution Mode
+  return Wire.endTransmission() == 0;
+}
+
+float BH1750Light::readLightLevel() {
+  Wire.requestFrom(_addr, 2);
+  if (Wire.available() < 2) return 0.0;
+  uint16_t level = (Wire.read() << 8) | Wire.read();
+  return level / 1.2;
+}
+`,
+  },
+];
+
 export function createCustomLibraryObject(params: {
   id?: string;
   name: string;

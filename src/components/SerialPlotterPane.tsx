@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Pause, Play, Plus, RotateCcw } from 'lucide-react';
+import { Cpu, Pause, Play, Plus, RotateCcw, Waves } from 'lucide-react';
 import {
   CartesianGrid,
   Line,
@@ -123,7 +123,7 @@ const PlotterTooltip: React.FC<{
 };
 
 export const SerialPlotterPane: React.FC = () => {
-  const { state, selectedBoard, t } = useIde();
+  const { state, selectedBoard, t, setSerialTab } = useIde();
   const isMs = state.lang === 'ms';
 
   const [windowSize, setWindowSize] = useState<number>(80);
@@ -451,6 +451,34 @@ export const SerialPlotterPane: React.FC = () => {
           >
             {isPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
             <span>{isPaused ? (isMs ? 'Sambung' : 'Resume') : (isMs ? 'Jeda' : 'Pause')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSerialTab('OSCILLOSCOPE')}
+            title={
+              isMs
+                ? 'Buka panel analisis gelombang Osiloskop & Penganalisis Logik'
+                : 'Open interactive Oscilloscope waveform & Logic Analyzer panel'
+            }
+            className="h-6 px-2 rounded-md border border-teal-500/40 bg-teal-500/10 hover:bg-teal-500/20 text-teal-600 dark:text-teal-300 flex items-center gap-1 text-[10.5px] font-semibold cursor-pointer"
+          >
+            <Waves className="w-3 h-3" />
+            <span>{isMs ? 'Osiloskop' : 'Scope'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSerialTab('BUS_SNIFFER')}
+            title={
+              isMs
+                ? 'Buka penangkap trafik bas I2C / SPI & penyahkod daftar sensor'
+                : 'Open I2C / SPI bus traffic protocol sniffer'
+            }
+            className="h-6 px-2 rounded-md border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-300 flex items-center gap-1 text-[10.5px] font-semibold cursor-pointer"
+          >
+            <Cpu className="w-3 h-3" />
+            <span>I2C/SPI</span>
           </button>
 
           {(disabledVarNames.length > 0 || trackedPins.length > 0) && (

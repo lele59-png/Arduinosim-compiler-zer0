@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
+  Check,
   Crosshair,
+  FileJson,
   Grid,
   Hand,
   Maximize2,
@@ -49,6 +52,8 @@ import {
 } from './sim3d/texturesAndMaterials';
 import { ComponentLibraryPane } from './ComponentLibraryPane';
 import { ComponentPropertiesModal } from './ComponentPropertiesModal';
+import { export3dCanvasToPngFile, exportWiringDiagramJsonFile } from './circuitPngExport';
+import type { Export3dConfiguredDetail } from './ExportConfigModal';
 import { SimulationTransportBar } from './SimulationTransportBar';
 import { SimulatorMoreMenu } from './SimulatorMoreMenu';
 
@@ -77,6 +82,7 @@ export const Simulator3DCanvas: React.FC = () => {
     selectedBoard,
     t,
     setSimViewMode,
+    setSimZoomPct,
     returnToMainWorkspace,
     updateComponentRuntime,
     moveComponent,
@@ -87,6 +93,7 @@ export const Simulator3DCanvas: React.FC = () => {
     undoCircuit,
     redoCircuit,
     pushCircuitUndoSnapshot,
+    setShowExportConfig,
   } = useIde();
 
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -98,6 +105,9 @@ export const Simulator3DCanvas: React.FC = () => {
   const [showPalette, setShowPalette] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [contextLost, setContextLost] = useState(false);
+  const [isExportingPng, setIsExportingPng] = useState(false);
+  const [pngExportSuccess, setPngExportSuccess] = useState(false);
+  const [jsonExportSuccess, setJsonExportSuccess] = useState(false);
 
   // Refs bridging React state -> imperative Three.js scene & rAF loop
   const latestRef = useRef({
@@ -1081,6 +1091,28 @@ export const Simulator3DCanvas: React.FC = () => {
     startCameraTransition(_scratchCenter.clone().add(_scratchDir), _scratchCenter.clone());
   }, [startCameraTransition]);
 
+  useEffect(() => {
+    setSimZoomPct(Math.round(zoomPreset * 100));
+  }, [zoomPreset, setSimZoomPct]);
+
+  useEffect(() => {
+    const onHeaderZoom = (e: Event) => {
+      const detail = (e as CustomEvent<{ action: 'IN' | 'OUT' | 'RESET' | 'SET'; pct?: number }>).detail;
+      if (!detail) return;
+      if (detail.action === 'IN') {
+        applyZoomPreset(Math.min(2.5, Number((zoomPreset * 1.2).toFixed(2))));
+      } else if (detail.action === 'OUT') {
+        applyZoomPreset(Math.max(0.4, Number((zoomPreset * 0.82).toFixed(2))));
+      } else if (detail.action === 'RESET') {
+        autoFit();
+      } else if (detail.action === 'SET' && typeof detail.pct === 'number') {
+        applyZoomPreset(Math.max(0.4, Math.min(2.5, detail.pct / 100)));
+      }
+    };
+    window.addEventListener('arduinosim:canvas-zoom', onHeaderZoom);
+    return () => window.removeEventListener('arduinosim:canvas-zoom', onHeaderZoom);
+  }, [applyZoomPreset, autoFit, zoomPreset]);
+
   const autoCenter = useCallback(() => {
     const ctxObj = threeRef.current;
     if (!ctxObj) return;
@@ -1180,6 +1212,125 @@ export const Simulator3DCanvas: React.FC = () => {
     state.showKeyboardShortcuts,
     state.showThemeCustomizer,
     undoCircuit,
+  ]);
+
+  const handleExport3dPng = useCallback(async () => {
+    const three = threeRef.current;
+    const container = mountRef.current;
+    if (!three || !container || isExportingPng) return;
+    setIsExportingPng(true);
+    const { renderer, scene, camera } = three;
+    const origW = Math.max(120, container.clientWidth);
+    const origH = Math.max(120, container.clientHeight);
+    const origPr = renderer.getPixelRatio();
+    try {
+      const maxDim = three.isSoftwareGl ? 1920 : 2880;
+      const scale = Math.min(3, maxDim / Math.max(origW, origH));
+      const hiW = Math.max(origW, Math.round(origW * scale));
+      const hiH = Math.max(origH, Math.round(origH * scale));
+      renderer.setPixelRatio(1);
+      renderer.setSize(hiW, hiH, false);
+      renderer.render(scene, camera);
+
+      await export3dCanvasToPngFile(renderer.domElement, {
+        sketchName: state.sketchName,
+        boardName: selectedBoard.name,
+        componentCount: state.components.length,
+        wireCount: state.wires.length,
+        isDark: state.theme !== 'LIGHT',
+        lang: state.lang,
+      });
+      setPngExportSuccess(true);
+      window.setTimeout(() => setPngExportSuccess(false), 2000);
+    } finally {
+      renderer.setPixelRatio(origPr);
+      renderer.setSize(origW, origH, false);
+      renderer.render(scene, camera);
+      setIsExportingPng(false);
+    }
+  }, [
+    isExportingPng,
+    selectedBoard.name,
+    state.components.length,
+    state.lang,
+    state.sketchName,
+    state.theme,
+    state.wires.length,
+  ]);
+
+  useEffect(() => {
+    const onConfigured3dExport = (evt: Event) => {
+      const detail = (evt as CustomEvent<Export3dConfiguredDetail>).detail;
+      const three = threeRef.current;
+      const container = mountRef.current;
+      if (!three || !container || !detail) return;
+      const { renderer, scene, camera } = three;
+      const origW = Math.max(120, container.clientWidth);
+      const origH = Math.max(120, container.clientHeight);
+      const origPr = renderer.getPixelRatio();
+      const targetScale = Math.min(4, Math.max(1, detail.scaleMultiplier || 2));
+      const maxSafe = three.isSoftwareGl ? 2048 : 4096;
+      const clampedScale = Math.min(targetScale, maxSafe / Math.max(origW, origH));
+      const hiW = Math.max(origW, Math.round(origW * clampedScale));
+      const hiH = Math.max(origH, Math.round(origH * clampedScale));
+      void (async () => {
+        try {
+          renderer.setPixelRatio(1);
+          renderer.setSize(hiW, hiH, false);
+          renderer.render(scene, camera);
+          const fName = await export3dCanvasToPngFile(renderer.domElement, {
+            sketchName: state.sketchName,
+            boardName: selectedBoard.name,
+            componentCount: state.components.length,
+            wireCount: state.wires.length,
+            isDark: state.theme !== 'LIGHT',
+            lang: state.lang,
+            dpi: detail.dpi,
+            includeHeader: detail.includeHeader,
+            backgroundMode: detail.backgroundMode,
+          });
+          detail.onDone?.(fName);
+        } finally {
+          renderer.setPixelRatio(origPr);
+          renderer.setSize(origW, origH, false);
+          renderer.render(scene, camera);
+        }
+      })();
+    };
+    window.addEventListener('arduinosim:export-3d-png', onConfigured3dExport);
+    return () => window.removeEventListener('arduinosim:export-3d-png', onConfigured3dExport);
+  }, [
+    selectedBoard.name,
+    state.components.length,
+    state.lang,
+    state.sketchName,
+    state.theme,
+    state.wires.length,
+  ]);
+
+  const handleExportWiringJson = useCallback(() => {
+    exportWiringDiagramJsonFile({
+      sketchName: state.sketchName,
+      viewMode: 'VIEW_3D',
+      board: selectedBoard,
+      components: state.components,
+      definitions: state.definitions,
+      wires: state.wires,
+      notes: state.notes,
+      netlist: state.netlist,
+      breadboardColor: state.breadboardColor,
+    });
+    setJsonExportSuccess(true);
+    window.setTimeout(() => setJsonExportSuccess(false), 2000);
+  }, [
+    selectedBoard,
+    state.breadboardColor,
+    state.components,
+    state.definitions,
+    state.netlist,
+    state.notes,
+    state.sketchName,
+    state.wires,
   ]);
 
   return (
@@ -1320,8 +1471,56 @@ export const Simulator3DCanvas: React.FC = () => {
           </button>
         </div>
 
-        <div className="ml-auto shrink-0">
-          <SimulatorMoreMenu />
+        <div className="ml-auto flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleExport3dPng()}
+            disabled={isExportingPng || Boolean(webglError || contextLost)}
+            title={
+              isMs
+                ? 'Eksport paparan breadboard 3D semasa sebagai imej PNG resolusi tinggi'
+                : 'Export current 3D breadboard wiring diagram as high-resolution PNG'
+            }
+            className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-50 ${
+              pngExportSuccess
+                ? 'bg-emerald-500/20 border-emerald-500 text-emerald-600 dark:text-emerald-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+            }`}
+          >
+            {pngExportSuccess ? <Check className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
+            <span>{pngExportSuccess ? (isMs ? 'Dieksport' : 'Saved PNG') : 'PNG'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportWiringJson}
+            title={
+              isMs
+                ? 'Eksport rajah pendawaian breadboard semasa sebagai fail JSON'
+                : 'Export current breadboard wiring diagram as JSON file'
+            }
+            className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+              jsonExportSuccess
+                ? 'bg-emerald-500/20 border-emerald-500 text-emerald-600 dark:text-emerald-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-amber-500'
+            }`}
+          >
+            {jsonExportSuccess ? <Check className="w-3.5 h-3.5" /> : <FileJson className="w-3.5 h-3.5" />}
+            <span>{jsonExportSuccess ? (isMs ? 'Disimpan' : 'Saved') : 'JSON'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowExportConfig(true)}
+            title={
+              isMs
+                ? 'Konfigurasi Eksport Lanjutan (Resolusi PNG, DPI & Format JSON)'
+                : 'Advanced Export Config (PNG Resolution, DPI & JSON Format)'
+            }
+            aria-label={isMs ? 'Tetapan Eksport' : 'Export Settings'}
+            className="h-7 w-7 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-slate-600 dark:text-slate-300 hover:border-sky-500 hover:text-sky-500 flex items-center justify-center cursor-pointer transition-colors"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+          </button>
+          <SimulatorMoreMenu onExportPng={handleExport3dPng} />
         </div>
       </div>
 
