@@ -416,7 +416,7 @@ jobs:
           rm -rf build/tmp-arduino-downloads build/tmp-arduino-user build/bin/arduino-data/staging build/bin/arduino-data/tmp
           du -sh build/bin/arduino-data
 
-      - name: Bundel Ollama offline + model coding (qwen2.5-coder:0.5b) dalam installer Windows
+      - name: Bundel Ollama offline + 3 model terbaik (<12GB RAM) dalam installer Windows
         run: |
           mkdir -p build/bin build/bin/ollama-models
           curl -fSL --retry 3 "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip" -o ollama-win.zip
@@ -448,34 +448,43 @@ jobs:
           done
           [ "$READY" = "1" ] || { cat build/ollama-ci.log || true; echo "GAGAL memulakan pelayan Ollama CI."; exit 1; }
 
-          OK=0
-          for i in 1 2 3; do
-            if ./build/bin/ollama.exe pull qwen2.5-coder:0.5b; then
-              OK=1
-              break
-            fi
-            echo "Percubaan $i menarik model qwen2.5-coder:0.5b gagal. Cuba semula dalam 10 saat..."
-            sleep 10
+          BUNDLED_MODELS="qwen2.5-coder:1.5b qwen2.5-coder:0.5b gemma3:270m"
+          for MODEL in $BUNDLED_MODELS; do
+            OK=0
+            for i in 1 2 3; do
+              if ./build/bin/ollama.exe pull "$MODEL"; then
+                OK=1
+                break
+              fi
+              echo "Percubaan $i menarik model $MODEL gagal. Cuba semula dalam 10 saat..."
+              sleep 10
+            done
+            [ "$OK" = "1" ] || { echo "GAGAL memuat turun model offline $MODEL untuk .exe."; exit 1; }
           done
-          [ "$OK" = "1" ] || { echo "GAGAL memuat turun model offline qwen2.5-coder:0.5b untuk .exe."; exit 1; }
 
           ./build/bin/ollama.exe list
-          ./build/bin/ollama.exe list | grep -q "qwen2.5-coder:0.5b"
-          test -f build/bin/ollama-models/manifests/registry.ollama.ai/library/qwen2.5-coder/0.5b
+          for MODEL in $BUNDLED_MODELS; do
+            FAM="${MODEL%%:*}"
+            TAG="${MODEL#*:}"
+            ./build/bin/ollama.exe list | grep -q "$MODEL"
+            test -f "build/bin/ollama-models/manifests/registry.ollama.ai/library/${FAM}/${TAG}"
+          done
           find build/bin/ollama-models/blobs -type f -size +100M | grep -q .
 
-          # Ujian inferens CPU sebenar secara offline untuk sahkan tiada DLL yang hilang selepas buang pustaka GPU
-          GEN_OUT="$(curl -sf --max-time 60 "http://127.0.0.1:11439/api/generate" \
-            -H "Content-Type: application/json" \
-            -d '{"model":"qwen2.5-coder:0.5b","prompt":"void setup() {","stream":false,"options":{"num_predict":4}}')"
-          echo "Ujian CPU Ollama CI:" "$GEN_OUT"
-          echo "$GEN_OUT" | grep -q '"response"'
+          # Ujian inferens CPU sebenar secara offline untuk sahkan setiap model terpasang berjalan tanpa ralat DLL
+          for MODEL in $BUNDLED_MODELS; do
+            GEN_OUT="$(curl -sf --max-time 90 "http://127.0.0.1:11439/api/generate" \
+              -H "Content-Type: application/json" \
+              -d "{\"model\":\"${MODEL}\",\"prompt\":\"void setup() {\",\"stream\":false,\"options\":{\"num_predict\":3}}")"
+            echo "Ujian CPU Ollama CI ($MODEL):" "$GEN_OUT"
+            echo "$GEN_OUT" | grep -q '"response"'
+          done
 
           kill "$OLLAMA_PID" 2>/dev/null || true
           wait "$OLLAMA_PID" 2>/dev/null || true
           rm -f build/ollama-ci.log
           trap - EXIT
-          du -sh build/bin/ollama-models
+          du -sh build/bin/ollama-models build/bin
 
       - name: Build Windows installer (.exe)
         run: npx electron-builder --win nsis --publish never
@@ -499,7 +508,7 @@ jobs:
           }
           const mb = st.size / (1024 * 1024);
           console.log("Saiz installer Windows:", mb.toFixed(1), "MB");
-          if (st.size < 30 * 1024 * 1024 || st.size > 1750 * 1024 * 1024) {
+          if (st.size < 30 * 1024 * 1024 || st.size > 1990 * 1024 * 1024) {
             throw new Error("Saiz installer di luar julat selamat NSIS: " + mb.toFixed(1) + " MB");
           }
           '

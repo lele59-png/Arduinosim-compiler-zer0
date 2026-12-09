@@ -22,7 +22,9 @@ import {
   extractCppCodeBlocks,
   formatBytesCompact,
   getElectronOllama,
+  isPrebundledOllamaModel,
   pickPreferredOllamaModel,
+  PREBUNDLED_OLLAMA_MODELS,
   RECOMMENDED_OLLAMA_MODELS,
   type OllamaChatMessage,
   type OllamaStatus,
@@ -436,8 +438,8 @@ ${activeFile.content.slice(0, 6000)}
               </div>
               <p className="text-[11px] text-slate-500 truncate">
                 {isMs
-                  ? `Model ${DEFAULT_OLLAMA_MODEL} sudah terpasang sedia dalam installer .exe — berjalan 100% offline tanpa muat turun.`
-                  : `Model ${DEFAULT_OLLAMA_MODEL} is pre-installed in the .exe — runs 100% offline with zero download.`}
+                  ? `${PREBUNDLED_OLLAMA_MODELS.length} model terbaik (${PREBUNDLED_OLLAMA_MODELS.join(', ')}) terpasang sedia dlm .exe — bawah 12 GB RAM & 100% offline.`
+                  : `${PREBUNDLED_OLLAMA_MODELS.length} pre-installed models (${PREBUNDLED_OLLAMA_MODELS.join(', ')}) built into .exe — under 12 GB RAM & 100% offline.`}
               </p>
             </div>
           </div>
@@ -541,13 +543,20 @@ ${activeFile.content.slice(0, 6000)}
                 className="h-8 max-w-[230px] px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs cursor-pointer"
               >
                 {(status?.models ?? []).length === 0 ? (
-                  <option value={selectedModel}>
-                    {selectedModel} ({isMs ? 'terpasang dlm .exe' : 'pre-installed'})
-                  </option>
+                  <>
+                    {PREBUNDLED_OLLAMA_MODELS.map((m) => (
+                      <option key={m} value={m}>
+                        {m} ({isMs ? 'terpasang dlm .exe' : 'pre-installed'})
+                      </option>
+                    ))}
+                    {!isPrebundledOllamaModel(selectedModel) && (
+                      <option value={selectedModel}>{selectedModel}</option>
+                    )}
+                  </>
                 ) : (
                   status!.models.map((m) => (
                     <option key={m.name} value={m.name}>
-                      {m.name} ({formatBytesCompact(m.size)})
+                      {m.name} {m.size > 0 ? `(${formatBytesCompact(m.size)})` : ''}
                     </option>
                   ))
                 )}
@@ -627,15 +636,15 @@ ${activeFile.content.slice(0, 6000)}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-bold text-[11.5px]">
                   {isMs
-                    ? 'Model Coding Offline Disyorkan (Muat turun sekali, guna offline selamanya)'
-                    : 'Recommended Offline Coding Models'}
+                    ? 'Model Terbaik Bawah 12 GB RAM — Terpasang Dalam .exe & Pilihan Tambahan'
+                    : 'Best Models Under 12 GB RAM — Pre-Installed (.exe) & Optional'}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
                     value={customModelTag}
                     onChange={(e) => setCustomModelTag(e.target.value)}
-                    placeholder="cth: codellama:7b"
+                    placeholder="cth: qwen3:4b"
                     className="h-7 w-36 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-[11px]"
                   />
                   <button
@@ -653,6 +662,7 @@ ${activeFile.content.slice(0, 6000)}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {RECOMMENDED_OLLAMA_MODELS.map((m) => {
                   const isInstalled = installedModelNames.has(m.id);
+                  const isBundled = Boolean(m.bundledInExe || isPrebundledOllamaModel(m.id));
                   const isPulling = pullingModel === m.id;
                   return (
                     <div
@@ -660,10 +670,13 @@ ${activeFile.content.slice(0, 6000)}
                       className="p-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1 flex-wrap">
                           <span className="font-bold truncate">{m.label}</span>
                           <span className="px-1.5 py-0.2 rounded bg-slate-200/70 dark:bg-slate-800 font-mono-code text-[9.5px] shrink-0">
                             {m.sizeLabel}
+                          </span>
+                          <span className="px-1.5 py-0.2 rounded bg-teal-500/15 text-teal-600 dark:text-teal-300 font-mono-code text-[9.5px] shrink-0">
+                            {m.ramLabel}
                           </span>
                         </div>
                         <div className="text-[10.5px] text-slate-500 truncate">
@@ -683,7 +696,7 @@ ${activeFile.content.slice(0, 6000)}
                             >
                               {selectedModel === m.id ? (isMs ? 'Aktif' : 'Active') : isMs ? 'Guna' : 'Use'}
                             </button>
-                            {!m.bundledInExe && (
+                            {!isBundled && (
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteModel(m.id)}

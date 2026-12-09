@@ -31,7 +31,9 @@ import {
   extractCppCodeBlocks,
   formatBytesCompact,
   getElectronOllama,
+  isPrebundledOllamaModel,
   pickPreferredOllamaModel,
+  PREBUNDLED_OLLAMA_MODELS,
   RECOMMENDED_OLLAMA_MODELS,
   type OllamaChatMessage,
   type OllamaStatus,
@@ -472,8 +474,8 @@ export const OllamaChatbotPage: React.FC = () => {
                     : `Running Offline${status.version ? ` v${status.version}` : ''}`
                   : status?.bundledModelReady
                   ? isMs
-                    ? 'Terpasang dalam .exe — Sedia'
-                    : 'Pre-Installed (.exe) — Ready'
+                    ? `${PREBUNDLED_OLLAMA_MODELS.length} Model Terpasang (.exe)`
+                    : `${PREBUNDLED_OLLAMA_MODELS.length} Pre-Installed (.exe)`
                   : status?.installed
                   ? isMs
                     ? 'Terhenti'
@@ -524,9 +526,16 @@ export const OllamaChatbotPage: React.FC = () => {
             className="h-8 max-w-[230px] px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-xs cursor-pointer"
           >
             {(status?.models ?? []).length === 0 ? (
-              <option value={selectedModel}>
-                {selectedModel} ({isMs ? 'terpasang dlm .exe' : 'pre-installed in .exe'})
-              </option>
+              <>
+                {PREBUNDLED_OLLAMA_MODELS.map((m) => (
+                  <option key={m} value={m}>
+                    {m} ({isMs ? 'terpasang dlm .exe' : 'pre-installed in .exe'})
+                  </option>
+                ))}
+                {!isPrebundledOllamaModel(selectedModel) && (
+                  <option value={selectedModel}>{selectedModel}</option>
+                )}
+              </>
             ) : (
               status!.models.map((m) => (
                 <option key={m.name} value={m.name}>
@@ -630,15 +639,15 @@ export const OllamaChatbotPage: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-bold">
                   {isMs
-                    ? 'Model Ollama Offline (.exe) — Pilih untuk dijalankan atau tambah model lain'
-                    : 'Offline Ollama Models (.exe) — Select to run or add optional models'}
+                    ? 'Model Ollama Terbaik Bawah 12 GB RAM — 3 Model Terpasang Dalam .exe + Pilihan Muat Turun'
+                    : 'Best Ollama Models Under 12 GB RAM — 3 Pre-Installed (.exe) + Optional Pulls'}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
                     value={customModelTag}
                     onChange={(e) => setCustomModelTag(e.target.value)}
-                    placeholder="cth: qwen2.5-coder:1.5b"
+                    placeholder="cth: qwen3:4b"
                     className="h-7 w-40 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-[11px]"
                   />
                   <button
@@ -656,6 +665,7 @@ export const OllamaChatbotPage: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
                 {RECOMMENDED_OLLAMA_MODELS.map((m) => {
                   const isInstalled = installedModelNames.has(m.id);
+                  const isBundled = Boolean(m.bundledInExe || isPrebundledOllamaModel(m.id));
                   const isPulling = pullingModel === m.id;
                   return (
                     <div
@@ -663,10 +673,13 @@ export const OllamaChatbotPage: React.FC = () => {
                       className="p-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1 flex-wrap">
                           <span className="font-bold truncate">{m.label}</span>
                           <span className="px-1.5 py-0.2 rounded bg-slate-200/70 dark:bg-slate-800 font-mono-code text-[9.5px] shrink-0">
                             {m.sizeLabel}
+                          </span>
+                          <span className="px-1.5 py-0.2 rounded bg-teal-500/15 text-teal-600 dark:text-teal-300 font-mono-code text-[9.5px] shrink-0">
+                            {m.ramLabel}
                           </span>
                         </div>
                         <div className="text-[10.5px] text-slate-500 truncate">
@@ -689,7 +702,7 @@ export const OllamaChatbotPage: React.FC = () => {
                             >
                               {selectedModel === m.id ? (isMs ? 'Aktif' : 'Active') : isMs ? 'Pilih' : 'Use'}
                             </button>
-                            {!m.bundledInExe && (
+                            {!isBundled && (
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteModel(m.id)}

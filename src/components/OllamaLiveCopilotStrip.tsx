@@ -17,6 +17,7 @@ import {
   extractCppCodeBlocks,
   getElectronOllama,
   pickPreferredOllamaModel,
+  PREBUNDLED_OLLAMA_MODELS,
   type OllamaStatus,
 } from '../hardware/ollamaClient';
 import { useIde } from '../state/useIdeStore';
@@ -146,6 +147,14 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
     }
   }, [autoWatch]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_OLLAMA_MODEL_KEY, activeModel);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeModel]);
+
   const stopActiveRequest = useCallback(() => {
     if (!bridge || !activeReqIdRef.current) return;
     const reqId = activeReqIdRef.current;
@@ -175,8 +184,8 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
           : 'Tiada ralat kompil';
 
       const sysPrompt = isMs
-        ? 'Anda ialah pembantu kod Arduino/ESP32 C++ secara langsung (model 7B tempatan). Jawab SANGAT RINGKAS dan padat dalam Bahasa Melayu: (1) Beritahu apa yang perlu dicode seterusnya di baris kursor, dan (2) Jika ada ralat atau pepijat (if/else, pinMode, Serial.printf, kurungan), terangkan pembetulannya dan sertakan blok kod ```cpp``` lengkap yang sedia diguna.'
-        : 'You are a live local 7B Arduino/ESP32 C++ coding advisor. Be VERY concise: (1) State what to code next around the cursor line, and (2) If there are errors or bugs (if/else, pinMode, Serial.printf, braces), explain the fix and provide a complete ready-to-apply ```cpp``` block.';
+        ? 'Anda ialah pembantu kod Arduino/ESP32 C++ secara langsung (model tempatan offline). Jawab SANGAT RINGKAS dan padat dalam Bahasa Melayu: (1) Beritahu apa yang perlu dicode seterusnya di baris kursor, dan (2) Jika ada ralat atau pepijat (if/else, pinMode, Serial.printf, kurungan), terangkan pembetulannya dan sertakan blok kod ```cpp``` lengkap yang sedia diguna.'
+        : 'You are a live local offline Arduino/ESP32 C++ coding advisor. Be VERY concise: (1) State what to code next around the cursor line, and (2) If there are errors or bugs (if/else, pinMode, Serial.printf, braces), explain the fix and provide a complete ready-to-apply ```cpp``` block.';
 
       const taskInstruction =
         mode === 'fix'
@@ -382,15 +391,26 @@ Tugas: ${taskInstruction}`;
           {!state.ollamaEnabled ? (
             <span className="text-[11px] text-slate-400 truncate">
               {isMs
-                ? `Model ${DEFAULT_OLLAMA_MODEL} siap dalam .exe — klik Ollama ON bila mahu guna`
-                : `${DEFAULT_OLLAMA_MODEL} pre-installed — click Ollama ON anytime`}
+                ? `${PREBUNDLED_OLLAMA_MODELS.length} model siap dalam .exe — klik Ollama ON bila mahu guna`
+                : `${PREBUNDLED_OLLAMA_MODELS.length} models pre-installed in .exe — click Ollama ON anytime`}
             </span>
           ) : isModelReady ? (
             <>
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-mono-code font-semibold shrink-0">
-                <Bot className="w-3 h-3" />
-                {displayModel}
-              </span>
+              <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[10px] font-mono-code font-semibold shrink-0">
+                <Bot className="w-3 h-3 shrink-0" />
+                <select
+                  value={displayModel}
+                  onChange={(e) => setActiveModel(e.target.value)}
+                  aria-label={isMs ? 'Tukar Model Copilot' : 'Switch Copilot Model'}
+                  className="bg-transparent text-emerald-400 font-mono-code text-[10px] font-semibold focus:outline-none cursor-pointer max-w-[165px]"
+                >
+                  {(status?.models ?? []).map((m) => (
+                    <option key={m.name} value={m.name} className="bg-slate-900 text-slate-100">
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
               <label
                 className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer select-none shrink-0"
@@ -415,8 +435,8 @@ Tugas: ${taskInstruction}`;
                 ? `${setupMessage}${setupPct !== null ? ` (${setupPct}%)` : ''}`
                 : status?.bundledModelReady
                 ? isMs
-                  ? `Model ${DEFAULT_OLLAMA_MODEL} terpasang (.exe) — sedia dijalankan`
-                  : `${DEFAULT_OLLAMA_MODEL} pre-installed (.exe) — ready`
+                  ? `${PREBUNDLED_OLLAMA_MODELS.length} model terpasang (.exe) — sedia dijalankan`
+                  : `${PREBUNDLED_OLLAMA_MODELS.length} models pre-installed (.exe) — ready`
                 : !status?.installed
                 ? isMs
                   ? 'Enjin Ollama belum ditemui pada PC ini'
@@ -574,7 +594,7 @@ Tugas: ${taskInstruction}`;
           </div>
 
           <div className="text-[11.5px] leading-relaxed text-slate-200 whitespace-pre-wrap select-text font-sans">
-            {adviceText || (isMs ? 'Menunggu respons model 7B...' : 'Waiting for 7B model...')}
+            {adviceText || (isMs ? `Menunggu respons model ${displayModel}...` : `Waiting for ${displayModel}...`)}
           </div>
         </div>
       )}

@@ -7,8 +7,19 @@ import type {
   WireConnection,
 } from '../types/models';
 
-export const DEFAULT_OLLAMA_MODEL = 'qwen2.5-coder:0.5b';
+export const PREBUNDLED_OLLAMA_MODELS = [
+  'qwen2.5-coder:1.5b',
+  'qwen2.5-coder:0.5b',
+  'gemma3:270m',
+] as const;
+
+export const DEFAULT_OLLAMA_MODEL = PREBUNDLED_OLLAMA_MODELS[0];
+export const FAST_OLLAMA_MODEL = 'qwen2.5-coder:0.5b';
 export const DEFAULT_OLLAMA_7B_MODEL = DEFAULT_OLLAMA_MODEL;
+
+export function isPrebundledOllamaModel(modelName: string): boolean {
+  return (PREBUNDLED_OLLAMA_MODELS as readonly string[]).includes(modelName);
+}
 
 export interface OllamaModelInfo {
   name: string;
@@ -79,6 +90,7 @@ export interface RecommendedOllamaModel {
   id: string;
   label: string;
   sizeLabel: string;
+  ramLabel: string;
   bundledInExe?: boolean;
   noteMs: string;
   noteEn: string;
@@ -86,47 +98,95 @@ export interface RecommendedOllamaModel {
 
 export const RECOMMENDED_OLLAMA_MODELS: RecommendedOllamaModel[] = [
   {
-    id: 'qwen2.5-coder:0.5b',
-    label: 'Qwen 2.5 Coder 0.5B (Terpasang Dalam .exe)',
-    sizeLabel: '~398 MB',
+    id: 'qwen2.5-coder:1.5b',
+    label: 'Qwen 2.5 Coder 1.5B (Terpasang .exe)',
+    sizeLabel: '~940 MB',
+    ramLabel: '~2.2 GB RAM',
     bundledInExe: true,
-    noteMs: 'Sudah terbina dalam installer .exe — tinggal pilih & jalankan 100% offline tanpa muat turun',
-    noteEn: 'Pre-bundled inside the .exe installer — select and run 100% offline with zero download',
+    noteMs: 'Model utama terpasang dlm .exe — seimbang, tepat & pantas untuk kod Arduino/ESP32 bawah 12 GB RAM',
+    noteEn: 'Primary pre-bundled .exe coding model — balanced accuracy & speed under 12 GB RAM',
   },
   {
-    id: 'qwen2.5-coder:1.5b',
-    label: 'Qwen 2.5 Coder 1.5B',
-    sizeLabel: '~1.0 GB',
-    noteMs: 'Pantas & ringan untuk komputer RAM 4–8 GB dengan penaakulan lebih mendalam',
-    noteEn: 'Fast & lightweight for 4–8 GB RAM PCs with deeper code reasoning',
+    id: 'qwen2.5-coder:0.5b',
+    label: 'Qwen 2.5 Coder 0.5B (Terpasang .exe)',
+    sizeLabel: '~380 MB',
+    ramLabel: '~1.0 GB RAM',
+    bundledInExe: true,
+    noteMs: 'Paling ringan & laju — sesuai untuk Copilot masa nyata atau PC RAM 4 GB',
+    noteEn: 'Ultra-fast bundled model — ideal for real-time Copilot or 4 GB RAM PCs',
+  },
+  {
+    id: 'gemma3:270m',
+    label: 'Gemma 3 270M (Terpasang .exe)',
+    sizeLabel: '~278 MB',
+    ramLabel: '~0.8 GB RAM',
+    bundledInExe: true,
+    noteMs: 'Model chat Google Gemma terpasang dlm .exe — respons segera untuk penerangan ringkas',
+    noteEn: 'Pre-bundled Google Gemma 3 chat model — instant responses for quick explanations',
   },
   {
     id: 'qwen2.5-coder:3b',
     label: 'Qwen 2.5 Coder 3B',
-    sizeLabel: '~1.9 GB',
-    noteMs: 'Alternatif sederhana untuk komputer RAM 8 GB',
-    noteEn: 'Balanced alternative for 8 GB RAM PCs',
+    sizeLabel: '~1.8 GB',
+    ramLabel: '~3.5 GB RAM',
+    noteMs: 'Kualiti coding & refactoring lebih kukuh — lancar pada PC RAM 6–8 GB',
+    noteEn: 'Stronger C++ coding & refactoring accuracy — runs smoothly on 6–8 GB RAM',
   },
   {
-    id: 'qwen2.5-coder:7b',
-    label: 'Qwen 2.5 Coder 7B',
-    sizeLabel: '~4.7 GB',
-    noteMs: 'Ketepatan tinggi untuk projek besar (pilihan muat turun tambahan, RAM 12+ GB)',
-    noteEn: 'High-accuracy optional 7B coding model for larger projects (12+ GB RAM)',
+    id: 'deepseek-r1:1.5b',
+    label: 'DeepSeek R1 1.5B (Reasoning)',
+    sizeLabel: '~1.1 GB',
+    ramLabel: '~2.4 GB RAM',
+    noteMs: 'Penaakulan langkah demi langkah untuk debug logik if/else & litar kompleks',
+    noteEn: 'Step-by-step reasoning for debugging complex if/else & circuit logic',
+  },
+  {
+    id: 'qwen3:4b',
+    label: 'Qwen 3 4B',
+    sizeLabel: '~2.4 GB',
+    ramLabel: '~4.2 GB RAM',
+    noteMs: 'Model serba boleh generasi baharu (coding + analisis data), selesa bawah 8–12 GB RAM',
+    noteEn: 'Next-gen hybrid reasoning & coding model — comfortable on 8–12 GB RAM',
+  },
+  {
+    id: 'llama3.2:3b',
+    label: 'Llama 3.2 3B',
+    sizeLabel: '~1.9 GB',
+    ramLabel: '~3.4 GB RAM',
+    noteMs: 'Penerangan dwibahasa (Melayu/Inggeris) & dokumentasi projek yang kemas',
+    noteEn: 'Clean bilingual (Malay/English) explanations & project documentation',
+  },
+  {
+    id: 'gemma3:4b',
+    label: 'Gemma 3 4B',
+    sizeLabel: '~3.2 GB',
+    ramLabel: '~5.0 GB RAM',
+    noteMs: 'Analisis & ringkasan skematik/data Serial dengan ketepatan tinggi bawah 8–12 GB RAM',
+    noteEn: 'High-clarity serial data & architecture analysis under 8–12 GB RAM',
   },
   {
     id: 'deepseek-coder:6.7b',
     label: 'DeepSeek Coder 6.7B',
     sizeLabel: '~3.8 GB',
-    noteMs: 'Model C/C++ kelas 7B pilihan tambahan',
-    noteEn: 'Optional ~7B C/C++ specialist model',
+    ramLabel: '~6.0 GB RAM',
+    noteMs: 'Pakar C/C++ terbenam untuk projek multi-fail besar (disyorkan RAM 8–12 GB)',
+    noteEn: 'Embedded C/C++ specialist for larger multi-file sketches (8–12 GB RAM)',
   },
   {
-    id: 'llama3.2:3b',
-    label: 'Llama 3.2 3B',
-    sizeLabel: '~2.0 GB',
-    noteMs: 'Penerangan dwibahasa (Melayu/Inggeris) yang baik',
-    noteEn: 'Strong bilingual explanations & code help',
+    id: 'qwen2.5-coder:7b',
+    label: 'Qwen 2.5 Coder 7B',
+    sizeLabel: '~4.5 GB',
+    ramLabel: '~7.0 GB RAM',
+    noteMs: 'Model coding terbaik bawah 12 GB RAM (4.5 GB muat turun, guna ~7 GB RAM)',
+    noteEn: 'Top coding accuracy under 12 GB RAM (4.5 GB download, ~7 GB RAM usage)',
+  },
+  {
+    id: 'qwen3:8b',
+    label: 'Qwen 3 8B',
+    sizeLabel: '~5.0 GB',
+    ramLabel: '~7.5 GB RAM',
+    noteMs: 'Had maksimum berkualiti tinggi yang masih lancar pada PC RAM 12 GB (bawah 12 GB RAM)',
+    noteEn: 'Top-tier 8B model that still fits comfortably on 12 GB RAM PCs',
   },
 ];
 
@@ -141,8 +201,10 @@ export function pickPreferredOllamaModel(
   if (savedModel && models.some((m) => m.name === savedModel)) {
     return savedModel;
   }
-  const bundled = models.find((m) => m.name === DEFAULT_OLLAMA_MODEL);
-  if (bundled) return bundled.name;
+  for (const pre of PREBUNDLED_OLLAMA_MODELS) {
+    const match = models.find((m) => m.name === pre);
+    if (match) return match.name;
+  }
   return models[0].name;
 }
 

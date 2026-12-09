@@ -2731,8 +2731,9 @@ function registerSerialMonitorIpcHandlers() {
 // ============================================================================
 // Dedicated port 11435 avoids colliding with any separate system Ollama on 11434 whose models folder lacks bundled models.
 const OLLAMA_HOST = process.env.ASIM_OLLAMA_HOST || 'http://127.0.0.1:11435';
-const DEFAULT_OLLAMA_MODEL = 'qwen2.5-coder:0.5b';
-const OLLAMA_SEED_MARKER = '.seeded-ollama-v1';
+const PREBUNDLED_OLLAMA_MODELS = ['qwen2.5-coder:1.5b', 'qwen2.5-coder:0.5b', 'gemma3:270m'];
+const DEFAULT_OLLAMA_MODEL = PREBUNDLED_OLLAMA_MODELS[0];
+const OLLAMA_SEED_MARKER = '.seeded-ollama-v2';
 let cachedOllamaBin = null;
 let spawnedOllamaProc = null;
 let activeOllamaSeedPromise = null;
@@ -2816,11 +2817,15 @@ async function seedBundledOllamaModelsToManagedAsync() {
   const bundledSource = findBundledSourceOllamaModelsDir();
   if (!bundledSource) return null;
 
+  const sourceModels = scanOllamaModelsOnDisk(bundledSource);
+  const existingManagedModels = scanOllamaModelsOnDisk(managedDir);
+  const allBundledPresent =
+    sourceModels.length > 0
+      ? sourceModels.every((m) => existingManagedModels.includes(m))
+      : existingManagedModels.length > 0;
+
   const markerPath = path.join(managedDir, OLLAMA_SEED_MARKER);
-  if (
-    (seededBundledModels || fs.existsSync(markerPath)) &&
-    scanOllamaModelsOnDisk(managedDir).length > 0
-  ) {
+  if ((seededBundledModels || fs.existsSync(markerPath)) && allBundledPresent) {
     seededBundledModels = true;
     return managedDir;
   }
@@ -2847,18 +2852,31 @@ async function seedBundledOllamaModelsToManagedAsync() {
             );
           });
         }
-        if (scanOllamaModelsOnDisk(managedDir).length === 0) {
+        const afterRobo = scanOllamaModelsOnDisk(managedDir);
+        const missingAfterRobo =
+          sourceModels.length > 0
+            ? sourceModels.some((m) => !afterRobo.includes(m))
+            : afterRobo.length === 0;
+        if (missingAfterRobo) {
           await fs.promises.cp(bundledSource, managedDir, { recursive: true, force: true });
         }
       }
 
-      if (scanOllamaModelsOnDisk(managedDir).length > 0) {
+      const finalManagedModels = scanOllamaModelsOnDisk(managedDir);
+      const seededAll =
+        sourceModels.length > 0
+          ? sourceModels.every((m) => finalManagedModels.includes(m))
+          : finalManagedModels.length > 0;
+      if (seededAll) {
         try {
-          fs.writeFileSync(markerPath, 'ok', 'utf8');
+          fs.writeFileSync(markerPath, JSON.stringify({ models: finalManagedModels }), 'utf8');
         } catch {
           // ignore marker write failure
         }
         seededBundledModels = true;
+        return managedDir;
+      }
+      if (finalManagedModels.length > 0) {
         return managedDir;
       }
     } catch {
@@ -2892,7 +2910,40 @@ function scanOllamaModelsOnDisk(modelsDir) {
   } catch {
     // ignore scan failure
   }
+  found.sort((a, b) => {
+    const ia = PREBUNDLED_OLLAMA_MODELS.indexOf(a);
+    const ib = PREBUNDLED_OLLAMA_MODELS.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
   return found;
+}
+
+function readOllamaManifestSize(modelsDir, modelName) {
+  try {
+    const [fam, tag = 'latest'] = String(modelName || '').split(':');
+    if (modelsDir && fam) {
+      const manifestPath = path.join(modelsDir, 'manifests', 'registry.ollama.ai', 'library', fam, tag);
+      if (fs.existsSync(manifestPath)) {
+        const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        let total = Number(parsed?.config?.size || 0);
+        if (Array.isArray(parsed?.layers)) {
+          for (const layer of parsed.layers) {
+            total += Number(layer?.size || 0);
+          }
+        }
+        if (total > 0) return total;
+      }
+    }
+  } catch {
+    // ignore manifest parse error
+  }
+  if (modelName === 'qwen2.5-coder:1.5b') return 986 * 1024 * 1024;
+  if (modelName === 'qwen2.5-coder:0.5b') return 398 * 1024 * 1024;
+  if (modelName === 'gemma3:270m') return 291 * 1024 * 1024;
+  return 0;
 }
 
 async function resolveBundledOllamaModelsDirAsync() {
@@ -3016,7 +3067,7 @@ async function getOllamaStatus() {
   if (models.length === 0 && diskModels.length > 0) {
     models = diskModels.map((name) => ({
       name,
-      size: name.includes('0.5b') ? 398 * 1024 * 1024 : 0,
+      size: readOllamaManifestSize(bundledModelsDir, name),
       modifiedAt: '',
     }));
   } else if (diskModels.length > 0) {
@@ -3025,7 +3076,7 @@ async function getOllamaStatus() {
       if (!existingSet.has(dm)) {
         models.push({
           name: dm,
-          size: dm.includes('0.5b') ? 398 * 1024 * 1024 : 0,
+          size: readOllamaManifestSize(bundledModelsDir, dm),
           modifiedAt: '',
         });
       }
@@ -3040,8 +3091,9 @@ async function getOllamaStatus() {
   }
 
   const bundledModelReady =
-    diskModels.includes(DEFAULT_OLLAMA_MODEL) ||
-    models.some((m) => m.name === DEFAULT_OLLAMA_MODEL);
+    PREBUNDLED_OLLAMA_MODELS.some(
+      (bm) => diskModels.includes(bm) || models.some((m) => m.name === bm)
+    ) || diskModels.length > 0;
 
   return {
     isElectron: true,
@@ -3409,11 +3461,15 @@ function registerOllamaIpcHandlers() {
     if (!model) {
       return { ok: false, status: await getOllamaStatus(), error: 'Nama model kosong.' };
     }
-    if (model === DEFAULT_OLLAMA_MODEL) {
+    const protectedModels = new Set([
+      ...PREBUNDLED_OLLAMA_MODELS,
+      ...scanOllamaModelsOnDisk(findBundledSourceOllamaModelsDir()),
+    ]);
+    if (protectedModels.has(model)) {
       return {
         ok: false,
         status: await getOllamaStatus(),
-        error: `Model ${DEFAULT_OLLAMA_MODEL} terpasang kekal dalam .exe dan tidak boleh dipadam.`,
+        error: `Model ${model} terpasang kekal dalam .exe dan tidak boleh dipadam.`,
       };
     }
     const res = await fetchOllamaJson('/api/delete', {
