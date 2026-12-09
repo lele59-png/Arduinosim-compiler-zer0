@@ -13,11 +13,13 @@ import {
   Wrench,
 } from 'lucide-react';
 import {
+  DEFAULT_OLLAMA_7B_MODEL,
   DEFAULT_OLLAMA_MODEL,
   extractCppCodeBlocks,
   getElectronOllama,
   pickPreferredOllamaModel,
   PREBUNDLED_OLLAMA_MODELS,
+  setManualOllamaModelPinned,
   type OllamaStatus,
 } from '../hardware/ollamaClient';
 import { useIde } from '../state/useIdeStore';
@@ -102,6 +104,23 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
     }
   }, [bridge, refreshOllamaStatus]);
 
+  const [bgPullState, setBgPullState] = useState<{ model: string; pct: number | null } | null>(null);
+
+  useEffect(() => {
+    if (!status) return;
+    if (status.models.length > 0) {
+      setActiveModel((cur) => pickPreferredOllamaModel(status, cur));
+    }
+    if (status.autoInstallingModel) {
+      setBgPullState({
+        model: status.autoInstallingModel,
+        pct: typeof status.autoInstallPct === 'number' ? status.autoInstallPct : null,
+      });
+    } else {
+      setBgPullState(null);
+    }
+  }, [status]);
+
   useEffect(() => {
     if (!bridge) return;
     void refreshStatus();
@@ -113,6 +132,17 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
     const unsubPull = bridge.onPullProgress((ev) => {
       setSetupMessage(`[${ev.model}] ${ev.status}`);
       setSetupPct(typeof ev.pct === 'number' ? ev.pct : null);
+      if (ev.error || ev.status === 'completed' || ev.status === 'success' || ev.pct === 100) {
+        setBgPullState(null);
+        if (ev.status === 'completed' || ev.status === 'success' || ev.pct === 100) {
+          void refreshStatus();
+        }
+      } else if (ev.model) {
+        setBgPullState({
+          model: ev.model,
+          pct: typeof ev.pct === 'number' ? ev.pct : null,
+        });
+      }
     });
     const unsubChunk = bridge.onChatChunk((ev) => {
       if (ev.requestId !== activeReqIdRef.current) return;
@@ -400,7 +430,10 @@ Tugas: ${taskInstruction}`;
                 <Bot className="w-3 h-3 shrink-0" />
                 <select
                   value={displayModel}
-                  onChange={(e) => setActiveModel(e.target.value)}
+                  onChange={(e) => {
+                    setManualOllamaModelPinned(true);
+                    setActiveModel(e.target.value);
+                  }}
                   aria-label={isMs ? 'Tukar Model Copilot' : 'Switch Copilot Model'}
                   className="bg-transparent text-emerald-400 font-mono-code text-[10px] font-semibold focus:outline-none cursor-pointer max-w-[165px]"
                 >
@@ -411,6 +444,14 @@ Tugas: ${taskInstruction}`;
                   ))}
                 </select>
               </div>
+
+              {bgPullState && bgPullState.model === DEFAULT_OLLAMA_7B_MODEL && (
+                <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 font-mono-code text-[10px] shrink-0">
+                  {isMs
+                    ? `Pasang ${DEFAULT_OLLAMA_7B_MODEL}${bgPullState.pct !== null ? ` ${bgPullState.pct}%` : '...'}`
+                    : `Installing ${DEFAULT_OLLAMA_7B_MODEL}${bgPullState.pct !== null ? ` ${bgPullState.pct}%` : '...'}`}
+                </span>
+              )}
 
               <label
                 className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer select-none shrink-0"

@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_OLLAMA_7B_MODEL,
   DEFAULT_OLLAMA_MODEL,
   extractCppCodeBlocks,
   formatBytesCompact,
@@ -26,6 +27,7 @@ import {
   pickPreferredOllamaModel,
   PREBUNDLED_OLLAMA_MODELS,
   RECOMMENDED_OLLAMA_MODELS,
+  setManualOllamaModelPinned,
   type OllamaChatMessage,
   type OllamaStatus,
 } from '../hardware/ollamaClient';
@@ -102,6 +104,21 @@ export const OllamaAssistantModal: React.FC = () => {
     }
   };
 
+  const [bgPullModel, setBgPullModel] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!status) return;
+    if (status.models.length > 0) {
+      setSelectedModel((cur) => pickPreferredOllamaModel(status, cur));
+    }
+    if (status.autoInstallingModel) {
+      setBgPullModel(status.autoInstallingModel);
+      if (typeof status.autoInstallPct === 'number') {
+        setPullProgress({ status: isMs ? 'Auto-pasang...' : 'Auto-installing...', pct: status.autoInstallPct });
+      }
+    }
+  }, [status, isMs]);
+
   useEffect(() => {
     if (!state.showOllamaAssistant || !bridge) return;
     void refreshStatus();
@@ -110,6 +127,15 @@ export const OllamaAssistantModal: React.FC = () => {
       setInstallProgress({ message: ev.message, pct: ev.pct });
     });
     const unsubPull = bridge.onPullProgress((ev) => {
+      if (ev.error || ev.status === 'completed' || ev.status === 'success' || ev.pct === 100) {
+        setBgPullModel(null);
+        setPullProgress(null);
+        if (ev.status === 'completed' || ev.status === 'success' || ev.pct === 100) {
+          void refreshStatus();
+        }
+        return;
+      }
+      setBgPullModel(ev.model || DEFAULT_OLLAMA_7B_MODEL);
       setPullProgress({
         status: ev.status,
         pct: typeof ev.pct === 'number' ? ev.pct : null,
@@ -233,8 +259,10 @@ export const OllamaAssistantModal: React.FC = () => {
       if (!res.ok) {
         setStatusError(res.error || `Gagal memuat turun ${clean}.`);
       } else {
+        setManualOllamaModelPinned(clean !== DEFAULT_OLLAMA_MODEL);
         setSelectedModel(clean);
         setShowModelCatalog(false);
+        await refreshStatus();
       }
     } finally {
       setPullingModel(null);
@@ -438,8 +466,8 @@ ${activeFile.content.slice(0, 6000)}
               </div>
               <p className="text-[11px] text-slate-500 truncate">
                 {isMs
-                  ? `${PREBUNDLED_OLLAMA_MODELS.length} model terbaik (${PREBUNDLED_OLLAMA_MODELS.join(', ')}) terpasang sedia dlm .exe — bawah 12 GB RAM & 100% offline.`
-                  : `${PREBUNDLED_OLLAMA_MODELS.length} pre-installed models (${PREBUNDLED_OLLAMA_MODELS.join(', ')}) built into .exe — under 12 GB RAM & 100% offline.`}
+                  ? `Utama: ${DEFAULT_OLLAMA_7B_MODEL} (auto-pasang ke AppData); ${PREBUNDLED_OLLAMA_MODELS.join(', ')} siap dlm .exe (100% offline).`
+                  : `Primary: ${DEFAULT_OLLAMA_7B_MODEL} (auto-installed to AppData); ${PREBUNDLED_OLLAMA_MODELS.join(', ')} bundled in .exe (100% offline).`}
               </p>
             </div>
           </div>
@@ -533,13 +561,32 @@ ${activeFile.content.slice(0, 6000)}
               </button>
             )}
 
+            {state.ollamaEnabled && !installedModelNames.has(DEFAULT_OLLAMA_7B_MODEL) && !pullingModel && !bgPullModel && (
+              <button
+                type="button"
+                onClick={() => void handlePullModel(DEFAULT_OLLAMA_7B_MODEL)}
+                className="h-8 px-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                title={
+                  isMs
+                    ? `Pasang model utama ${DEFAULT_OLLAMA_7B_MODEL} sekarang`
+                    : `Install primary model ${DEFAULT_OLLAMA_7B_MODEL} now`
+                }
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{isMs ? 'Pasang 7B Utama' : 'Install 7B Primary'}</span>
+              </button>
+            )}
+
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
               <span className="text-[11px] text-slate-500 shrink-0">
                 {isMs ? 'Model Aktif:' : 'Model:'}
               </span>
               <select
                 value={selectedModel}
-                onChange={(e) => setSelectedModel(e.target.value)}
+                onChange={(e) => {
+                  setManualOllamaModelPinned(true);
+                  setSelectedModel(e.target.value);
+                }}
                 className="h-8 max-w-[230px] px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs cursor-pointer"
               >
                 {(status?.models ?? []).length === 0 ? (
@@ -607,11 +654,11 @@ ${activeFile.content.slice(0, 6000)}
             </div>
           )}
 
-          {pullingModel && pullProgress && (
+          {(pullingModel || bgPullModel) && pullProgress && (
             <div className="p-2 rounded-lg bg-sky-500/10 border border-sky-500/30 space-y-1">
               <div className="flex justify-between text-[11px] font-mono-code text-sky-600 dark:text-sky-300">
                 <span className="truncate">
-                  [{pullingModel}] {pullProgress.status}
+                  [{pullingModel || bgPullModel}] {pullProgress.status}
                 </span>
                 {pullProgress.pct !== null && <span>{pullProgress.pct}%</span>}
               </div>
@@ -689,6 +736,7 @@ ${activeFile.content.slice(0, 6000)}
                             <button
                               type="button"
                               onClick={() => {
+                                setManualOllamaModelPinned(true);
                                 setSelectedModel(m.id);
                                 setShowModelCatalog(false);
                               }}

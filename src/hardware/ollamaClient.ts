@@ -7,18 +7,41 @@ import type {
   WireConnection,
 } from '../types/models';
 
-export const PREBUNDLED_OLLAMA_MODELS = [
+export const PREBUNDLED_OLLAMA_MODELS = ['qwen2.5-coder:1.5b'] as const;
+
+export const DEFAULT_OLLAMA_7B_MODEL = 'qwen2.5-coder:7b';
+export const AUTO_INSTALL_OLLAMA_MODELS = [
+  DEFAULT_OLLAMA_7B_MODEL,
   'qwen3:4b',
-  'qwen2.5-coder:7b',
   'qwen3:8b',
 ] as const;
 
 export const DEFAULT_OLLAMA_MODEL = PREBUNDLED_OLLAMA_MODELS[0];
-export const FAST_OLLAMA_MODEL = 'qwen3:4b';
-export const DEFAULT_OLLAMA_7B_MODEL = 'qwen2.5-coder:7b';
+export const FAST_OLLAMA_MODEL = 'qwen2.5-coder:1.5b';
+export const STORAGE_OLLAMA_MODEL_PINNED_KEY = 'arduinosim_ollama_model_pinned_v1';
 
 export function isPrebundledOllamaModel(modelName: string): boolean {
   return (PREBUNDLED_OLLAMA_MODELS as readonly string[]).includes(modelName);
+}
+
+export function isManualOllamaModelPinned(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_OLLAMA_MODEL_PINNED_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setManualOllamaModelPinned(pinned: boolean): void {
+  try {
+    if (pinned) {
+      localStorage.setItem(STORAGE_OLLAMA_MODEL_PINNED_KEY, 'true');
+    } else {
+      localStorage.removeItem(STORAGE_OLLAMA_MODEL_PINNED_KEY);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export interface OllamaModelInfo {
@@ -39,7 +62,10 @@ export interface OllamaStatus {
   version: string | null;
   host: string;
   defaultModel?: string;
+  priorityModel?: string;
   has7bModel?: boolean;
+  autoInstallingModel?: string | null;
+  autoInstallPct?: number | null;
   models: OllamaModelInfo[];
 }
 
@@ -78,6 +104,7 @@ export interface ElectronOllamaBridge {
       completed?: number;
       total?: number;
       pct?: number | null;
+      autoInstall?: boolean;
       error?: string | null;
     }) => void
   ) => () => void;
@@ -98,39 +125,40 @@ export interface RecommendedOllamaModel {
 
 export const RECOMMENDED_OLLAMA_MODELS: RecommendedOllamaModel[] = [
   {
-    id: 'qwen3:4b',
-    label: 'Qwen 3 4B (Terpasang .exe)',
-    sizeLabel: '~2.4 GB',
-    ramLabel: '~4.2 GB RAM',
-    bundledInExe: true,
-    noteMs: 'Model utama terpasang dlm .exe — serba boleh generasi baharu (coding + analisis data), selesa bawah 8–12 GB RAM',
-    noteEn: 'Primary pre-bundled .exe hybrid reasoning & coding model — comfortable on 8–12 GB RAM',
-  },
-  {
     id: 'qwen2.5-coder:7b',
-    label: 'Qwen 2.5 Coder 7B (Terpasang .exe)',
+    label: 'Qwen 2.5 Coder 7B (#1 Utama · Auto-Pasang)',
     sizeLabel: '~4.5 GB',
     ramLabel: '~7.0 GB RAM',
-    bundledInExe: true,
-    noteMs: 'Model coding terpasang dlm .exe — ketepatan coding terbaik bawah 12 GB RAM',
-    noteEn: 'Pre-bundled .exe coding specialist — top coding accuracy under 12 GB RAM',
-  },
-  {
-    id: 'qwen3:8b',
-    label: 'Qwen 3 8B (Terpasang .exe)',
-    sizeLabel: '~5.0 GB',
-    ramLabel: '~7.5 GB RAM',
-    bundledInExe: true,
-    noteMs: 'Model 8B terpasang dlm .exe — had maksimum berkualiti tinggi yang masih lancar pada PC RAM 12 GB',
-    noteEn: 'Pre-bundled .exe 8B model — top-tier quality that still fits comfortably on 12 GB RAM PCs',
+    bundledInExe: false,
+    noteMs: 'Model utama disyorkan — dipasang automatik paling awal ke AppData (atau guna cache ~/.ollama) & aktif serta-merta bila siap',
+    noteEn: 'Primary recommended model — auto-installed first to AppData (or reused from ~/.ollama) & auto-selected when ready',
   },
   {
     id: 'qwen2.5-coder:1.5b',
-    label: 'Qwen 2.5 Coder 1.5B',
+    label: 'Qwen 2.5 Coder 1.5B (Terpasang .exe)',
     sizeLabel: '~940 MB',
     ramLabel: '~2.2 GB RAM',
-    noteMs: 'Pilihan ringan — seimbang, tepat & pantas untuk kod Arduino/ESP32 pada PC RAM rendah',
-    noteEn: 'Lightweight coding option — balanced accuracy & speed for lower-RAM PCs',
+    bundledInExe: true,
+    noteMs: 'Model pemula terpasang kekal dlm .exe (muat had 2 GB NSIS) — terus jalan 100% offline sementara 7B siap',
+    noteEn: 'Pre-installed .exe starter model (fits 2 GB NSIS limit) — works 100% offline immediately while 7B prepares',
+  },
+  {
+    id: 'qwen3:4b',
+    label: 'Qwen 3 4B (Auto-Pasang)',
+    sizeLabel: '~2.4 GB',
+    ramLabel: '~4.2 GB RAM',
+    bundledInExe: false,
+    noteMs: 'Dipasang automatik selepas qwen2.5-coder:7b — serba boleh generasi baharu bawah 8–12 GB RAM',
+    noteEn: 'Auto-installed after qwen2.5-coder:7b — hybrid reasoning & coding model under 8–12 GB RAM',
+  },
+  {
+    id: 'qwen3:8b',
+    label: 'Qwen 3 8B (Auto-Pasang)',
+    sizeLabel: '~5.0 GB',
+    ramLabel: '~7.5 GB RAM',
+    bundledInExe: false,
+    noteMs: 'Dipasang automatik ke AppData — kualiti tertinggi bawah 12 GB RAM',
+    noteEn: 'Auto-installed to AppData — top-tier quality that still fits 12 GB RAM PCs',
   },
   {
     id: 'qwen2.5-coder:0.5b',
@@ -192,17 +220,32 @@ export const RECOMMENDED_OLLAMA_MODELS: RecommendedOllamaModel[] = [
 
 export function pickPreferredOllamaModel(
   status: OllamaStatus | null,
-  savedModel?: string
+  savedModel?: string,
+  manualPinned = isManualOllamaModelPinned()
 ): string {
   const models = status?.models ?? [];
   if (models.length === 0) {
     return savedModel || DEFAULT_OLLAMA_MODEL;
   }
-  if (savedModel && models.some((m) => m.name === savedModel)) {
+  const hasPriority7b = models.some((m) => m.name === DEFAULT_OLLAMA_7B_MODEL);
+  if (!manualPinned && hasPriority7b) {
+    return DEFAULT_OLLAMA_7B_MODEL;
+  }
+  if (manualPinned && savedModel && models.some((m) => m.name === savedModel)) {
     return savedModel;
   }
-  for (const pre of PREBUNDLED_OLLAMA_MODELS) {
-    const match = models.find((m) => m.name === pre);
+  if (
+    savedModel &&
+    savedModel !== DEFAULT_OLLAMA_MODEL &&
+    models.some((m) => m.name === savedModel)
+  ) {
+    return savedModel;
+  }
+  for (const preferred of [
+    ...AUTO_INSTALL_OLLAMA_MODELS,
+    ...PREBUNDLED_OLLAMA_MODELS,
+  ]) {
+    const match = models.find((m) => m.name === preferred);
     if (match) return match.name;
   }
   return models[0].name;

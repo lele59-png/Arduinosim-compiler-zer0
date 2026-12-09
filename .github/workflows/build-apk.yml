@@ -416,7 +416,7 @@ jobs:
           rm -rf build/tmp-arduino-downloads build/tmp-arduino-user build/bin/arduino-data/staging build/bin/arduino-data/tmp
           du -sh build/bin/arduino-data
 
-      - name: Bundel Ollama offline + 3 model terbaik (<12GB RAM) dalam installer Windows
+      - name: Bundel Ollama offline + model pemula ringan (<2GB had NSIS) dalam installer Windows
         run: |
           mkdir -p build/bin build/bin/ollama-models
           curl -fSL --retry 3 "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip" -o ollama-win.zip
@@ -425,7 +425,7 @@ jobs:
 
           # Buang pustaka GPU besar (CUDA/ROCm/HIP/Vulkan) supaya kekal selamat bawah had 2 GB NSIS dan serasi semua PC Windows CPU
           if [ -d build/bin/lib/ollama ]; then
-            find build/bin/lib/ollama -maxdepth 2 \( -iname "*cuda*" -o -iname "*cublas*" -o -iname "*cudnn*" -o -iname "*roc*" -o -iname "*hip*" -o -iname "*vulkan*" \) -exec rm -rf {} + 2>/dev/null || true
+            find build/bin/lib/ollama -maxdepth 3 \( -iname "*cuda*" -o -iname "*cublas*" -o -iname "*cudnn*" -o -iname "*roc*" -o -iname "*hip*" -o -iname "*vulkan*" -o -iname "*mlx*" \) -exec rm -rf {} + 2>/dev/null || true
             ls -lh build/bin/lib/ollama || true
           fi
           ls -lh build/bin/ollama.exe
@@ -448,7 +448,10 @@ jobs:
           done
           [ "$READY" = "1" ] || { cat build/ollama-ci.log || true; echo "GAGAL memulakan pelayan Ollama CI."; exit 1; }
 
-          BUNDLED_MODELS="qwen3:4b qwen2.5-coder:7b qwen3:8b"
+          # Nota: NSIS (makensis.exe 32-bit) & GitHub Releases mempunyai had keras 2 GB per fail installer.
+          # Bundel qwen2.5-coder:1.5b (~940 MB) dalam .exe untuk kegunaan offline serta-merta,
+          # manakala qwen2.5-coder:7b (~4.5 GB) dipasang automatik paling utama ke AppData semasa pelancaran (diikuti qwen3:4b & qwen3:8b).
+          BUNDLED_MODELS="qwen2.5-coder:1.5b"
           for MODEL in $BUNDLED_MODELS; do
             OK=0
             for i in 1 2 3; do
@@ -471,7 +474,7 @@ jobs:
           done
           find build/bin/ollama-models/blobs -type f -size +100M | grep -q .
 
-          # Ujian inferens CPU sebenar secara offline untuk sahkan setiap model terpasang berjalan tanpa ralat DLL
+          # Ujian inferens CPU sebenar secara offline untuk sahkan model terpasang berjalan tanpa ralat DLL
           for MODEL in $BUNDLED_MODELS; do
             GEN_OUT="$(curl -sf --max-time 180 "http://127.0.0.1:11439/api/generate" \
               -H "Content-Type: application/json" \
@@ -485,6 +488,12 @@ jobs:
           rm -f build/ollama-ci.log
           trap - EXIT
           du -sh build/bin/ollama-models build/bin
+          BIN_MB=$(du -sm build/bin | awk '{print $1}')
+          echo "Saiz unpacked build/bin: ${BIN_MB} MB"
+          if [ "${BIN_MB:-0}" -gt 1750 ]; then
+            echo "GAGAL: build/bin (${BIN_MB} MB) melebihi julat selamat NSIS 2 GB!"
+            exit 1
+          fi
 
       - name: Build Windows installer (.exe)
         run: npx electron-builder --win nsis --publish never

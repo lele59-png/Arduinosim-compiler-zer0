@@ -1095,8 +1095,17 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!cancelled && stopped.status) setOllamaStatus(stopped.status);
       }
     })();
+
+    const unsubPull = bridge.onPullProgress((ev) => {
+      if (cancelled) return;
+      if (ev.status === 'completed' || ev.status === 'success' || ev.pct === 100) {
+        void refreshOllamaStatus();
+      }
+    });
+
     return () => {
       cancelled = true;
+      unsubPull();
     };
   }, [refreshOllamaStatus]);
 

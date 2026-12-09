@@ -27,6 +27,7 @@ import {
 import {
   analyzeLocalProjectStructure,
   buildChatbotProjectContextBlock,
+  DEFAULT_OLLAMA_7B_MODEL,
   DEFAULT_OLLAMA_MODEL,
   extractCppCodeBlocks,
   formatBytesCompact,
@@ -35,6 +36,7 @@ import {
   pickPreferredOllamaModel,
   PREBUNDLED_OLLAMA_MODELS,
   RECOMMENDED_OLLAMA_MODELS,
+  setManualOllamaModelPinned,
   type OllamaChatMessage,
   type OllamaStatus,
 } from '../hardware/ollamaClient';
@@ -125,11 +127,35 @@ export const OllamaChatbotPage: React.FC = () => {
     }
   };
 
+  const [bgPullModel, setBgPullModel] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!status) return;
+    if (status.models.length > 0) {
+      setSelectedModel((cur) => pickPreferredOllamaModel(status, cur));
+    }
+    if (status.autoInstallingModel) {
+      setBgPullModel(status.autoInstallingModel);
+      if (typeof status.autoInstallPct === 'number') {
+        setPullProgress({ status: isMs ? 'Auto-pasang...' : 'Auto-installing...', pct: status.autoInstallPct });
+      }
+    }
+  }, [status, isMs]);
+
   useEffect(() => {
     if (!bridge) return;
     void refreshStatus();
 
     const unsubPull = bridge.onPullProgress((ev) => {
+      if (ev.error || ev.status === 'completed' || ev.status === 'success' || ev.pct === 100) {
+        setBgPullModel(null);
+        setPullProgress(null);
+        if (ev.status === 'completed' || ev.status === 'success' || ev.pct === 100) {
+          void refreshStatus();
+        }
+        return;
+      }
+      setBgPullModel(ev.model || DEFAULT_OLLAMA_7B_MODEL);
       setPullProgress({
         status: ev.status,
         pct: typeof ev.pct === 'number' ? ev.pct : null,
@@ -227,8 +253,10 @@ export const OllamaChatbotPage: React.FC = () => {
       if (!res.ok) {
         setStatusError(res.error || `Gagal memuat turun ${clean}.`);
       } else {
+        setManualOllamaModelPinned(clean !== DEFAULT_OLLAMA_MODEL);
         setSelectedModel(clean);
         setShowModelCatalog(false);
+        await refreshStatus();
       }
     } finally {
       setPullingModel(null);
@@ -474,8 +502,8 @@ export const OllamaChatbotPage: React.FC = () => {
                     : `Running Offline${status.version ? ` v${status.version}` : ''}`
                   : status?.bundledModelReady
                   ? isMs
-                    ? `${PREBUNDLED_OLLAMA_MODELS.length} Model Terpasang (.exe)`
-                    : `${PREBUNDLED_OLLAMA_MODELS.length} Pre-Installed (.exe)`
+                    ? `Model Offline Sedia (.exe)`
+                    : `Offline Model Ready (.exe)`
                   : status?.installed
                   ? isMs
                     ? 'Terhenti'
@@ -521,7 +549,10 @@ export const OllamaChatbotPage: React.FC = () => {
 
           <select
             value={selectedModel}
-            onChange={(e) => setSelectedModel(e.target.value)}
+            onChange={(e) => {
+              setManualOllamaModelPinned(true);
+              setSelectedModel(e.target.value);
+            }}
             aria-label={isMs ? 'Pilih Model Offline' : 'Select Offline Model'}
             className="h-8 max-w-[230px] px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-xs cursor-pointer"
           >
@@ -558,6 +589,22 @@ export const OllamaChatbotPage: React.FC = () => {
                 <Play className="w-3.5 h-3.5 fill-current" />
               )}
               <span>{isMs ? 'Jalankan Model' : 'Start Model'}</span>
+            </button>
+          )}
+
+          {state.ollamaEnabled && !installedModelNames.has(DEFAULT_OLLAMA_7B_MODEL) && !pullingModel && !bgPullModel && (
+            <button
+              type="button"
+              onClick={() => void handlePullModel(DEFAULT_OLLAMA_7B_MODEL)}
+              className="h-8 px-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+              title={
+                isMs
+                  ? `Pasang model utama ${DEFAULT_OLLAMA_7B_MODEL} sekarang`
+                  : `Install primary model ${DEFAULT_OLLAMA_7B_MODEL} now`
+              }
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{isMs ? 'Pasang 7B Utama' : 'Install 7B'}</span>
             </button>
           )}
 
@@ -609,7 +656,7 @@ export const OllamaChatbotPage: React.FC = () => {
       </header>
 
       {/* Status / Error / Model Catalog Drawer */}
-      {(statusError || pullingModel || showModelCatalog) && (
+      {(statusError || pullingModel || bgPullModel || showModelCatalog) && (
         <div className="shrink-0 px-3 py-2 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] space-y-2 max-h-64 overflow-y-auto">
           {statusError && (
             <div className="px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-500 font-mono-code text-[11px]">
@@ -617,11 +664,11 @@ export const OllamaChatbotPage: React.FC = () => {
             </div>
           )}
 
-          {pullingModel && pullProgress && (
+          {(pullingModel || bgPullModel) && pullProgress && (
             <div className="p-2 rounded-lg bg-sky-500/10 border border-sky-500/30 space-y-1">
               <div className="flex justify-between text-[11px] font-mono-code text-sky-600 dark:text-sky-300">
                 <span className="truncate">
-                  [{pullingModel}] {pullProgress.status}
+                  [{pullingModel || bgPullModel}] {pullProgress.status}
                 </span>
                 {pullProgress.pct !== null && <span>{pullProgress.pct}%</span>}
               </div>
@@ -639,15 +686,15 @@ export const OllamaChatbotPage: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-bold">
                   {isMs
-                    ? 'Model Ollama Terbaik Bawah 12 GB RAM — 3 Model Terpasang Dalam .exe + Pilihan Muat Turun'
-                    : 'Best Ollama Models Under 12 GB RAM — 3 Pre-Installed (.exe) + Optional Pulls'}
+                    ? `Model Utama: ${DEFAULT_OLLAMA_7B_MODEL} (Auto-Pasang) + ${DEFAULT_OLLAMA_MODEL} Terpasang dlm .exe`
+                    : `Primary Model: ${DEFAULT_OLLAMA_7B_MODEL} (Auto-Install) + ${DEFAULT_OLLAMA_MODEL} Pre-Installed in .exe`}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <input
                     type="text"
                     value={customModelTag}
                     onChange={(e) => setCustomModelTag(e.target.value)}
-                    placeholder="cth: qwen3:4b"
+                    placeholder="cth: qwen2.5-coder:7b"
                     className="h-7 w-40 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-[11px]"
                   />
                   <button
@@ -692,6 +739,7 @@ export const OllamaChatbotPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => {
+                                setManualOllamaModelPinned(true);
                                 setSelectedModel(m.id);
                                 setShowModelCatalog(false);
                                 if (!status?.running) {

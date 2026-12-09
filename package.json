@@ -44,6 +44,7 @@
     "appId": "com.zer0.arduinosimdroid",
     "productName": "ArduinoSim Droid",
     "icon": "build/icon.ico",
+    "compression": "maximum",
     "directories": {
       "output": "release"
     },
