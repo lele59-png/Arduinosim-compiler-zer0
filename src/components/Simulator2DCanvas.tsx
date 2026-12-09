@@ -1446,6 +1446,7 @@ export const Simulator2DCanvas: React.FC = () => {
         !state.activeModal &&
         !state.pendingUnsavedAction &&
         !state.showKeyboardShortcuts &&
+        !state.showThemeCustomizer &&
         !state.showHardwareUpload
       ) {
         if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.repeat) {
@@ -1556,6 +1557,7 @@ export const Simulator2DCanvas: React.FC = () => {
     state.pendingUnsavedAction,
     state.showHardwareUpload,
     state.showKeyboardShortcuts,
+    state.showThemeCustomizer,
     undoCircuit,
     wireInspectorMode,
     wireMode,

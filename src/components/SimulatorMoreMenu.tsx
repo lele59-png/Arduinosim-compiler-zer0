@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  BarChart3,
   BookOpen,
   Camera,
   Check,
@@ -11,6 +12,7 @@ import {
   Keyboard,
   LayoutGrid,
   MoreVertical,
+  Palette,
   Puzzle,
   Settings,
   Smartphone,
@@ -38,8 +40,10 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({ buttonClas
     openMainMenuSection,
     returnToMainWorkspace,
     setActiveModal,
+    setSerialTab,
     setShowTeaching,
     setShowKeyboardShortcuts,
+    setShowThemeCustomizer,
     setBreadboardColor,
     toggleComponentLabels,
     clearNotes,
@@ -294,6 +298,31 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({ buttonClas
           >
             <Keyboard className="w-4 h-4 shrink-0 text-amber-500" />
             <span>{isMs ? 'Pintasan Papan Kekunci' : 'Keyboard Shortcuts'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              returnToMainWorkspace();
+              setSerialTab('STATS');
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer font-medium"
+          >
+            <BarChart3 className="w-4 h-4 shrink-0 text-teal-500" />
+            <span>{isMs ? 'Statistik Projek' : 'Project Statistics'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setShowThemeCustomizer(true);
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer font-medium"
+          >
+            <Palette className="w-4 h-4 shrink-0 text-pink-500" />
+            <span>{isMs ? 'Penyesuai Tema Warna' : 'Color Theme Customizer'}</span>
           </button>
 
           <button

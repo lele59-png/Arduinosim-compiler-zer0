@@ -53,6 +53,7 @@ export const IdeTopBar: React.FC = () => {
     openMainMenuSection,
     returnToMainWorkspace,
     setActiveModal,
+    setSerialTab,
     setShowTeaching,
     setShowKeyboardShortcuts,
     setShowHardwareUpload,
@@ -993,6 +994,23 @@ export const IdeTopBar: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setOverviewOpen(false);
+                  returnToMainWorkspace();
+                  setSerialTab('STATS');
+                }}
+                className="w-full h-8 px-3 rounded-lg bg-teal-600/15 hover:bg-teal-600/25 border border-teal-500/35 text-teal-600 dark:text-teal-300 font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>
+                  {isMs
+                    ? 'Buka Papan Statistik & Kerumitan Penuh'
+                    : 'Open Full Statistics & Complexity Tab'}
+                </span>
+              </button>
             </div>
           </div>
         )}

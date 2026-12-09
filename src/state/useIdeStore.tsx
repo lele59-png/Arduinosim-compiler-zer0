@@ -123,6 +123,10 @@ import {
   type ComponentDefinition,
   type ComponentParams,
   type ComponentRuntimeState,
+  CUSTOM_THEME_TOKENS,
+  type CustomThemeColors,
+  type CustomThemeGroup,
+  type CustomThemeTokenKey,
   type FirmwareSource,
   type HardwareUploadUiState,
   type LanguageCode,
@@ -226,6 +230,7 @@ export interface IdeState {
   lang: LanguageCode;
   theme: ThemeMode;
   syntaxTheme: SyntaxThemeId;
+  customThemeColors: CustomThemeColors;
   breadboardColor: BreadboardColor;
   showComponentLabels: boolean;
   fontSize: number;
@@ -240,6 +245,7 @@ export interface IdeState {
   activeModal: ActiveModalType;
   showTeaching: boolean;
   showKeyboardShortcuts: boolean;
+  showThemeCustomizer: boolean;
   showHardwareUpload: boolean;
   showOllamaAssistant: boolean;
   ollamaEnabled: boolean;
@@ -305,6 +311,7 @@ interface PrefsSnapshot {
   lang: LanguageCode;
   theme: ThemeMode;
   syntaxTheme: SyntaxThemeId;
+  customThemeColors?: CustomThemeColors;
   breadboardColor: BreadboardColor;
   showComponentLabels: boolean;
   fontSize: number;
@@ -531,6 +538,7 @@ export interface IdeContextValue {
   setActiveModal: (modal: ActiveModalType) => void;
   setShowTeaching: (show: boolean) => void;
   setShowKeyboardShortcuts: (show: boolean) => void;
+  setShowThemeCustomizer: (show: boolean) => void;
   setShowHardwareUpload: (show: boolean) => void;
   setShowOllamaAssistant: (show: boolean) => void;
   ollamaStatus: OllamaStatus | null;
@@ -550,7 +558,7 @@ export interface IdeContextValue {
   syncMainFileWithFolder: () => void;
   deleteSketchFile: (index: number) => void;
   updateFileCode: (index: number, content: string) => void;
-  jumpToCodeLine: (line: number) => void;
+  jumpToCodeLine: (line: number, fileIndex?: number) => void;
 
   verifyCode: () => CompileResult;
   runSimulator: () => void;
@@ -682,6 +690,8 @@ export interface IdeContextValue {
   setLang: (lang: LanguageCode) => void;
   setTheme: (theme: ThemeMode) => void;
   setSyntaxTheme: (syntaxTheme: SyntaxThemeId) => void;
+  updateCustomThemeColors: (patch: CustomThemeColors) => void;
+  resetCustomThemeColors: (group?: CustomThemeGroup) => void;
   setBreadboardColor: (color: BreadboardColor) => void;
   setShowComponentLabels: (show: boolean) => void;
   toggleComponentLabels: () => void;
@@ -795,6 +805,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     lang: initialPrefs.lang ?? 'ms',
     theme: initialPrefs.theme ?? 'DARK',
     syntaxTheme: initialPrefs.syntaxTheme ?? 'DEFAULT',
+    customThemeColors: initialPrefs.customThemeColors ?? {},
     breadboardColor: initialPrefs.breadboardColor ?? 'WHITE',
     showComponentLabels: initialPrefs.showComponentLabels ?? true,
     fontSize: initialPrefs.fontSize ?? 14,
@@ -809,6 +820,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     activeModal: null,
     showTeaching: false,
     showKeyboardShortcuts: false,
+    showThemeCustomizer: false,
     showHardwareUpload: false,
     showOllamaAssistant: false,
     ollamaEnabled: (() => {
@@ -1139,7 +1151,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // Apply root theme and syntax highlighting scheme cleanly
+  // Apply root theme, syntax highlighting scheme, and custom palette overrides cleanly
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('dark', 'theme-black-red');
@@ -1153,7 +1165,36 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else {
       delete root.dataset.syntaxTheme;
     }
-  }, [state.theme, state.syntaxTheme]);
+
+    const styleId = 'arduinosim-custom-theme-vars';
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    const validDecls: string[] = [];
+    for (const meta of CUSTOM_THEME_TOKENS) {
+      const val = state.customThemeColors[meta.key];
+      if (typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val.trim())) {
+        validDecls.push(`${meta.key}: ${val.trim()};`);
+      }
+    }
+
+    if (validDecls.length > 0) {
+      root.dataset.customTheme = 'true';
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = styleId;
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent =
+        `:root[data-custom-theme="true"],` +
+        `:root.dark[data-custom-theme="true"],` +
+        `:root.theme-black-red[data-custom-theme="true"],` +
+        `:root[data-custom-theme="true"][data-syntax-theme],` +
+        `:root.dark[data-custom-theme="true"][data-syntax-theme],` +
+        `:root.theme-black-red[data-custom-theme="true"][data-syntax-theme] { ${validDecls.join(' ')} }`;
+    } else {
+      delete root.dataset.customTheme;
+      if (styleEl) styleEl.remove();
+    }
+  }, [state.theme, state.syntaxTheme, state.customThemeColors]);
 
   // Persist user preferences
   useEffect(() => {
@@ -1162,6 +1203,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lang: state.lang,
         theme: state.theme,
         syntaxTheme: state.syntaxTheme,
+        customThemeColors: state.customThemeColors,
         breadboardColor: state.breadboardColor,
         showComponentLabels: state.showComponentLabels,
         fontSize: state.fontSize,
@@ -1179,6 +1221,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     state.lang,
     state.theme,
     state.syntaxTheme,
+    state.customThemeColors,
     state.breadboardColor,
     state.showComponentLabels,
     state.fontSize,
@@ -2747,6 +2790,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setShowTeaching: (show) => setState((s) => ({ ...s, showTeaching: show })),
       setShowKeyboardShortcuts: (show) =>
         setState((s) => ({ ...s, showKeyboardShortcuts: show })),
+      setShowThemeCustomizer: (show) =>
+        setState((s) => ({ ...s, showThemeCustomizer: show })),
       setShowHardwareUpload: (show) => setState((s) => ({ ...s, showHardwareUpload: show })),
       setShowOllamaAssistant: (show) => setState((s) => ({ ...s, showOllamaAssistant: show })),
       ollamaStatus,
@@ -2954,9 +2999,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             },
           };
         }),
-      jumpToCodeLine: (line) =>
+      jumpToCodeLine: (line, fileIndex) =>
         setState((s) => ({
           ...s,
+          activeFileIndex:
+            typeof fileIndex === 'number' && fileIndex >= 0 && fileIndex < s.files.length
+              ? fileIndex
+              : s.activeFileIndex,
           paneView: s.paneView === 'CIRCUIT' ? 'SPLIT' : s.paneView,
           jumpToLine: { line, token: Date.now() },
         })),
@@ -4675,6 +4724,31 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setLang: (lang) => setState((s) => ({ ...s, lang })),
       setTheme: (theme) => setState((s) => ({ ...s, theme })),
       setSyntaxTheme: (syntaxTheme) => setState((s) => ({ ...s, syntaxTheme })),
+      updateCustomThemeColors: (patch) =>
+        setState((s) => {
+          const next: CustomThemeColors = { ...s.customThemeColors };
+          for (const [k, v] of Object.entries(patch) as Array<[CustomThemeTokenKey, string | undefined]>) {
+            if (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v.trim())) {
+              next[k] = v.trim();
+            } else if (v === undefined) {
+              delete next[k];
+            }
+          }
+          return { ...s, customThemeColors: next };
+        }),
+      resetCustomThemeColors: (group) =>
+        setState((s) => {
+          if (!group) {
+            return { ...s, customThemeColors: {} };
+          }
+          const next: CustomThemeColors = { ...s.customThemeColors };
+          for (const meta of CUSTOM_THEME_TOKENS) {
+            if (meta.group === group) {
+              delete next[meta.key];
+            }
+          }
+          return { ...s, customThemeColors: next };
+        }),
       setBreadboardColor: (breadboardColor) => setState((s) => ({ ...s, breadboardColor })),
       setShowComponentLabels: (showComponentLabels) =>
         setState((s) => ({ ...s, showComponentLabels })),

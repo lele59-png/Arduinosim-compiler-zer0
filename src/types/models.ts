@@ -138,7 +138,7 @@ export type ActiveModalType =
   | 'SETTINGS'
   | null;
 
-export type SerialTab = 'COMPILE' | 'MONITOR' | 'PLOTTER' | 'OSCILLOSCOPE' | 'WIRELESS';
+export type SerialTab = 'COMPILE' | 'MONITOR' | 'PLOTTER' | 'OSCILLOSCOPE' | 'WIRELESS' | 'STATS';
 export type FirmwareSource = 'BRIDGE' | 'BRIDGE_DIRECT' | 'FILE';
 
 export interface BoardUart {
@@ -711,3 +711,527 @@ export function defaultRuntimeState(params?: ComponentParams): ComponentRuntimeS
     voltageDrop: 0,
   };
 }
+
+export type CustomThemeGroup = 'WORKSPACE' | 'SYNTAX';
+
+export type CustomThemeTokenKey =
+  | '--ide-app-bg'
+  | '--ide-panel-surface'
+  | '--ide-header-surface'
+  | '--ide-border-subtle'
+  | '--ide-canvas-bench'
+  | '--ide-accent'
+  | '--syntax-editor-bg'
+  | '--syntax-editor-text'
+  | '--syntax-editor-caret'
+  | '--syntax-gutter-bg'
+  | '--prism-keyword'
+  | '--prism-type'
+  | '--prism-function'
+  | '--prism-constant'
+  | '--prism-macro'
+  | '--prism-string'
+  | '--prism-comment'
+  | '--prism-number'
+  | '--prism-operator';
+
+export type CustomThemeColors = Partial<Record<CustomThemeTokenKey, string>>;
+
+export interface CustomThemeTokenMeta {
+  key: CustomThemeTokenKey;
+  group: CustomThemeGroup;
+  labelEn: string;
+  labelMs: string;
+  descEn: string;
+  descMs: string;
+}
+
+export const CUSTOM_THEME_TOKENS: CustomThemeTokenMeta[] = [
+  // Workspace Palette
+  {
+    key: '--ide-app-bg',
+    group: 'WORKSPACE',
+    labelEn: 'App Background',
+    labelMs: 'Latar Belakang Aplikasi',
+    descEn: 'Outer shell and root backdrop',
+    descMs: 'Latar luar dan bingkai utama',
+  },
+  {
+    key: '--ide-panel-surface',
+    group: 'WORKSPACE',
+    labelEn: 'Panel Surface',
+    labelMs: 'Permukaan Panel',
+    descEn: 'Cards, dialogs, console & sidebars',
+    descMs: 'Kad, dialog, konsol & panel sisi',
+  },
+  {
+    key: '--ide-header-surface',
+    group: 'WORKSPACE',
+    labelEn: 'Header & Toolbar Surface',
+    labelMs: 'Permukaan Bar Alat',
+    descEn: 'Top navigation, tab bars & headers',
+    descMs: 'Navigasi atas, bar tab & pengepala',
+  },
+  {
+    key: '--ide-border-subtle',
+    group: 'WORKSPACE',
+    labelEn: 'Subtle Borders',
+    labelMs: 'Sempadan Halus',
+    descEn: 'Dividers, outlines and split borders',
+    descMs: 'Garis pemisah, sempadan dan bingkai',
+  },
+  {
+    key: '--ide-canvas-bench',
+    group: 'WORKSPACE',
+    labelEn: 'Simulator Bench',
+    labelMs: 'Meja Simulator',
+    descEn: 'Breadboard & oscilloscope backdrop',
+    descMs: 'Latar belakang breadboard & osiloskop',
+  },
+  {
+    key: '--ide-accent',
+    group: 'WORKSPACE',
+    labelEn: 'Workspace Accent',
+    labelMs: 'Warna Aksen Ruang Kerja',
+    descEn: 'Highlights, active split bar & focus',
+    descMs: 'Sorotan aktif, pemisah & fokus',
+  },
+  // Editor & Syntax Colors
+  {
+    key: '--syntax-editor-bg',
+    group: 'SYNTAX',
+    labelEn: 'Editor Background',
+    labelMs: 'Latar Belakang Editor',
+    descEn: 'Main code canvas background',
+    descMs: 'Latar belakang kawasan kod utama',
+  },
+  {
+    key: '--syntax-editor-text',
+    group: 'SYNTAX',
+    labelEn: 'Default Code Text',
+    labelMs: 'Teks Kod Asas',
+    descEn: 'Identifiers & plain source text',
+    descMs: 'Pengecam & teks sumber biasa',
+  },
+  {
+    key: '--syntax-editor-caret',
+    group: 'SYNTAX',
+    labelEn: 'Cursor / Caret',
+    labelMs: 'Kursor Editor',
+    descEn: 'Blinking text insertion cursor',
+    descMs: 'Kursor taip berkelip dalam kod',
+  },
+  {
+    key: '--syntax-gutter-bg',
+    group: 'SYNTAX',
+    labelEn: 'Line Number Gutter',
+    labelMs: 'Lajur Nombor Baris',
+    descEn: 'Left line number strip background',
+    descMs: 'Latar belakang jalur nombor baris',
+  },
+  {
+    key: '--prism-keyword',
+    group: 'SYNTAX',
+    labelEn: 'Keywords',
+    labelMs: 'Kata Kunci',
+    descEn: 'if, else, for, while, return, void',
+    descMs: 'if, else, for, while, return, void',
+  },
+  {
+    key: '--prism-type',
+    group: 'SYNTAX',
+    labelEn: 'Types & Classes',
+    labelMs: 'Jenis Data & Kelas',
+    descEn: 'int, float, uint8_t, String, bool',
+    descMs: 'int, float, uint8_t, String, bool',
+  },
+  {
+    key: '--prism-function',
+    group: 'SYNTAX',
+    labelEn: 'Functions & Methods',
+    labelMs: 'Fungsi & Kaedah',
+    descEn: 'setup, loop, pinMode, digitalWrite',
+    descMs: 'setup, loop, pinMode, digitalWrite',
+  },
+  {
+    key: '--prism-constant',
+    group: 'SYNTAX',
+    labelEn: 'Constants',
+    labelMs: 'Pemalar',
+    descEn: 'HIGH, LOW, OUTPUT, INPUT_PULLUP',
+    descMs: 'HIGH, LOW, OUTPUT, INPUT_PULLUP',
+  },
+  {
+    key: '--prism-macro',
+    group: 'SYNTAX',
+    labelEn: 'Preprocessor / Macros',
+    labelMs: 'Prapemproses / Makro',
+    descEn: '#include, #define, LED_BUILTIN',
+    descMs: '#include, #define, LED_BUILTIN',
+  },
+  {
+    key: '--prism-string',
+    group: 'SYNTAX',
+    labelEn: 'Strings & Chars',
+    labelMs: 'Rentetan & Aksara',
+    descEn: '"Hello Arduino", \'A\'',
+    descMs: '"Hello Arduino", \'A\'',
+  },
+  {
+    key: '--prism-comment',
+    group: 'SYNTAX',
+    labelEn: 'Comments',
+    labelMs: 'Komen Kod',
+    descEn: '// single-line and /* block */',
+    descMs: '// komen sebaris dan /* blok */',
+  },
+  {
+    key: '--prism-number',
+    group: 'SYNTAX',
+    labelEn: 'Numbers & Hex',
+    labelMs: 'Nombor & Heks',
+    descEn: '115200, 0xFF, 3.14',
+    descMs: '115200, 0xFF, 3.14',
+  },
+  {
+    key: '--prism-operator',
+    group: 'SYNTAX',
+    labelEn: 'Operators & Punctuation',
+    labelMs: 'Pengendali & Tanda Baca',
+    descEn: '= == && { } ( ) ;',
+    descMs: '= == && { } ( ) ;',
+  },
+];
+
+const BASE_WORKSPACE_TOKENS: Record<ThemeMode, Record<
+  | '--ide-app-bg'
+  | '--ide-panel-surface'
+  | '--ide-header-surface'
+  | '--ide-border-subtle'
+  | '--ide-canvas-bench'
+  | '--ide-accent',
+  string
+>> = {
+  LIGHT: {
+    '--ide-app-bg': '#f1f5f9',
+    '--ide-panel-surface': '#ffffff',
+    '--ide-header-surface': '#f8fafc',
+    '--ide-border-subtle': '#cbd5e1',
+    '--ide-canvas-bench': '#e2e8f0',
+    '--ide-accent': '#0d9488',
+  },
+  DARK: {
+    '--ide-app-bg': '#0b111c',
+    '--ide-panel-surface': '#111927',
+    '--ide-header-surface': '#162032',
+    '--ide-border-subtle': '#243249',
+    '--ide-canvas-bench': '#0a101b',
+    '--ide-accent': '#14b8a6',
+  },
+  BLACK_RED: {
+    '--ide-app-bg': '#09090b',
+    '--ide-panel-surface': '#121216',
+    '--ide-header-surface': '#1a1215',
+    '--ide-border-subtle': '#3f1d24',
+    '--ide-canvas-bench': '#08080a',
+    '--ide-accent': '#dc2626',
+  },
+};
+
+const BASE_DEFAULT_SYNTAX_TOKENS: Record<ThemeMode, Record<
+  | '--syntax-editor-bg'
+  | '--syntax-editor-text'
+  | '--syntax-editor-caret'
+  | '--syntax-gutter-bg'
+  | '--prism-keyword'
+  | '--prism-type'
+  | '--prism-function'
+  | '--prism-constant'
+  | '--prism-macro'
+  | '--prism-string'
+  | '--prism-comment'
+  | '--prism-number'
+  | '--prism-operator',
+  string
+>> = {
+  LIGHT: {
+    '--syntax-editor-bg': '#ffffff',
+    '--syntax-editor-text': '#1e293b',
+    '--syntax-editor-caret': '#0d9488',
+    '--syntax-gutter-bg': '#f1f5f9',
+    '--prism-keyword': '#7c3aed',
+    '--prism-type': '#0891b2',
+    '--prism-function': '#0284c7',
+    '--prism-constant': '#d97706',
+    '--prism-macro': '#e11d48',
+    '--prism-string': '#059669',
+    '--prism-comment': '#94a3b8',
+    '--prism-number': '#ea580c',
+    '--prism-operator': '#64748b',
+  },
+  DARK: {
+    '--syntax-editor-bg': '#0d1522',
+    '--syntax-editor-text': '#e2e8f0',
+    '--syntax-editor-caret': '#2dd4bf',
+    '--syntax-gutter-bg': '#0a101b',
+    '--prism-keyword': '#c084fc',
+    '--prism-type': '#22d3ee',
+    '--prism-function': '#38bdf8',
+    '--prism-constant': '#fbbf24',
+    '--prism-macro': '#fb7185',
+    '--prism-string': '#34d399',
+    '--prism-comment': '#64748b',
+    '--prism-number': '#fb923c',
+    '--prism-operator': '#94a3b8',
+  },
+  BLACK_RED: {
+    '--syntax-editor-bg': '#0c0c0f',
+    '--syntax-editor-text': '#f4f4f5',
+    '--syntax-editor-caret': '#f87171',
+    '--syntax-gutter-bg': '#100b0e',
+    '--prism-keyword': '#c084fc',
+    '--prism-type': '#2dd4bf',
+    '--prism-function': '#38bdf8',
+    '--prism-constant': '#facc15',
+    '--prism-macro': '#f87171',
+    '--prism-string': '#4ade80',
+    '--prism-comment': '#71717a',
+    '--prism-number': '#fb923c',
+    '--prism-operator': '#a1a1aa',
+  },
+};
+
+const NAMED_SYNTAX_TOKENS: Record<Exclude<SyntaxThemeId, 'DEFAULT'>, Record<
+  | '--syntax-editor-bg'
+  | '--syntax-editor-text'
+  | '--syntax-editor-caret'
+  | '--syntax-gutter-bg'
+  | '--prism-keyword'
+  | '--prism-type'
+  | '--prism-function'
+  | '--prism-constant'
+  | '--prism-macro'
+  | '--prism-string'
+  | '--prism-comment'
+  | '--prism-number'
+  | '--prism-operator',
+  string
+>> = {
+  MONOKAI: {
+    '--syntax-editor-bg': '#272822',
+    '--syntax-editor-text': '#f8f8f2',
+    '--syntax-editor-caret': '#f8f8f0',
+    '--syntax-gutter-bg': '#20211c',
+    '--prism-keyword': '#f92672',
+    '--prism-type': '#66d9ef',
+    '--prism-function': '#a6e22e',
+    '--prism-constant': '#ae81ff',
+    '--prism-macro': '#f92672',
+    '--prism-string': '#e6db74',
+    '--prism-comment': '#75715e',
+    '--prism-number': '#ae81ff',
+    '--prism-operator': '#f92672',
+  },
+  DRACULA: {
+    '--syntax-editor-bg': '#282a36',
+    '--syntax-editor-text': '#f8f8f2',
+    '--syntax-editor-caret': '#ff79c6',
+    '--syntax-gutter-bg': '#21222c',
+    '--prism-keyword': '#ff79c6',
+    '--prism-type': '#8be9fd',
+    '--prism-function': '#50fa7b',
+    '--prism-constant': '#bd93f9',
+    '--prism-macro': '#ff79c6',
+    '--prism-string': '#f1fa8c',
+    '--prism-comment': '#6272a4',
+    '--prism-number': '#bd93f9',
+    '--prism-operator': '#ff79c6',
+  },
+  SOLARIZED_DARK: {
+    '--syntax-editor-bg': '#002b36',
+    '--syntax-editor-text': '#93a1a1',
+    '--syntax-editor-caret': '#2aa198',
+    '--syntax-gutter-bg': '#073642',
+    '--prism-keyword': '#859900',
+    '--prism-type': '#b58900',
+    '--prism-function': '#268bd2',
+    '--prism-constant': '#cb4b16',
+    '--prism-macro': '#cb4b16',
+    '--prism-string': '#2aa198',
+    '--prism-comment': '#586e75',
+    '--prism-number': '#d33682',
+    '--prism-operator': '#93a1a1',
+  },
+  SOLARIZED_LIGHT: {
+    '--syntax-editor-bg': '#fdf6e3',
+    '--syntax-editor-text': '#586e75',
+    '--syntax-editor-caret': '#268bd2',
+    '--syntax-gutter-bg': '#eee8d5',
+    '--prism-keyword': '#859900',
+    '--prism-type': '#b58900',
+    '--prism-function': '#268bd2',
+    '--prism-constant': '#cb4b16',
+    '--prism-macro': '#dc322f',
+    '--prism-string': '#2aa198',
+    '--prism-comment': '#93a1a1',
+    '--prism-number': '#d33682',
+    '--prism-operator': '#657b83',
+  },
+  NORD: {
+    '--syntax-editor-bg': '#2e3440',
+    '--syntax-editor-text': '#eceff4',
+    '--syntax-editor-caret': '#88c0d0',
+    '--syntax-gutter-bg': '#272c36',
+    '--prism-keyword': '#81a1c1',
+    '--prism-type': '#8fbcbb',
+    '--prism-function': '#88c0d0',
+    '--prism-constant': '#d08770',
+    '--prism-macro': '#bf616a',
+    '--prism-string': '#a3be8c',
+    '--prism-comment': '#616e88',
+    '--prism-number': '#b48ead',
+    '--prism-operator': '#81a1c1',
+  },
+  ONE_DARK: {
+    '--syntax-editor-bg': '#282c34',
+    '--syntax-editor-text': '#abb2bf',
+    '--syntax-editor-caret': '#528bff',
+    '--syntax-gutter-bg': '#21252b',
+    '--prism-keyword': '#c678dd',
+    '--prism-type': '#e5c07b',
+    '--prism-function': '#61afef',
+    '--prism-constant': '#d19a66',
+    '--prism-macro': '#e06c75',
+    '--prism-string': '#98c379',
+    '--prism-comment': '#5c6370',
+    '--prism-number': '#d19a66',
+    '--prism-operator': '#56b6c2',
+  },
+};
+
+export function resolveBaseThemeColors(
+  theme: ThemeMode,
+  syntaxTheme: SyntaxThemeId
+): Record<CustomThemeTokenKey, string> {
+  const ws = BASE_WORKSPACE_TOKENS[theme] ?? BASE_WORKSPACE_TOKENS.DARK;
+  const syn =
+    syntaxTheme === 'DEFAULT'
+      ? BASE_DEFAULT_SYNTAX_TOKENS[theme] ?? BASE_DEFAULT_SYNTAX_TOKENS.DARK
+      : NAMED_SYNTAX_TOKENS[syntaxTheme] ?? BASE_DEFAULT_SYNTAX_TOKENS.DARK;
+  return { ...ws, ...syn };
+}
+
+export interface CustomThemePreset {
+  id: string;
+  labelEn: string;
+  labelMs: string;
+  colors: Record<CustomThemeTokenKey, string>;
+}
+
+export const CUSTOM_THEME_PRESETS: CustomThemePreset[] = [
+  {
+    id: 'CYBER_TEAL',
+    labelEn: 'Cyber Teal Lab',
+    labelMs: 'Makmal Cyber Teal',
+    colors: {
+      '--ide-app-bg': '#071018',
+      '--ide-panel-surface': '#0d1a26',
+      '--ide-header-surface': '#122233',
+      '--ide-border-subtle': '#1f3b54',
+      '--ide-canvas-bench': '#060c14',
+      '--ide-accent': '#14b8a6',
+      '--syntax-editor-bg': '#09131d',
+      '--syntax-editor-text': '#e2f1f8',
+      '--syntax-editor-caret': '#2dd4bf',
+      '--syntax-gutter-bg': '#070f17',
+      '--prism-keyword': '#38bdf8',
+      '--prism-type': '#2dd4bf',
+      '--prism-function': '#a7f3d0',
+      '--prism-constant': '#fbbf24',
+      '--prism-macro': '#fb7185',
+      '--prism-string': '#34d399',
+      '--prism-comment': '#64748b',
+      '--prism-number': '#f472b6',
+      '--prism-operator': '#7dd3fc',
+    },
+  },
+  {
+    id: 'CRIMSON_FORGE',
+    labelEn: 'Crimson Forge',
+    labelMs: 'Tempa Merah Gelap',
+    colors: {
+      '--ide-app-bg': '#0a0709',
+      '--ide-panel-surface': '#140e12',
+      '--ide-header-surface': '#1d1218',
+      '--ide-border-subtle': '#4a1d28',
+      '--ide-canvas-bench': '#080507',
+      '--ide-accent': '#f43f5e',
+      '--syntax-editor-bg': '#100a0d',
+      '--syntax-editor-text': '#f5e9ec',
+      '--syntax-editor-caret': '#fb7185',
+      '--syntax-gutter-bg': '#160d11',
+      '--prism-keyword': '#fb7185',
+      '--prism-type': '#f59e0b',
+      '--prism-function': '#38bdf8',
+      '--prism-constant': '#fde047',
+      '--prism-macro': '#f43f5e',
+      '--prism-string': '#4ade80',
+      '--prism-comment': '#7e6870',
+      '--prism-number': '#fb923c',
+      '--prism-operator': '#fda4af',
+    },
+  },
+  {
+    id: 'SYNTHWAVE_NIGHT',
+    labelEn: 'Synthwave Night',
+    labelMs: 'Malam Synthwave',
+    colors: {
+      '--ide-app-bg': '#140f24',
+      '--ide-panel-surface': '#1d1635',
+      '--ide-header-surface': '#251c45',
+      '--ide-border-subtle': '#3f2e6e',
+      '--ide-canvas-bench': '#100c1d',
+      '--ide-accent': '#e879f9',
+      '--syntax-editor-bg': '#18122b',
+      '--syntax-editor-text': '#f3e8ff',
+      '--syntax-editor-caret': '#22d3ee',
+      '--syntax-gutter-bg': '#130e22',
+      '--prism-keyword': '#f472b6',
+      '--prism-type': '#22d3ee',
+      '--prism-function': '#a78bfa',
+      '--prism-constant': '#facc15',
+      '--prism-macro': '#fb7185',
+      '--prism-string': '#34d399',
+      '--prism-comment': '#7c6fa0',
+      '--prism-number': '#fb923c',
+      '--prism-operator': '#c084fc',
+    },
+  },
+  {
+    id: 'FOREST_PAPER',
+    labelEn: 'Warm Paper & Pine',
+    labelMs: 'Kertas Hangat & Pain',
+    colors: {
+      '--ide-app-bg': '#f4efe6',
+      '--ide-panel-surface': '#fffcf5',
+      '--ide-header-surface': '#ebe3d3',
+      '--ide-border-subtle': '#d3c7b0',
+      '--ide-canvas-bench': '#e5dccb',
+      '--ide-accent': '#0f766e',
+      '--syntax-editor-bg': '#fdfaf2',
+      '--syntax-editor-text': '#292524',
+      '--syntax-editor-caret': '#0f766e',
+      '--syntax-gutter-bg': '#f2eadb',
+      '--prism-keyword': '#9333ea',
+      '--prism-type': '#0f766e',
+      '--prism-function': '#1d4ed8',
+      '--prism-constant': '#b45309',
+      '--prism-macro': '#be123c',
+      '--prism-string': '#15803d',
+      '--prism-comment': '#8c8273',
+      '--prism-number': '#c2410c',
+      '--prism-operator': '#57534e',
+    },
+  },
+];
+

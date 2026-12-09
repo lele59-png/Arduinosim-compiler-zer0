@@ -3,6 +3,7 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  BarChart3,
   Bluetooth,
   CheckCircle2,
   ChevronDown,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
 import type { WirelessPacket } from '../types/models';
+import { ProjectStatsTab } from './ProjectStatsTab';
 import { SerialPlotterPane } from './SerialPlotterPane';
 
 const BAUD_OPTIONS = [
@@ -410,6 +412,19 @@ export const SerialConsolePane: React.FC = () => {
         >
           <Radio className="w-3.5 h-3.5" />
           <span>{t.wirelessTitle}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSerialTab('STATS')}
+          className={`h-7 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer ${
+            state.serialTab === 'STATS'
+              ? 'bg-teal-600/20 text-teal-600 dark:text-teal-400 font-semibold'
+              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
+          }`}
+        >
+          <BarChart3 className="w-3.5 h-3.5" />
+          <span>{isMs ? 'Statistik' : 'Stats'}</span>
         </button>
 
         <select
@@ -1125,6 +1140,8 @@ export const SerialConsolePane: React.FC = () => {
               </div>
             </div>
           )}
+
+          {state.serialTab === 'STATS' && <ProjectStatsTab />}
         </div>
       )}
     </div>

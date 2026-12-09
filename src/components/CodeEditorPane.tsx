@@ -545,6 +545,7 @@ export const CodeEditorPane: React.FC = () => {
     runVerifyCompileAndUpload,
     setActiveModal,
     setShowHardwareUpload,
+    setShowThemeCustomizer,
     setSyntaxTheme,
     setFontSize,
   } = useIde();
@@ -993,7 +994,13 @@ export const CodeEditorPane: React.FC = () => {
   useEffect(() => {
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (state.activeScreen !== 'IDE') return;
-      if (state.activeModal || state.showKeyboardShortcuts || state.showHardwareUpload || state.showTeaching) {
+      if (
+        state.activeModal ||
+        state.showKeyboardShortcuts ||
+        state.showThemeCustomizer ||
+        state.showHardwareUpload ||
+        state.showTeaching
+      ) {
         return;
       }
       const k = e.key.toLowerCase();
@@ -1058,6 +1065,7 @@ export const CodeEditorPane: React.FC = () => {
     state.paneView,
     state.showHardwareUpload,
     state.showKeyboardShortcuts,
+    state.showThemeCustomizer,
     state.showTeaching,
   ]);
 
@@ -2123,6 +2131,29 @@ export const CodeEditorPane: React.FC = () => {
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowEditorSettings(false);
+                setShowThemeCustomizer(true);
+              }}
+              className="w-full h-8 px-2.5 rounded-lg border border-[#00979D]/45 bg-[#00979D]/10 hover:bg-[#00979D]/20 text-[#00979D] flex items-center justify-between gap-2 text-[11px] font-semibold cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-1.5">
+                <Palette className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isMs
+                    ? 'Sesuaikan Warna Sintaks & Ruang Kerja...'
+                    : 'Customize Syntax & Workspace Colors...'}
+                </span>
+              </span>
+              {Object.keys(state.customThemeColors).length > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-[#00979D] text-white text-[10px] font-mono-code">
+                  {Object.keys(state.customThemeColors).length}
+                </span>
+              )}
+            </button>
           </div>
 
           <div className="pt-2 border-t border-[var(--ide-border-subtle)] flex flex-wrap items-center justify-between gap-2">

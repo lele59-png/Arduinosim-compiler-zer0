@@ -10,6 +10,7 @@ import { Simulator2DCanvas } from './components/Simulator2DCanvas';
 import { Simulator3DCanvas } from './components/Simulator3DCanvas';
 import { SimulatorMoreMenu } from './components/SimulatorMoreMenu';
 import { KeyboardShortcutsDialog } from './components/KeyboardShortcutsDialog';
+import { ThemeCustomizerDialog } from './components/ThemeCustomizerDialog';
 import { TeachingDialog } from './components/TeachingDialog';
 import { OllamaAssistantModal } from './components/OllamaAssistantModal';
 import { OllamaChatbotPage } from './components/OllamaChatbotPage';
@@ -326,6 +327,7 @@ export const App: React.FC = () => {
       <ManagersSheet />
       <TeachingDialog />
       <KeyboardShortcutsDialog />
+      <ThemeCustomizerDialog />
       <HardwareUploadDialog />
       {isElectronExe && <OllamaAssistantModal />}
 

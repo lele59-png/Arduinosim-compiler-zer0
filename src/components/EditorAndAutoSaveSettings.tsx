@@ -9,6 +9,7 @@ export const EditorAndAutoSaveSettings: React.FC = () => {
   const {
     state,
     setSyntaxTheme,
+    setShowThemeCustomizer,
     setAutoSaveEnabled,
     setAutoSaveIntervalSec,
     saveSimulatorToApk,
@@ -40,7 +41,7 @@ export const EditorAndAutoSaveSettings: React.FC = () => {
     <div className="space-y-4">
       {/* Syntax Highlighting Color Scheme Selector */}
       <div className="p-3.5 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Palette className="w-4 h-4 text-teal-500 shrink-0" />
             <span className="text-xs font-semibold">
@@ -49,11 +50,21 @@ export const EditorAndAutoSaveSettings: React.FC = () => {
                 : 'Code Editor Syntax Highlighting Theme'}
             </span>
           </div>
-          <span className="text-[11px] font-mono-code text-slate-500">
-            {SYNTAX_THEME_OPTIONS.find((opt) => opt.id === state.syntaxTheme)?.[
-              isMs ? 'labelMs' : 'labelEn'
-            ] ?? state.syntaxTheme}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-mono-code text-slate-500">
+              {SYNTAX_THEME_OPTIONS.find((opt) => opt.id === state.syntaxTheme)?.[
+                isMs ? 'labelMs' : 'labelEn'
+              ] ?? state.syntaxTheme}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowThemeCustomizer(true)}
+              className="h-7 px-2.5 rounded-lg border border-teal-500/45 bg-teal-500/12 hover:bg-teal-500/20 text-teal-500 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <Palette className="w-3.5 h-3.5" />
+              <span>{isMs ? 'Sesuaikan Warna' : 'Customize Colors'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">

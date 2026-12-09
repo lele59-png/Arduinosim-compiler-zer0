@@ -1141,6 +1141,7 @@ export const Simulator3DCanvas: React.FC = () => {
         state.activeModal ||
         state.pendingUnsavedAction ||
         state.showKeyboardShortcuts ||
+        state.showThemeCustomizer ||
         state.showHardwareUpload
       ) {
         return;
@@ -1165,6 +1166,7 @@ export const Simulator3DCanvas: React.FC = () => {
     state.pendingUnsavedAction,
     state.showHardwareUpload,
     state.showKeyboardShortcuts,
+    state.showThemeCustomizer,
     undoCircuit,
   ]);
 
