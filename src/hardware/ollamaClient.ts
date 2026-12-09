@@ -8,14 +8,14 @@ import type {
 } from '../types/models';
 
 export const PREBUNDLED_OLLAMA_MODELS = [
-  'qwen2.5-coder:1.5b',
-  'qwen2.5-coder:0.5b',
-  'gemma3:270m',
+  'qwen3:4b',
+  'qwen2.5-coder:7b',
+  'qwen3:8b',
 ] as const;
 
 export const DEFAULT_OLLAMA_MODEL = PREBUNDLED_OLLAMA_MODELS[0];
-export const FAST_OLLAMA_MODEL = 'qwen2.5-coder:0.5b';
-export const DEFAULT_OLLAMA_7B_MODEL = DEFAULT_OLLAMA_MODEL;
+export const FAST_OLLAMA_MODEL = 'qwen3:4b';
+export const DEFAULT_OLLAMA_7B_MODEL = 'qwen2.5-coder:7b';
 
 export function isPrebundledOllamaModel(modelName: string): boolean {
   return (PREBUNDLED_OLLAMA_MODELS as readonly string[]).includes(modelName);
@@ -98,31 +98,55 @@ export interface RecommendedOllamaModel {
 
 export const RECOMMENDED_OLLAMA_MODELS: RecommendedOllamaModel[] = [
   {
+    id: 'qwen3:4b',
+    label: 'Qwen 3 4B (Terpasang .exe)',
+    sizeLabel: '~2.4 GB',
+    ramLabel: '~4.2 GB RAM',
+    bundledInExe: true,
+    noteMs: 'Model utama terpasang dlm .exe — serba boleh generasi baharu (coding + analisis data), selesa bawah 8–12 GB RAM',
+    noteEn: 'Primary pre-bundled .exe hybrid reasoning & coding model — comfortable on 8–12 GB RAM',
+  },
+  {
+    id: 'qwen2.5-coder:7b',
+    label: 'Qwen 2.5 Coder 7B (Terpasang .exe)',
+    sizeLabel: '~4.5 GB',
+    ramLabel: '~7.0 GB RAM',
+    bundledInExe: true,
+    noteMs: 'Model coding terpasang dlm .exe — ketepatan coding terbaik bawah 12 GB RAM',
+    noteEn: 'Pre-bundled .exe coding specialist — top coding accuracy under 12 GB RAM',
+  },
+  {
+    id: 'qwen3:8b',
+    label: 'Qwen 3 8B (Terpasang .exe)',
+    sizeLabel: '~5.0 GB',
+    ramLabel: '~7.5 GB RAM',
+    bundledInExe: true,
+    noteMs: 'Model 8B terpasang dlm .exe — had maksimum berkualiti tinggi yang masih lancar pada PC RAM 12 GB',
+    noteEn: 'Pre-bundled .exe 8B model — top-tier quality that still fits comfortably on 12 GB RAM PCs',
+  },
+  {
     id: 'qwen2.5-coder:1.5b',
-    label: 'Qwen 2.5 Coder 1.5B (Terpasang .exe)',
+    label: 'Qwen 2.5 Coder 1.5B',
     sizeLabel: '~940 MB',
     ramLabel: '~2.2 GB RAM',
-    bundledInExe: true,
-    noteMs: 'Model utama terpasang dlm .exe — seimbang, tepat & pantas untuk kod Arduino/ESP32 bawah 12 GB RAM',
-    noteEn: 'Primary pre-bundled .exe coding model — balanced accuracy & speed under 12 GB RAM',
+    noteMs: 'Pilihan ringan — seimbang, tepat & pantas untuk kod Arduino/ESP32 pada PC RAM rendah',
+    noteEn: 'Lightweight coding option — balanced accuracy & speed for lower-RAM PCs',
   },
   {
     id: 'qwen2.5-coder:0.5b',
-    label: 'Qwen 2.5 Coder 0.5B (Terpasang .exe)',
+    label: 'Qwen 2.5 Coder 0.5B',
     sizeLabel: '~380 MB',
     ramLabel: '~1.0 GB RAM',
-    bundledInExe: true,
     noteMs: 'Paling ringan & laju — sesuai untuk Copilot masa nyata atau PC RAM 4 GB',
-    noteEn: 'Ultra-fast bundled model — ideal for real-time Copilot or 4 GB RAM PCs',
+    noteEn: 'Ultra-fast lightweight model — ideal for real-time Copilot or 4 GB RAM PCs',
   },
   {
     id: 'gemma3:270m',
-    label: 'Gemma 3 270M (Terpasang .exe)',
+    label: 'Gemma 3 270M',
     sizeLabel: '~278 MB',
     ramLabel: '~0.8 GB RAM',
-    bundledInExe: true,
-    noteMs: 'Model chat Google Gemma terpasang dlm .exe — respons segera untuk penerangan ringkas',
-    noteEn: 'Pre-bundled Google Gemma 3 chat model — instant responses for quick explanations',
+    noteMs: 'Model chat Google Gemma ultra-ringan — respons segera untuk penerangan ringkas',
+    noteEn: 'Ultra-light Google Gemma 3 chat model — instant responses for quick explanations',
   },
   {
     id: 'qwen2.5-coder:3b',
@@ -139,14 +163,6 @@ export const RECOMMENDED_OLLAMA_MODELS: RecommendedOllamaModel[] = [
     ramLabel: '~2.4 GB RAM',
     noteMs: 'Penaakulan langkah demi langkah untuk debug logik if/else & litar kompleks',
     noteEn: 'Step-by-step reasoning for debugging complex if/else & circuit logic',
-  },
-  {
-    id: 'qwen3:4b',
-    label: 'Qwen 3 4B',
-    sizeLabel: '~2.4 GB',
-    ramLabel: '~4.2 GB RAM',
-    noteMs: 'Model serba boleh generasi baharu (coding + analisis data), selesa bawah 8–12 GB RAM',
-    noteEn: 'Next-gen hybrid reasoning & coding model — comfortable on 8–12 GB RAM',
   },
   {
     id: 'llama3.2:3b',
@@ -171,22 +187,6 @@ export const RECOMMENDED_OLLAMA_MODELS: RecommendedOllamaModel[] = [
     ramLabel: '~6.0 GB RAM',
     noteMs: 'Pakar C/C++ terbenam untuk projek multi-fail besar (disyorkan RAM 8–12 GB)',
     noteEn: 'Embedded C/C++ specialist for larger multi-file sketches (8–12 GB RAM)',
-  },
-  {
-    id: 'qwen2.5-coder:7b',
-    label: 'Qwen 2.5 Coder 7B',
-    sizeLabel: '~4.5 GB',
-    ramLabel: '~7.0 GB RAM',
-    noteMs: 'Model coding terbaik bawah 12 GB RAM (4.5 GB muat turun, guna ~7 GB RAM)',
-    noteEn: 'Top coding accuracy under 12 GB RAM (4.5 GB download, ~7 GB RAM usage)',
-  },
-  {
-    id: 'qwen3:8b',
-    label: 'Qwen 3 8B',
-    sizeLabel: '~5.0 GB',
-    ramLabel: '~7.5 GB RAM',
-    noteMs: 'Had maksimum berkualiti tinggi yang masih lancar pada PC RAM 12 GB (bawah 12 GB RAM)',
-    noteEn: 'Top-tier 8B model that still fits comfortably on 12 GB RAM PCs',
   },
 ];
 

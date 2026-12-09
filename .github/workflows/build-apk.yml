@@ -448,7 +448,7 @@ jobs:
           done
           [ "$READY" = "1" ] || { cat build/ollama-ci.log || true; echo "GAGAL memulakan pelayan Ollama CI."; exit 1; }
 
-          BUNDLED_MODELS="qwen2.5-coder:1.5b qwen2.5-coder:0.5b gemma3:270m"
+          BUNDLED_MODELS="qwen3:4b qwen2.5-coder:7b qwen3:8b"
           for MODEL in $BUNDLED_MODELS; do
             OK=0
             for i in 1 2 3; do
@@ -473,7 +473,7 @@ jobs:
 
           # Ujian inferens CPU sebenar secara offline untuk sahkan setiap model terpasang berjalan tanpa ralat DLL
           for MODEL in $BUNDLED_MODELS; do
-            GEN_OUT="$(curl -sf --max-time 90 "http://127.0.0.1:11439/api/generate" \
+            GEN_OUT="$(curl -sf --max-time 180 "http://127.0.0.1:11439/api/generate" \
               -H "Content-Type: application/json" \
               -d "{\"model\":\"${MODEL}\",\"prompt\":\"void setup() {\",\"stream\":false,\"options\":{\"num_predict\":3}}")"
             echo "Ujian CPU Ollama CI ($MODEL):" "$GEN_OUT"

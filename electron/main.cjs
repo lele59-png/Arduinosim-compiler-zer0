@@ -2731,9 +2731,9 @@ function registerSerialMonitorIpcHandlers() {
 // ============================================================================
 // Dedicated port 11435 avoids colliding with any separate system Ollama on 11434 whose models folder lacks bundled models.
 const OLLAMA_HOST = process.env.ASIM_OLLAMA_HOST || 'http://127.0.0.1:11435';
-const PREBUNDLED_OLLAMA_MODELS = ['qwen2.5-coder:1.5b', 'qwen2.5-coder:0.5b', 'gemma3:270m'];
+const PREBUNDLED_OLLAMA_MODELS = ['qwen3:4b', 'qwen2.5-coder:7b', 'qwen3:8b'];
 const DEFAULT_OLLAMA_MODEL = PREBUNDLED_OLLAMA_MODELS[0];
-const OLLAMA_SEED_MARKER = '.seeded-ollama-v2';
+const OLLAMA_SEED_MARKER = '.seeded-ollama-v3';
 let cachedOllamaBin = null;
 let spawnedOllamaProc = null;
 let activeOllamaSeedPromise = null;
@@ -2940,6 +2940,9 @@ function readOllamaManifestSize(modelsDir, modelName) {
   } catch {
     // ignore manifest parse error
   }
+  if (modelName === 'qwen3:4b') return 2500 * 1024 * 1024;
+  if (modelName === 'qwen2.5-coder:7b') return 4700 * 1024 * 1024;
+  if (modelName === 'qwen3:8b') return 5200 * 1024 * 1024;
   if (modelName === 'qwen2.5-coder:1.5b') return 986 * 1024 * 1024;
   if (modelName === 'qwen2.5-coder:0.5b') return 398 * 1024 * 1024;
   if (modelName === 'gemma3:270m') return 291 * 1024 * 1024;

@@ -294,8 +294,8 @@ ${activeFile.content.slice(0, 6000)}
     if (status.models.length === 0) {
       setStatusError(
         isMs
-          ? 'Tiada model dimuat turun lagi. Muat turun model (cth. qwen2.5-coder:1.5b) di atas terlebih dahulu.'
-          : 'No offline models downloaded yet. Download a model (e.g. qwen2.5-coder:1.5b) above first.'
+          ? `Tiada model dimuat turun lagi. Muat turun model (cth. ${DEFAULT_OLLAMA_MODEL}) di atas terlebih dahulu.`
+          : `No offline models downloaded yet. Download a model (e.g. ${DEFAULT_OLLAMA_MODEL}) above first.`
       );
       setShowModelCatalog(true);
       return;
