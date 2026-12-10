@@ -465,8 +465,13 @@ export class ArduinoVM {
     this.globalEnv.set('Wire1', this.makeObj('TwoWire', []));
     this.globalEnv.set('SPI', this.makeObj('SPIClass', []));
     this.globalEnv.set('SD', this.makeObj('SDClass', []));
+    this.globalEnv.set('EEPROM', this.makeObj('EEPROMClass', []));
     this.globalEnv.set('Serial1', this.makeObj('HardwareSerial', ['1']));
     this.globalEnv.set('Serial2', this.makeObj('HardwareSerial', ['2']));
+    this.globalEnv.set('AUTOMATIC', 1);
+    this.globalEnv.set('MANUAL', 0);
+    this.globalEnv.set('DIRECT', 0);
+    this.globalEnv.set('REVERSE', 1);
     this.globalEnv.set('FILE_WRITE', 1);
     this.globalEnv.set('FILE_READ', 0);
     this.globalEnv.set('MSBFIRST', 1);
@@ -1223,6 +1228,18 @@ export class ArduinoVM {
         'WiFiUDP',
         'WebServer',
         'ESP8266WebServer',
+        'Stepper',
+        'AccelStepper',
+        'PID',
+        'ESP32Servo',
+        'Adafruit_BMP280',
+        'Adafruit_SHT31',
+        'Adafruit_VL53L0X',
+        'HX711',
+        'Preferences',
+        'Adafruit_PN532',
+        'MCP_CAN',
+        'Audio',
       ].includes(baseType)
     ) {
       const obj = this.makeObj(baseType, []);
@@ -2616,13 +2633,20 @@ export class ArduinoVM {
         }
         return 0;
       }
-      case 'Servo': {
+      case 'Servo':
+      case 'ESP32Servo': {
         if (method === 'attach') {
           inst.pin = this.asPinString(args[0]);
           return 1;
         }
         if (method === 'write') {
           const angle = Math.min(180, Math.max(0, this.asNumber(args[0])));
+          if (inst.pin) this.servoAnglesByPin[inst.pin] = angle;
+          return 0;
+        }
+        if (method === 'writeMicroseconds') {
+          const us = Math.min(2500, Math.max(500, this.asNumber(args[0])));
+          const angle = Math.round(((us - 500) / 2000) * 180);
           if (inst.pin) this.servoAnglesByPin[inst.pin] = angle;
           return 0;
         }
@@ -4485,6 +4509,145 @@ export class ArduinoVM {
       case 'BLEBeacon':
       case 'BLEAdvertisementData':
         return 0;
+      case 'EEPROMClass': {
+        const mem = (inst.meta.bytes as Record<number, number> | undefined) ?? {};
+        inst.meta.bytes = mem;
+        if (method === 'begin') {
+          inst.meta.size = Math.max(64, Math.min(4096, Math.trunc(this.asNumber(args[0] ?? 512))));
+          return true;
+        }
+        if (method === 'read') {
+          const addr = Math.max(0, Math.trunc(this.asNumber(args[0])));
+          return mem[addr] ?? 0;
+        }
+        if (method === 'write' || method === 'update') {
+          const addr = Math.max(0, Math.trunc(this.asNumber(args[0])));
+          const val = Math.trunc(this.asNumber(args[1])) & 0xff;
+          mem[addr] = val;
+          return 0;
+        }
+        if (method === 'commit') return true;
+        if (method === 'length') return Number(inst.meta.size ?? 512);
+        return 0;
+      }
+      case 'Preferences': {
+        const ns = String(inst.meta.ns ?? 'default');
+        const store = (this.globalEnv.get(`__nvs_${ns}`) as Record<string, unknown> | undefined) ?? {};
+        if (method === 'begin') {
+          const nextNs = this.asArduinoString(args[0]) || 'default';
+          inst.meta.ns = nextNs;
+          if (!this.globalEnv.has(`__nvs_${nextNs}`)) {
+            this.globalEnv.set(`__nvs_${nextNs}`, {});
+          }
+          return true;
+        }
+        if (method === 'clear') {
+          this.globalEnv.set(`__nvs_${ns}`, {});
+          return true;
+        }
+        if (method === 'putInt' || method === 'putFloat' || method === 'putString') {
+          const k = this.asArduinoString(args[0]);
+          store[k] = method === 'putString' ? this.asArduinoString(args[1]) : this.asNumber(args[1]);
+          this.globalEnv.set(`__nvs_${ns}`, store);
+          return 1;
+        }
+        if (method === 'getInt' || method === 'getFloat') {
+          const k = this.asArduinoString(args[0]);
+          return typeof store[k] === 'number' ? store[k] : this.asNumber(args[1] ?? 0);
+        }
+        if (method === 'getString') {
+          const k = this.asArduinoString(args[0]);
+          return typeof store[k] === 'string' ? store[k] : this.asArduinoString(args[1] ?? '');
+        }
+        return 0;
+      }
+      case 'Stepper':
+      case 'AccelStepper': {
+        const pos = Number(inst.meta.pos ?? 0);
+        const target = Number(inst.meta.target ?? pos);
+        if (method === 'setSpeed' || method === 'setMaxSpeed' || method === 'setAcceleration') {
+          inst.meta[method] = this.asNumber(args[0]);
+          return 0;
+        }
+        if (method === 'step') {
+          const delta = Math.trunc(this.asNumber(args[0]));
+          inst.meta.pos = pos + delta;
+          inst.meta.target = pos + delta;
+          const pin0 = inst.pins[1] || inst.pins[0];
+          if (pin0) this.servoAnglesByPin[pin0] = Math.abs(Math.trunc(pos + delta) % 360);
+          return 0;
+        }
+        if (method === 'moveTo') {
+          inst.meta.target = Math.trunc(this.asNumber(args[0]));
+          return 0;
+        }
+        if (method === 'move') {
+          inst.meta.target = pos + Math.trunc(this.asNumber(args[0]));
+          return 0;
+        }
+        if (method === 'distanceToGo') return target - pos;
+        if (method === 'currentPosition') return pos;
+        if (method === 'run' || method === 'runSpeed') {
+          if (pos === target) return false;
+          const next = pos < target ? pos + 1 : pos - 1;
+          inst.meta.pos = next;
+          const stepPin = inst.pins[1] || inst.pins[0];
+          if (stepPin) this.servoAnglesByPin[stepPin] = Math.abs(next % 360);
+          return next !== target;
+        }
+        return 0;
+      }
+      case 'PID': {
+        if (method === 'SetMode' || method === 'SetOutputLimits' || method === 'SetTunings') {
+          return 0;
+        }
+        if (method === 'Compute') {
+          return true;
+        }
+        return 0;
+      }
+      case 'Adafruit_BMP280': {
+        const bmp = this.bridge.getComponents().find((c) => c.defId === 'bme280');
+        if (method === 'begin') return true;
+        if (method === 'readTemperature') return bmp?.runtimeState.temperatureC ?? bmp?.params.temperatureC ?? 27.2;
+        if (method === 'readPressure') return (bmp?.runtimeState.pressureHpa ?? bmp?.params.pressureHpa ?? 1013.2) * 100;
+        if (method === 'readAltitude') return 22.5;
+        return 0;
+      }
+      case 'Adafruit_SHT31': {
+        const dht = this.bridge.getComponents().find((c) => c.defId === 'dht11' || c.defId === 'dht22' || c.defId === 'bme280');
+        if (method === 'begin') return true;
+        if (method === 'readTemperature') return dht?.runtimeState.temperatureC ?? dht?.params.temperatureC ?? 26.8;
+        if (method === 'readHumidity') return dht?.runtimeState.humidityPct ?? dht?.params.humidityPct ?? 62.0;
+        return 0;
+      }
+      case 'Adafruit_VL53L0X': {
+        const us = this.bridge.getComponents().find((c) => c.defId === 'hcsr04');
+        if (method === 'begin') return true;
+        if (method === 'readRange') return (us?.runtimeState.distanceCm ?? 35) * 10;
+        return 0;
+      }
+      case 'HX711': {
+        if (method === 'begin' || method === 'set_scale' || method === 'tare') {
+          if (method === 'tare') inst.meta.tare = 0;
+          return 0;
+        }
+        if (method === 'is_ready') return true;
+        if (method === 'get_units' || method === 'get_value') return 125.4;
+        return 0;
+      }
+      case 'Adafruit_PN532':
+      case 'MCP_CAN':
+      case 'Audio': {
+        if ((method === 'begin' || method === 'setPinout') && !inst.meta.hwWarned) {
+          inst.meta.hwWarned = true;
+          this.bridge.onSerialPrint(
+            `[Simulator Notice] ${inst.className} memerlukan modul perkakasan sebenar (${inst.className === 'Audio' ? 'I2S DAC/SD' : inst.className === 'MCP_CAN' ? 'CAN MCP2515' : 'NFC PN532 RF'}).\n`,
+            true
+          );
+        }
+        return false;
+      }
       default:
         return 0;
     }

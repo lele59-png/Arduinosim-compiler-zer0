@@ -22,7 +22,7 @@ export interface ReleaseDownloadResult {
   error?: string;
 }
 
-interface CapacitorAppUpdaterPlugin {
+export interface CapacitorAppUpdaterPlugin {
   downloadReleaseAsset: (opts: {
     url: string;
     fileName: string;
@@ -34,6 +34,17 @@ interface CapacitorAppUpdaterPlugin {
     launched: boolean;
     needsPermission?: boolean;
     message?: string;
+  }>;
+  fetchUrlText: (opts: { url: string; timeoutMs?: number }) => Promise<{
+    text: string;
+    bytes: number;
+    status: number;
+  }>;
+  downloadBinaryBase64: (opts: { url: string; timeoutMs?: number }) => Promise<{
+    base64: string;
+    bytes: number;
+    status: number;
+    contentType?: string;
   }>;
   addListener: (
     eventName: 'downloadProgress',
@@ -55,7 +66,7 @@ interface ElectronUpdaterBridge {
   onProgress: (cb: (data: ReleaseDownloadProgress) => void) => () => void;
 }
 
-const AppUpdaterNative = Capacitor.isNativePlatform()
+export const AppUpdaterNative = Capacitor.isNativePlatform()
   ? registerPlugin<CapacitorAppUpdaterPlugin>('AppUpdater')
   : null;
 

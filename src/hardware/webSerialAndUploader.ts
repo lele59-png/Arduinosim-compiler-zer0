@@ -52,12 +52,23 @@ export interface WebSerialPortLike {
   writable: WritableStream<Uint8Array> | null;
 }
 
+export interface CliDetectedBoardPort {
+  port: string;
+  protocol: string;
+  protocolLabel?: string;
+  boardName?: string | null;
+  fqbn?: string | null;
+  vid?: string | null;
+  pid?: string | null;
+}
+
 export interface ElectronSerialDiagnostics {
   cliAvailable: boolean;
   cliPath?: string | null;
   portCount: number;
   missingDriverDevices?: string[];
   installedCores?: string[];
+  detectedBoards?: CliDetectedBoardPort[];
 }
 
 export interface ElectronSerialBridge {
@@ -75,6 +86,7 @@ export interface ElectronSerialBridge {
   >;
   hasArduinoCli?: () => Promise<boolean | { available: boolean; path?: string | null }>;
   getDiagnostics?: () => Promise<ElectronSerialDiagnostics>;
+  detectBoards?: () => Promise<{ cliAvailable: boolean; detectedBoards: CliDetectedBoardPort[] }>;
   installCore?: (coreId: string) => Promise<{ success: boolean; stdout?: string; stderr?: string }>;
   compileSketch?: (payload: {
     fqbn: string;
@@ -119,6 +131,67 @@ export interface ElectronSerialBridge {
   ) => () => void;
   onCoreInstallProgress?: (cb: (data: { coreId: string; line: string }) => void) => () => void;
   onCompileProgress?: (cb: (data: { fqbn: string; line: string }) => void) => () => void;
+  coreUpdateIndex?: () => Promise<{ success: boolean; stdout?: string; stderr?: string }>;
+  coreListAll?: () => Promise<{
+    success: boolean;
+    installed: Array<{ id?: string; installed_version?: string; installed?: string; latest?: string; name?: string }>;
+    available: Array<{ id?: string; latest?: string; name?: string; maintainer?: string }>;
+  }>;
+  coreUpgrade?: (coreId: string) => Promise<{
+    success: boolean;
+    stdout?: string;
+    stderr?: string;
+    installedCores?: string[];
+  }>;
+  coreUninstall?: (coreId: string) => Promise<{
+    success: boolean;
+    stdout?: string;
+    stderr?: string;
+    installedCores?: string[];
+  }>;
+  libUpdateIndex?: () => Promise<{ success: boolean; stdout?: string; stderr?: string }>;
+  libSearch?: (query?: string) => Promise<{
+    success: boolean;
+    libraries: Array<{
+      name?: string;
+      latest?: {
+        author?: string;
+        version?: string;
+        sentence?: string;
+        category?: string;
+        architectures?: string[];
+        dependencies?: Array<{ name?: string; version?: string }>;
+        provides_includes?: string[];
+        website?: string;
+        repository?: string;
+        resources?: { url?: string };
+      };
+      releases?: Record<
+        string,
+        {
+          version?: string;
+          author?: string;
+          sentence?: string;
+          category?: string;
+          architectures?: string[];
+          dependencies?: Array<{ name?: string; version?: string }>;
+          provides_includes?: string[];
+          website?: string;
+          repository?: string;
+          resources?: { url?: string };
+        }
+      >;
+    }>;
+    stderr?: string;
+  }>;
+  libInstall?: (payload: { name: string; version?: string; noDeps?: boolean }) => Promise<{
+    success: boolean;
+    stdout?: string;
+    stderr?: string;
+  }>;
+  libUpgrade?: (name?: string) => Promise<{ success: boolean; stdout?: string; stderr?: string }>;
+  libUninstall?: (name: string) => Promise<{ success: boolean; stdout?: string; stderr?: string }>;
+  libInstallGit?: (url: string) => Promise<{ success: boolean; stdout?: string; stderr?: string }>;
 }
 
 interface NavigatorWithSerial extends Navigator {
@@ -248,6 +321,246 @@ export function pickBestUsbPortForBoard(
   }
 
   return bestOverall;
+}
+
+export function inferBootloaderAndProtocolForBoard(board: BoardDefinition): {
+  bootloader: string;
+  uploadProtocol: string;
+  recommendedBaud: number;
+  espFlashOffset: number;
+} {
+  if (board.family === 'esp32') {
+    if (board.id === 'esp32_s3_devkit' || board.id === 'esp32_c3_supermini' || board.id === 'esp32_c6' || board.id === 'esp32_h2' || board.id === 'esp32_s2') {
+      return {
+        bootloader: 'ESP32 ROM USB-CDC / JTAG Bootloader',
+        uploadProtocol: 'esptool (SLIP / USB-Serial-JTAG)',
+        recommendedBaud: 460800,
+        espFlashOffset: 0x0,
+      };
+    }
+    return {
+      bootloader: 'ESP32 ROM SLIP Bootloader (DTR/RTS Auto-Boot)',
+      uploadProtocol: 'esptool (SLIP UART)',
+      recommendedBaud: 460800,
+      espFlashOffset: 0x10000,
+    };
+  }
+  if (board.id === 'esp8266') {
+    return {
+      bootloader: 'ESP8266 ROM UART Bootloader',
+      uploadProtocol: 'esptool (SLIP UART)',
+      recommendedBaud: 115200,
+      espFlashOffset: 0x0,
+    };
+  }
+  if (board.family === 'rp2040' || board.id.startsWith('pico')) {
+    return {
+      bootloader: 'RP2040 BOOTSEL UF2 / Picotool CDC',
+      uploadProtocol: 'picotool / UF2 Mass Storage',
+      recommendedBaud: 115200,
+      espFlashOffset: 0x10000000,
+    };
+  }
+  if (board.id === 'leonardo' || board.id === 'micro') {
+    return {
+      bootloader: 'Caterina USB CDC (1200-bps Touch)',
+      uploadProtocol: 'avr109',
+      recommendedBaud: 57600,
+      espFlashOffset: 0x0,
+    };
+  }
+  if (board.id === 'mega2560') {
+    return {
+      bootloader: 'STK500v2 Bootloader',
+      uploadProtocol: 'wiring (STK500v2)',
+      recommendedBaud: 115200,
+      espFlashOffset: 0x0,
+    };
+  }
+  if (board.id === 'uno_r4_minima' || board.id === 'uno_r4_wifi') {
+    return {
+      bootloader: 'Renesas RA4M1 DFU / TinyUSB',
+      uploadProtocol: 'dfu-util / bossac',
+      recommendedBaud: 115200,
+      espFlashOffset: 0x0,
+    };
+  }
+  if (board.id === 'bluepill') {
+    return {
+      bootloader: 'STM32duino DFU / UART Bootloader',
+      uploadProtocol: 'dfu-util / stm32flash',
+      recommendedBaud: 115200,
+      espFlashOffset: 0x08000000,
+    };
+  }
+  if (board.id.startsWith('teensy')) {
+    return {
+      bootloader: 'PJRC HalfKay USB HID Bootloader',
+      uploadProtocol: 'teensy_loader_cli',
+      recommendedBaud: 115200,
+      espFlashOffset: 0x0,
+    };
+  }
+  if (board.id === 'nano') {
+    return {
+      bootloader: 'Optiboot / ATmega328P Old Bootloader',
+      uploadProtocol: 'arduino (STK500v1)',
+      recommendedBaud: 115200,
+      espFlashOffset: 0x0,
+    };
+  }
+  return {
+    bootloader: 'Optiboot AVR Bootloader',
+    uploadProtocol: 'arduino (STK500v1)',
+    recommendedBaud: 115200,
+    espFlashOffset: 0x0,
+  };
+}
+
+export function detectHardwareProfile(params: {
+  selectedBoard: BoardDefinition;
+  boards: BoardDefinition[];
+  usbDevices: UsbDeviceBrief[];
+  selectedUsbPortId: string | null;
+  cliDetectedBoards?: CliDetectedBoardPort[];
+  codeRecommendedBoardId?: string;
+}): import('../types/models').DetectedHardwareProfile {
+  const {
+    selectedBoard,
+    boards,
+    usbDevices,
+    selectedUsbPortId,
+    cliDetectedBoards = [],
+    codeRecommendedBoardId,
+  } = params;
+  const otgSupported = isWebSerialSupported();
+  const activeDev =
+    usbDevices.find((d) => d.id === selectedUsbPortId) ??
+    pickBestUsbPortForBoard(usbDevices, selectedBoard) ??
+    usbDevices[0];
+
+  // 1. Real CLI `arduino-cli board list` match has highest precision
+  const cliMatch = cliDetectedBoards.find(
+    (c) =>
+      c.fqbn &&
+      (!activeDev?.portPath || c.port.toLowerCase() === activeDev.portPath.toLowerCase())
+  );
+  if (cliMatch?.fqbn) {
+    const matchedBoard =
+      boards.find((b) => b.fqbn.toLowerCase() === cliMatch.fqbn!.toLowerCase()) ??
+      boards.find((b) => cliMatch.fqbn!.startsWith(b.fqbn.split(':').slice(0, 2).join(':'))) ??
+      selectedBoard;
+    const proto = inferBootloaderAndProtocolForBoard(matchedBoard);
+    return {
+      boardId: matchedBoard.id,
+      boardName: cliMatch.boardName || matchedBoard.name,
+      fqbn: cliMatch.fqbn,
+      portPath: cliMatch.port,
+      chipLabel: activeDev?.label || `${cliMatch.protocolLabel || cliMatch.protocol} (${cliMatch.port})`,
+      bootloader: proto.bootloader,
+      uploadProtocol: proto.uploadProtocol,
+      recommendedBaud: proto.recommendedBaud,
+      espFlashOffset: proto.espFlashOffset,
+      via: 'CLI_BOARD_LIST',
+      confidence: 'high',
+      otgSupported,
+      notesMs: `Dikesan terus oleh arduino-cli pada port ${cliMatch.port} (${cliMatch.fqbn}).`,
+      notesEn: `Detected directly by arduino-cli on ${cliMatch.port} (${cliMatch.fqbn}).`,
+    };
+  }
+
+  // 2. USB VID/PID real hardware identification
+  if (activeDev) {
+    const vid = activeDev.vendorId;
+    const pid = activeDev.productId;
+    const labelText = `${activeDev.label} ${activeDev.manufacturer ?? ''}`;
+    let usbBoard: BoardDefinition | undefined;
+    let usbConfidence: 'high' | 'medium' = 'medium';
+
+    if (vid === 0x2341 || vid === 0x2a03) {
+      usbConfidence = 'high';
+      if (pid === 0x0042 || pid === 0x0010 || pid === 0x0242) {
+        usbBoard = boards.find((b) => b.id === 'mega2560');
+      } else if (pid === 0x8036 || pid === 0x0036) {
+        usbBoard = boards.find((b) => b.id === 'leonardo');
+      } else if (pid === 0x8037 || pid === 0x0037) {
+        usbBoard = boards.find((b) => b.id === 'micro');
+      } else if (pid === 0x1002 || pid === 0x0069) {
+        usbBoard = boards.find((b) => b.id === 'uno_r4_wifi');
+      } else if (pid === 0x003d) {
+        usbBoard = boards.find((b) => b.id === 'due');
+      } else {
+        usbBoard = boards.find((b) => b.id === 'uno');
+      }
+    } else if (vid === 0x2e8a || /rp2040|pico/i.test(labelText)) {
+      usbConfidence = 'high';
+      usbBoard = boards.find((b) => b.id === (selectedBoard.id === 'pico_w' ? 'pico_w' : 'pico'));
+    } else if (vid === 0x303a) {
+      usbConfidence = 'high';
+      usbBoard =
+        pid === 0x0002
+          ? boards.find((b) => b.id === 'esp32_s2')
+          : boards.find((b) => b.id === (selectedBoard.family === 'esp32' ? selectedBoard.id : 'esp32_s3_devkit'));
+    } else if (vid === 0x16c0) {
+      usbConfidence = 'high';
+      usbBoard = boards.find((b) => b.id === 'teensy_41');
+    } else if (vid === 0x0483 || vid === 0x1eaf) {
+      usbConfidence = 'high';
+      usbBoard = boards.find((b) => b.id === 'bluepill');
+    } else if (vid === 0x10c4 || /cp210|ch910/i.test(labelText)) {
+      usbConfidence = 'medium';
+      usbBoard =
+        selectedBoard.family === 'esp32' || selectedBoard.id === 'esp8266'
+          ? selectedBoard
+          : boards.find((b) => b.id === 'esp32');
+    } else if (vid === 0x1a86 || vid === 0x0403) {
+      usbConfidence = 'medium';
+      usbBoard =
+        (codeRecommendedBoardId && boards.find((b) => b.id === codeRecommendedBoardId)) ||
+        selectedBoard;
+    }
+
+    const chosen = usbBoard ?? selectedBoard;
+    const proto = inferBootloaderAndProtocolForBoard(chosen);
+    return {
+      boardId: chosen.id,
+      boardName: chosen.name,
+      fqbn: chosen.fqbn,
+      portPath: activeDev.portPath || activeDev.label,
+      chipLabel: describeUsbHardware(vid, pid),
+      bootloader: proto.bootloader,
+      uploadProtocol: proto.uploadProtocol,
+      recommendedBaud: proto.recommendedBaud,
+      espFlashOffset: proto.espFlashOffset,
+      via: 'USB_VID_PID',
+      confidence: usbConfidence,
+      otgSupported,
+      notesMs: `Port ${activeDev.portPath || activeDev.label} dikesan (${describeUsbHardware(vid, pid)}). Protokol: ${proto.uploadProtocol}.`,
+      notesEn: `Port ${activeDev.portPath || activeDev.label} detected (${describeUsbHardware(vid, pid)}). Protocol: ${proto.uploadProtocol}.`,
+    };
+  }
+
+  // 3. Code hint fallback when no USB board is plugged
+  const hintedBoard =
+    (codeRecommendedBoardId && boards.find((b) => b.id === codeRecommendedBoardId)) ||
+    selectedBoard;
+  const proto = inferBootloaderAndProtocolForBoard(hintedBoard);
+  return {
+    boardId: hintedBoard.id,
+    boardName: hintedBoard.name,
+    fqbn: hintedBoard.fqbn,
+    portPath: null,
+    chipLabel: otgSupported ? 'USB Serial / OTG Sedia (Belum Disambung)' : 'Mod Desktop / Simulasi',
+    bootloader: proto.bootloader,
+    uploadProtocol: proto.uploadProtocol,
+    recommendedBaud: proto.recommendedBaud,
+    espFlashOffset: proto.espFlashOffset,
+    via: codeRecommendedBoardId && codeRecommendedBoardId !== selectedBoard.id ? 'CODE_HINT' : 'FALLBACK',
+    confidence: 'low',
+    otgSupported,
+    notesMs: 'Tiada peranti USB fizikal disambung. Profil protokol berdasarkan board sasaran semasa.',
+    notesEn: 'No physical USB device connected. Protocol profile inferred from active target board.',
+  };
 }
 
 export function sanitizeSketchFolderName(sketchName: string, fallback = 'ArduinoSimSketch'): string {

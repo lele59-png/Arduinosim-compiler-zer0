@@ -541,6 +541,8 @@ const ADDITIONAL_BOARD_URLS = [
   'https://espressif.github.io/arduino-esp32/package_esp32_index.json',
   'https://arduino.esp8266.com/stable/package_esp8266com_index.json',
   'https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json',
+  'https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json',
+  'https://www.pjrc.com/teensy/package_teensy_index.json',
 ].join(',');
 
 let activeSeedPromise = null;
@@ -683,9 +685,31 @@ async function buildArduinoCliEnv(dataDir) {
     ARDUINO_DIRECTORIES_DOWNLOADS: downloadsDir,
     ARDUINO_DIRECTORIES_USER: userDir,
     ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: ADDITIONAL_BOARD_URLS,
+    ARDUINO_LIBRARY_ENABLE_UNSAFE_INSTALL: 'true',
     ARDUINO_METRICS_ENABLED: 'false',
     ARDUINO_UPDATER_ENABLE_NOTIFICATION: 'false',
   };
+}
+
+function syncUserCliLibsIntoSharedDir(userDir, sharedLibsDir) {
+  try {
+    const cliLibsDir = path.join(userDir, 'libraries');
+    if (!fs.existsSync(cliLibsDir)) return;
+    fs.mkdirSync(sharedLibsDir, { recursive: true });
+    for (const ent of fs.readdirSync(cliLibsDir, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const srcFolder = path.join(cliLibsDir, ent.name);
+      const dstFolder = path.join(sharedLibsDir, ent.name);
+      try {
+        fs.cpSync(srcFolder, dstFolder, { recursive: true, force: true });
+      } catch {
+        // ignore individual copy failure
+      }
+    }
+    sanitizeLegacyArchFoldersInDir(sharedLibsDir);
+  } catch {
+    // ignore
+  }
 }
 
 function scanInstalledCoresFromDisk(dataDir) {
@@ -2047,6 +2071,12 @@ function registerIpcHandlers() {
   ipcMain.handle('fs:list-libraries', async () => {
     await syncBundledLibrariesToUserDir();
     const libsDir = getArduinoSimLibrariesDir();
+    try {
+      const userDir = await resolveSpaceFreeDir(path.join(getManagedRootDir(), 'arduino-user'), 'arduino-user');
+      syncUserCliLibsIntoSharedDir(userDir, libsDir);
+    } catch {
+      // ignore
+    }
     sanitizeLegacyArchFoldersInDir(libsDir);
     const out = [];
     const parseProps = (propsPath) => {
@@ -2058,14 +2088,29 @@ function registerIpcHandlers() {
           return m ? m[1].trim() : null;
         };
         const rawIncludes = getVal('includes');
+        const rawArch = getVal('architectures');
+        const rawDeps = getVal('depends');
         return {
           name: getVal('name'),
           version: getVal('version'),
           author: getVal('author') || getVal('maintainer'),
           category: getVal('category'),
           description: getVal('sentence') || getVal('paragraph'),
+          website: getVal('url'),
           includes: rawIncludes
             ? rawIncludes
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : [],
+          architectures: rawArch
+            ? rawArch
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : ['*'],
+          dependencies: rawDeps
+            ? rawDeps
                 .split(',')
                 .map((s) => s.trim())
                 .filter(Boolean)
@@ -2089,6 +2134,42 @@ function registerIpcHandlers() {
       }
       return found;
     };
+    const collectExamplesFromDir = (folder, libName) => {
+      const examplesOut = [];
+      const exRoot = path.join(folder, 'examples');
+      if (!fs.existsSync(exRoot)) return examplesOut;
+      try {
+        const walk = (dir, relBase) => {
+          const entries = fs.readdirSync(dir, { withFileTypes: true });
+          const sketchFiles = [];
+          for (const ent of entries) {
+            const full = path.join(dir, ent.name);
+            if (ent.isDirectory()) {
+              walk(full, relBase ? `${relBase}/${ent.name}` : ent.name);
+            } else if (/\.(ino|pde|h|hpp|cpp|c)$/i.test(ent.name)) {
+              try {
+                sketchFiles.push({ name: ent.name, content: fs.readFileSync(full, 'utf8') });
+              } catch {
+                // ignore
+              }
+            }
+          }
+          if (sketchFiles.some((f) => /\.(ino|pde)$/i.test(f.name)) && examplesOut.length < 12) {
+            const title = relBase || path.basename(dir);
+            examplesOut.push({
+              id: `${libName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${title.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+              titleMs: title,
+              titleEn: title,
+              files: sketchFiles.slice(0, 8),
+            });
+          }
+        };
+        walk(exRoot, '');
+      } catch {
+        // ignore
+      }
+      return examplesOut;
+    };
 
     try {
       const entries = fs.readdirSync(libsDir, { withFileTypes: true });
@@ -2111,10 +2192,23 @@ function registerIpcHandlers() {
           const props = parseProps(path.join(folder, 'library.properties'));
           const rootFiles = [];
           const rootHeaders = [];
+          let detectedLicense = null;
           for (const fn of fs.readdirSync(folder)) {
             const fp = path.join(folder, fn);
             if (!fs.statSync(fp).isFile()) continue;
-            if (/\.(h|hpp|cpp|c)$/i.test(fn) || fn === 'library.properties') {
+            if (/^(license|licence|copying)(?:\.(txt|md))?$/i.test(fn)) {
+              try {
+                const licTxt = fs.readFileSync(fp, 'utf8');
+                rootFiles.push({ name: fn, content: licTxt });
+                if (/mit license/i.test(licTxt)) detectedLicense = 'MIT';
+                else if (/apache license/i.test(licTxt)) detectedLicense = 'Apache-2.0';
+                else if (/lesser general public/i.test(licTxt)) detectedLicense = 'LGPL-2.1';
+                else if (/general public license/i.test(licTxt)) detectedLicense = 'GPL-3.0';
+                else if (/bsd/i.test(licTxt)) detectedLicense = 'BSD-3-Clause';
+              } catch {
+                // ignore
+              }
+            } else if (/\.(h|hpp|cpp|c)$/i.test(fn) || fn === 'library.properties') {
               if (!props) {
                 rootFiles.push({ name: fn, content: fs.readFileSync(fp, 'utf8') });
               }
@@ -2128,6 +2222,7 @@ function registerIpcHandlers() {
           );
           if (headers.length > 0 || props?.name) {
             const displayName = props?.name || ent.name;
+            const examples = collectExamplesFromDir(folder, displayName);
             out.push({
               id: `bundled_${ent.name.toLowerCase()}`,
               name: displayName,
@@ -2135,12 +2230,18 @@ function registerIpcHandlers() {
               author: props?.author || 'Arduino',
               category: props?.category || 'Other',
               headers: headers.length > 0 ? headers : [`${ent.name}.h`],
+              architectures: props?.architectures || ['*'],
+              dependencies: props?.dependencies || [],
+              ...(detectedLicense ? { license: detectedLicense } : {}),
+              ...(props?.website ? { website: props.website } : {}),
+              source: 'CLI',
               simStatus: 'SIMULATED',
               descriptionMs: props?.description || `Library ${displayName} terpasang dalam ${ent.name}`,
               descriptionEn: props?.description || `Library ${displayName} installed in ${ent.name}`,
               installed: true,
               isCustomCreated: !props,
               folderPath: folder,
+              ...(examples.length > 0 ? { examples } : {}),
               ...(rootFiles.length > 0 ? { files: rootFiles } : {}),
             });
           }
@@ -2240,15 +2341,69 @@ function registerIpcHandlers() {
     return { available: Boolean(bin), path: bin || null };
   });
 
+  const detectCliConnectedBoards = async (bin) => {
+    if (!bin) return [];
+    try {
+      const dataDir = await resolveArduinoCliDataDir({ requireWrite: false });
+      const env = await buildArduinoCliEnv(dataDir);
+      const res = await runCliCommand(bin, ['board', 'list', '--format', 'json'], {
+        timeout: 12000,
+        env,
+      });
+      if (!res.ok) return [];
+      const parsed = JSON.parse(String(res.stdout || '{}'));
+      const rows = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.detected_ports)
+        ? parsed.detected_ports
+        : [];
+      const out = [];
+      for (const row of rows) {
+        const portObj = row?.port || {};
+        const address = String(portObj.address || row?.address || '').trim();
+        if (!address) continue;
+        const protocol = String(portObj.protocol || row?.protocol || 'serial').trim();
+        const matching = Array.isArray(row?.matching_boards)
+          ? row.matching_boards
+          : Array.isArray(row?.boards)
+          ? row.boards
+          : [];
+        const firstBoard = matching[0] || null;
+        out.push({
+          port: address,
+          protocol,
+          protocolLabel: String(portObj.protocol_label || protocol),
+          boardName: firstBoard?.name ? String(firstBoard.name) : null,
+          fqbn: firstBoard?.fqbn ? String(firstBoard.fqbn) : null,
+          vid: portObj.properties?.vid ? String(portObj.properties.vid) : null,
+          pid: portObj.properties?.pid ? String(portObj.properties.pid) : null,
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  };
+
+  ipcMain.handle('serial:detect-boards', async () => {
+    const bin = await resolveArduinoCliBinary();
+    const detectedBoards = await detectCliConnectedBoards(bin);
+    return { cliAvailable: Boolean(bin), detectedBoards };
+  });
+
   ipcMain.handle('serial:get-diagnostics', async () => {
     const [bin, ports] = await Promise.all([resolveArduinoCliBinary(), listNativeSerialPorts()]);
-    const installedCores = await listInstalledArduinoCores(bin);
+    const [installedCores, detectedBoards] = await Promise.all([
+      listInstalledArduinoCores(bin),
+      detectCliConnectedBoards(bin),
+    ]);
     return {
       cliAvailable: Boolean(bin),
       cliPath: bin || null,
       portCount: ports.length,
       missingDriverDevices: cachedMissingDrivers,
       installedCores,
+      detectedBoards,
     };
   });
 
@@ -2346,6 +2501,198 @@ function registerIpcHandlers() {
       return await installTask;
     } finally {
       listeners.delete(listener);
+    }
+  });
+
+  // --- Full Board Core Manager & Library Manager CLI IPC Handlers ---
+  ipcMain.handle('core:update-index', async () => {
+    const bin = await resolveArduinoCliBinary();
+    if (!bin) return { success: false, stderr: 'arduino-cli tidak ditemui pada PC ini.' };
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
+    const env = await buildArduinoCliEnv(dataDir);
+    await runExecFile(bin, ['config', 'init'], { timeout: 10000, env });
+    await runExecFile(
+      bin,
+      ['config', 'add', 'board_manager.additional_urls', ...ADDITIONAL_BOARD_URLS.split(',')],
+      { timeout: 10000, env }
+    );
+    const res = await runExecFile(
+      bin,
+      ['core', 'update-index', '--additional-urls', ADDITIONAL_BOARD_URLS],
+      { timeout: 240000, env }
+    );
+    return { success: res.ok, stdout: res.stdout, stderr: res.stderr };
+  });
+
+  ipcMain.handle('core:list-all', async () => {
+    const bin = await resolveArduinoCliBinary();
+    if (!bin) return { success: false, installed: [], available: [] };
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: false });
+    const env = await buildArduinoCliEnv(dataDir);
+    const [listRes, searchRes] = await Promise.all([
+      runExecFile(bin, ['core', 'list', '--format', 'json'], { timeout: 15000, env }),
+      runExecFile(bin, ['core', 'search', '--additional-urls', ADDITIONAL_BOARD_URLS, '--format', 'json'], { timeout: 20000, env }),
+    ]);
+    let installed = [];
+    let available = [];
+    try {
+      const p = JSON.parse(listRes.stdout || '{}');
+      installed = Array.isArray(p) ? p : Array.isArray(p.platforms) ? p.platforms : [];
+    } catch {
+      installed = [];
+    }
+    try {
+      const p = JSON.parse(searchRes.stdout || '{}');
+      available = Array.isArray(p) ? p : Array.isArray(p.platforms) ? p.platforms : [];
+    } catch {
+      available = [];
+    }
+    return { success: true, installed, available };
+  });
+
+  ipcMain.handle('core:upgrade', async (_ev, coreId) => {
+    const bin = await resolveArduinoCliBinary();
+    if (!bin) return { success: false, stderr: 'arduino-cli tidak ditemui.' };
+    const cleanCore = String(coreId || '').trim();
+    if (!/^[a-z0-9_.-]+:[a-z0-9_.-]+$/i.test(cleanCore)) {
+      return { success: false, stderr: `ID core tidak sah: ${cleanCore}` };
+    }
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
+    const env = await buildArduinoCliEnv(dataDir);
+    const res = await runExecFile(
+      bin,
+      ['core', 'upgrade', cleanCore, '--additional-urls', ADDITIONAL_BOARD_URLS],
+      { timeout: 600000, env }
+    );
+    const installedCores = await listInstalledArduinoCores(bin);
+    return { success: res.ok, stdout: res.stdout, stderr: res.stderr, installedCores };
+  });
+
+  ipcMain.handle('core:uninstall', async (_ev, coreId) => {
+    const bin = await resolveArduinoCliBinary();
+    if (!bin) return { success: false, stderr: 'arduino-cli tidak ditemui.' };
+    const cleanCore = String(coreId || '').trim();
+    if (!/^[a-z0-9_.-]+:[a-z0-9_.-]+$/i.test(cleanCore)) {
+      return { success: false, stderr: `ID core tidak sah: ${cleanCore}` };
+    }
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
+    const env = await buildArduinoCliEnv(dataDir);
+    const res = await runExecFile(bin, ['core', 'uninstall', cleanCore], { timeout: 180000, env });
+    const installedCores = await listInstalledArduinoCores(bin);
+    return { success: res.ok, stdout: res.stdout, stderr: res.stderr, installedCores };
+  });
+
+  ipcMain.handle('lib:update-index', async () => {
+    const bin = await resolveArduinoCliBinary();
+    if (!bin) return { success: false, stderr: 'arduino-cli tidak ditemui.' };
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
+    const env = await buildArduinoCliEnv(dataDir);
+    const res = await runExecFile(bin, ['lib', 'update-index'], { timeout: 240000, env });
+    return { success: res.ok, stdout: res.stdout, stderr: res.stderr };
+  });
+
+  ipcMain.handle('lib:search', async (_ev, query) => {
+    const bin = await resolveArduinoCliBinary();
+    if (!bin) return { success: false, libraries: [] };
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: false });
+    const env = await buildArduinoCliEnv(dataDir);
+    const args = ['lib', 'search', '--format', 'json'];
+    const q = String(query || '').trim();
+    if (q) args.push(q);
+    const res = await runExecFile(bin, args, { timeout: 45000, env });
+    try {
+      const parsed = JSON.parse(res.stdout || '{}');
+      return {
+        success: true,
+        libraries: Array.isArray(parsed.libraries) ? parsed.libraries : [],
+      };
+    } catch {
+      return { success: false, libraries: [], stderr: res.stderr };
+    }
+  });
+
+  ipcMain.handle('lib:install', async (_ev, payload) => {
+    const bin = await resolveArduinoCliBinary();
+    if (!bin) return { success: false, stderr: 'arduino-cli tidak ditemui.' };
+    const name = String(payload?.name || '').trim();
+    const version = String(payload?.version || '').trim();
+    if (!name) return { success: false, stderr: 'Nama library diperlukan.' };
+    const target = version ? `${name}@${version}` : name;
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
+    const env = await buildArduinoCliEnv(dataDir);
+    const args = ['lib', 'install', target];
+    if (payload?.noDeps) args.push('--no-deps');
+    const res = await runExecFile(bin, args, { timeout: 300000, env });
+    syncUserCliLibsIntoSharedDir(env.ARDUINO_DIRECTORIES_USER, getArduinoSimLibrariesDir());
+    compiledArtifactCache.clear();
+    return { success: res.ok, stdout: res.stdout, stderr: res.stderr };
+  });
+
+  ipcMain.handle('lib:upgrade', async (_ev, name) => {
+    const bin = await resolveArduinoCliBinary();
+    if (!bin) return { success: false, stderr: 'arduino-cli tidak ditemui.' };
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
+    const env = await buildArduinoCliEnv(dataDir);
+    const args = ['lib', 'upgrade'];
+    if (name && String(name).trim()) args.push(String(name).trim());
+    const res = await runExecFile(bin, args, { timeout: 300000, env });
+    syncUserCliLibsIntoSharedDir(env.ARDUINO_DIRECTORIES_USER, getArduinoSimLibrariesDir());
+    compiledArtifactCache.clear();
+    return { success: res.ok, stdout: res.stdout, stderr: res.stderr };
+  });
+
+  ipcMain.handle('lib:uninstall', async (_ev, name) => {
+    const bin = await resolveArduinoCliBinary();
+    if (!bin) return { success: false, stderr: 'arduino-cli tidak ditemui.' };
+    const cleanName = String(name || '').trim();
+    if (!cleanName) return { success: false, stderr: 'Nama library diperlukan.' };
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
+    const env = await buildArduinoCliEnv(dataDir);
+    const res = await runExecFile(bin, ['lib', 'uninstall', cleanName], { timeout: 120000, env });
+    const sharedDir = getArduinoSimLibrariesDir();
+    const candidateDir = path.join(sharedDir, cleanName.replace(/[^a-zA-Z0-9_-]/g, '_'));
+    if (fs.existsSync(candidateDir)) {
+      fs.rmSync(candidateDir, { recursive: true, force: true });
+    }
+    compiledArtifactCache.clear();
+    return { success: res.ok, stdout: res.stdout, stderr: res.stderr };
+  });
+
+  ipcMain.handle('lib:install-git', async (_ev, gitUrl) => {
+    const bin = await resolveArduinoCliBinary();
+    if (!bin) return { success: false, stderr: 'arduino-cli tidak ditemui.' };
+    const cleanUrl = String(gitUrl || '').trim();
+    if (!/^https?:\/\//i.test(cleanUrl)) {
+      return { success: false, stderr: 'URL Git / ZIP tidak sah.' };
+    }
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
+    const env = await buildArduinoCliEnv(dataDir);
+    const isZip = /\.zip(\?|$)/i.test(cleanUrl) || /codeload\.github\.com\/.*\/zip\//i.test(cleanUrl);
+    let tempZipPath = null;
+    try {
+      let args;
+      if (isZip) {
+        const resp = await net.fetch(cleanUrl);
+        if (!resp.ok) {
+          return { success: false, stderr: `Gagal muat turun ZIP (HTTP ${resp.status}).` };
+        }
+        const buf = Buffer.from(await resp.arrayBuffer());
+        tempZipPath = path.join(os.tmpdir(), `arduinosim_lib_${Date.now()}.zip`);
+        fs.writeFileSync(tempZipPath, buf);
+        args = ['lib', 'install', '--zip-path', tempZipPath];
+      } else {
+        args = ['lib', 'install', '--git-url', cleanUrl];
+      }
+      const res = await runExecFile(bin, args, { timeout: 300000, env });
+      syncUserCliLibsIntoSharedDir(env.ARDUINO_DIRECTORIES_USER, getArduinoSimLibrariesDir());
+      compiledArtifactCache.clear();
+      return { success: res.ok, stdout: res.stdout, stderr: res.stderr };
+    } catch (err) {
+      return { success: false, stderr: err instanceof Error ? err.message : String(err) };
+    } finally {
+      if (tempZipPath && fs.existsSync(tempZipPath)) {
+        try { fs.rmSync(tempZipPath, { force: true }); } catch {}
+      }
     }
   });
 

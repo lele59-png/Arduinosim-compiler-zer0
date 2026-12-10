@@ -41,6 +41,11 @@ import {
   PRESET_I2C_LIBRARY_TEMPLATES,
   sanitizeLibraryIdentifier,
 } from '../data/defaultLibraries';
+import {
+  isLibraryCompatibleWithBoard,
+  parseDependencyToken,
+  searchRegistryEntries,
+} from '../data/libraryRegistry';
 import { ANDROID_LIBRARIES_PATH } from '../data/deviceStorageFolder';
 import { useIde } from '../state/useIdeStore';
 import { ReleaseDownloadControls } from './ReleaseDownloadControls';
@@ -73,6 +78,22 @@ export const ManagersSheet: React.FC = () => {
     selectedBoard,
     t,
     examples,
+    boardPackages,
+    boardIndexUpdatedAt,
+    registryEntries,
+    registryUpdatedAt,
+    registryBusy,
+    dependencyReport,
+    refreshBoardPackageIndex,
+    installBoardPackage,
+    upgradeBoardPackage,
+    removeBoardPackage,
+    refreshLibraryRegistryIndex,
+    installRegistryLibrary,
+    switchLibraryVersion,
+    installLibraryFromUrlOrGit,
+    installLibraryDependencies,
+    installAllMissingWithDependencies,
     setActiveModal,
     selectBoard,
     requestLoadExample,
@@ -140,8 +161,19 @@ export const ManagersSheet: React.FC = () => {
 
   const [showEsp32QuickExamples, setShowEsp32QuickExamples] = useState(true);
   const [showI2cPresets, setShowI2cPresets] = useState(true);
+  const [showBoardPackages, setShowBoardPackages] = useState(false);
+  const [gitUrlInput, setGitUrlInput] = useState('');
+  const [selectedRegistryVersions, setSelectedRegistryVersions] = useState<Record<string, string>>({});
+  const [selectedCoreVersions, setSelectedCoreVersions] = useState<Record<string, string>>({});
+  const [showRegistryCatalog, setShowRegistryCatalog] = useState(true);
 
   const isMs = state.lang === 'ms';
+
+  const matchingRegistryEntries = useMemo(() => {
+    const filtered = searchRegistryEntries(registryEntries, libSearch, 30);
+    if (libFilter === 'ALL') return filtered;
+    return filtered.filter((e) => e.simStatus === libFilter);
+  }, [registryEntries, libSearch, libFilter]);
 
   const detectedHeaders = useMemo(() => {
     const combined = state.files.map((f) => f.content).join('\n');
@@ -288,6 +320,160 @@ export const ManagersSheet: React.FC = () => {
                   </button>
                 ))}
               </div>
+
+              {/* Collapsible Board Package Manager (Arduino, ESP32, ESP8266, RP2040, STM32, Teensy) */}
+              <section className="rounded-xl border border-sky-500/35 bg-sky-500/5 overflow-hidden">
+                <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
+                  <button
+                    type="button"
+                    onClick={() => setShowBoardPackages((v) => !v)}
+                    className="flex items-center gap-2 min-w-0 cursor-pointer text-left flex-1"
+                  >
+                    <Cpu className="w-4 h-4 text-sky-500 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-bold text-xs sm:text-sm truncate">
+                        {isMs
+                          ? `Pengurus Pakej Board (${boardPackages.filter((p) => p.installed).length}/${boardPackages.length} Teras Terpasang)`
+                          : `Board Package Manager (${boardPackages.filter((p) => p.installed).length}/${boardPackages.length} Cores Installed)`}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {boardIndexUpdatedAt
+                          ? `${isMs ? 'Indeks dikemas kini:' : 'Index updated:'} ${new Date(boardIndexUpdatedAt).toLocaleString()}`
+                          : isMs
+                          ? 'Pasang, kemas kini atau buang pakej teras Arduino AVR, UNO R4, ESP32, ESP8266, RP2040, STM32 & Teensy.'
+                          : 'Install, update, or remove Arduino AVR, UNO R4, ESP32, ESP8266, RP2040, STM32 & Teensy cores.'}
+                      </div>
+                    </div>
+                    {showBoardPackages ? (
+                      <ChevronUp className="w-4 h-4 shrink-0 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 shrink-0 text-slate-400" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={registryBusy}
+                    onClick={() => void refreshBoardPackageIndex()}
+                    className="h-7 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${registryBusy ? 'animate-spin' : ''}`} />
+                    <span>{isMs ? 'Kemas Kini Indeks' : 'Update Index'}</span>
+                  </button>
+                </div>
+
+                {showBoardPackages && (
+                  <div className="p-3 grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {boardPackages
+                      .filter((pkg) => {
+                        const q = boardSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          pkg.name.toLowerCase().includes(q) ||
+                          pkg.id.toLowerCase().includes(q) ||
+                          pkg.maintainer.toLowerCase().includes(q) ||
+                          pkg.boards.some((bn) => bn.toLowerCase().includes(q))
+                        );
+                      })
+                      .map((pkg) => {
+                        const chosenVer =
+                          selectedCoreVersions[pkg.id] || pkg.installedVersion || pkg.latestVersion;
+                        const hasUpgrade =
+                          pkg.installed &&
+                          pkg.installedVersion &&
+                          pkg.latestVersion !== pkg.installedVersion;
+                        return (
+                          <div
+                            key={pkg.id}
+                            className="p-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] flex flex-col justify-between gap-2"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-bold text-xs truncate">{pkg.name}</div>
+                                  <div className="text-[10.5px] font-mono-code text-slate-500 truncate">
+                                    {pkg.id} · {pkg.maintainer}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                                    pkg.installed
+                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                      : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500'
+                                  }`}
+                                >
+                                  {pkg.installed
+                                    ? `v${pkg.installedVersion || pkg.latestVersion}`
+                                    : isMs
+                                    ? 'Belum Dipasang'
+                                    : 'Not Installed'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500">
+                                {isMs ? pkg.descriptionMs : pkg.descriptionEn}
+                              </p>
+                              <div className="text-[10px] font-mono-code text-slate-400 truncate">
+                                {pkg.boards.slice(0, 4).join(', ')}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
+                              <select
+                                value={chosenVer}
+                                onChange={(e) =>
+                                  setSelectedCoreVersions((prev) => ({
+                                    ...prev,
+                                    [pkg.id]: e.target.value,
+                                  }))
+                                }
+                                className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-[11px] font-mono-code"
+                              >
+                                {(pkg.availableVersions.length > 0
+                                  ? pkg.availableVersions
+                                  : [pkg.latestVersion]
+                                ).map((v) => (
+                                  <option key={v} value={v}>
+                                    v{v}
+                                  </option>
+                                ))}
+                              </select>
+                              <div className="flex items-center gap-1.5">
+                                {hasUpgrade && (
+                                  <button
+                                    type="button"
+                                    disabled={registryBusy}
+                                    onClick={() => void upgradeBoardPackage(pkg.id)}
+                                    className="h-7 px-2 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    {t.update} ({pkg.latestVersion})
+                                  </button>
+                                )}
+                                {pkg.installed ? (
+                                  <button
+                                    type="button"
+                                    disabled={registryBusy}
+                                    onClick={() => void removeBoardPackage(pkg.id)}
+                                    className="h-7 px-2.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    {t.remove}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={registryBusy}
+                                    onClick={() => void installBoardPackage(pkg.id, chosenVer)}
+                                    className="h-7 px-2.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    {t.install}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </section>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {state.boards
@@ -646,6 +832,55 @@ export const ManagersSheet: React.FC = () => {
                 </div>
               )}
 
+              {/* GitHub / URL Archive Installer & Official Arduino Library Registry Update */}
+              <div className="p-2.5 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex flex-wrap items-center gap-2">
+                <input
+                  type="url"
+                  value={gitUrlInput}
+                  onChange={(e) => setGitUrlInput(e.target.value)}
+                  placeholder={
+                    isMs
+                      ? 'URL GitHub atau ZIP (cth: https://github.com/adafruit/Adafruit_BusIO)'
+                      : 'GitHub repo or .zip URL (e.g. https://github.com/adafruit/Adafruit_BusIO)'
+                  }
+                  className="flex-1 min-w-[210px] h-8 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs font-mono-code"
+                />
+                <button
+                  type="button"
+                  disabled={registryBusy || !gitUrlInput.trim()}
+                  onClick={async () => {
+                    const res = await installLibraryFromUrlOrGit(gitUrlInput);
+                    if (res.ok) {
+                      setLibMessage(
+                        isMs
+                          ? `Library dari ${gitUrlInput.trim()} berjaya dipasang!`
+                          : `Installed library from ${gitUrlInput.trim()}!`
+                      );
+                      setGitUrlInput('');
+                    } else if (res.error) {
+                      setLibMessage(`${t.zipInvalid} ${res.error}`);
+                    }
+                  }}
+                  className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Pasang URL / GitHub' : 'Install URL / GitHub'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={registryBusy}
+                  onClick={() => void refreshLibraryRegistryIndex()}
+                  className="h-8 px-3 rounded-lg border border-teal-500/40 bg-teal-500/10 hover:bg-teal-500/20 disabled:opacity-45 text-teal-600 dark:text-teal-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${registryBusy ? 'animate-spin' : ''}`} />
+                  <span>
+                    {isMs
+                      ? `Indeks Registry (${registryEntries.length})`
+                      : `Registry Index (${registryEntries.length})`}
+                  </span>
+                </button>
+              </div>
+
               {libMessage && (
                 <div className="px-3 py-2 rounded-lg bg-teal-500/15 text-teal-600 dark:text-teal-300 text-xs font-medium">
                   {libMessage}
@@ -662,6 +897,74 @@ export const ManagersSheet: React.FC = () => {
                     >
                       #{h}
                     </span>
+                  ))}
+                </div>
+              )}
+
+              {/* Dependency, Architecture & Conflict Diagnostic Strip */}
+              {(dependencyReport.missingHeaders.length > 0 ||
+                dependencyReport.missingDependencies.length > 0 ||
+                dependencyReport.architectureMismatches.length > 0 ||
+                dependencyReport.conflicts.length > 0 ||
+                dependencyReport.hardwareOnlyLibraries.length > 0) && (
+                <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/8 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-bold text-amber-600 dark:text-amber-300">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>
+                        {isMs
+                          ? 'Diagnostik Dependensi, Konflik & Keserasian Senibina'
+                          : 'Dependency, Conflict & Architecture Diagnostics'}
+                      </span>
+                    </div>
+                    {(dependencyReport.missingHeaders.length > 0 ||
+                      dependencyReport.missingDependencies.length > 0) && (
+                      <button
+                        type="button"
+                        disabled={registryBusy}
+                        onClick={() => void installAllMissingWithDependencies()}
+                        className="px-2.5 py-1 rounded-md bg-teal-600 hover:bg-teal-500 disabled:opacity-45 text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        {isMs ? 'Pasang Semua Hilang & Dependensi' : 'Install All Missing & Dependencies'}
+                      </button>
+                    )}
+                  </div>
+
+                  {dependencyReport.missingHeaders.length > 0 && (
+                    <div className="text-[11px] text-amber-700 dark:text-amber-200">
+                      {isMs ? 'Header hilang dalam sketch:' : 'Missing sketch headers:'}{' '}
+                      <span className="font-mono-code">{dependencyReport.missingHeaders.join(', ')}</span>
+                    </div>
+                  )}
+
+                  {dependencyReport.missingDependencies.length > 0 && (
+                    <div className="text-[11px] text-amber-700 dark:text-amber-200">
+                      {isMs ? 'Dependensi diperlukan:' : 'Required dependencies:'}{' '}
+                      {dependencyReport.missingDependencies
+                        .map((d) => `${d.name} (${isMs ? 'oleh' : 'by'} ${d.requiredBy})`)
+                        .join(', ')}
+                    </div>
+                  )}
+
+                  {dependencyReport.architectureMismatches.map((mm) => (
+                    <div key={mm.libraryId} className="text-[11px] text-rose-600 dark:text-rose-300">
+                      {isMs
+                        ? `Senibina tidak serasi: ${mm.libraryName} hanya menyokong [${mm.supportedArchitectures.join(', ')}], bukan ${mm.boardName} (${mm.boardArchitecture}).`
+                        : `Architecture mismatch: ${mm.libraryName} supports [${mm.supportedArchitectures.join(', ')}], not ${mm.boardName} (${mm.boardArchitecture}).`}
+                    </div>
+                  ))}
+
+                  {dependencyReport.conflicts.map((cf, idx) => (
+                    <div key={`${cf.kind}_${idx}`} className="text-[11px] text-amber-700 dark:text-amber-300">
+                      {isMs ? cf.messageMs : cf.messageEn}
+                    </div>
+                  ))}
+
+                  {dependencyReport.hardwareOnlyLibraries.map((hwLib) => (
+                    <div key={hwLib.name} className="text-[11px] text-slate-600 dark:text-slate-300">
+                      <span className="font-semibold text-rose-500">[{isMs ? 'Perkakasan Sebenar' : 'Hardware Required'}] {hwLib.name}:</span>{' '}
+                      {isMs ? hwLib.noteMs : hwLib.noteEn}
+                    </div>
                   ))}
                 </div>
               )}
@@ -943,6 +1246,20 @@ export const ManagersSheet: React.FC = () => {
                     );
                     const hasUpdate = Boolean(lib.availableVersion && lib.availableVersion !== lib.version);
                     const isCustom = Boolean(lib.isCustomZip || lib.isCustomCreated || (lib.files && lib.files.length > 0));
+                    const archCompatible = isLibraryCompatibleWithBoard(lib.architectures, selectedBoard);
+                    const versionsList = Array.from(
+                      new Set([lib.version, ...(lib.availableVersions ?? [])].filter(Boolean))
+                    );
+                    const missingDeps = (lib.dependencies ?? []).filter((rawDep) => {
+                      const { name: depName } = parseDependencyToken(rawDep);
+                      const slug = depName.toLowerCase().replace(/[^a-z0-9]/g, '');
+                      return !state.libraries.some(
+                        (other) =>
+                          other.installed &&
+                          (other.name.toLowerCase().replace(/[^a-z0-9]/g, '') === slug ||
+                            matchesLibraryHeader(other.headers, `${depName}.h`))
+                      );
+                    });
                     return (
                       <div
                         key={lib.id}
@@ -951,7 +1268,22 @@ export const ManagersSheet: React.FC = () => {
                         <div className="min-w-0 space-y-1">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-bold text-sm">{lib.name}</span>
-                            <span className="text-[11px] font-mono-code text-slate-500">v{lib.version}</span>
+                            {versionsList.length > 1 ? (
+                              <select
+                                value={lib.version}
+                                disabled={registryBusy}
+                                onChange={(e) => void switchLibraryVersion(lib.id, e.target.value)}
+                                className="h-6 px-1.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-[11px] font-mono-code text-slate-500"
+                              >
+                                {versionsList.map((v) => (
+                                  <option key={v} value={v}>
+                                    v{v}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span className="text-[11px] font-mono-code text-slate-500">v{lib.version}</span>
+                            )}
                             {lib.installed && (
                               <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 text-[10px] font-semibold">
                                 {isMs ? 'Terpasang' : 'Installed'}
@@ -965,6 +1297,22 @@ export const ManagersSheet: React.FC = () => {
                             {isCustom && (
                               <span className="text-[10px] font-mono-code text-sky-500">
                                 {lib.isCustomZip ? '.ZIP' : isMs ? 'TERSUAI' : 'CUSTOM'}
+                              </span>
+                            )}
+                            {lib.license && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-[10px] font-mono-code text-slate-600 dark:text-slate-300">
+                                {lib.license}
+                              </span>
+                            )}
+                            {lib.architectures && lib.architectures.length > 0 && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono-code ${
+                                  archCompatible
+                                    ? 'bg-slate-200/60 dark:bg-slate-800/80 text-slate-500'
+                                    : 'bg-rose-500/15 text-rose-500 font-semibold'
+                                }`}
+                              >
+                                {lib.architectures.join(',')}
                               </span>
                             )}
                             <span
@@ -990,6 +1338,36 @@ export const ManagersSheet: React.FC = () => {
                             {lib.headers.join(', ')} · {lib.author}
                             {lib.folderPath ? ` · ${lib.folderPath}` : ''}
                           </div>
+                          {lib.dependencies && lib.dependencies.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                              <span className="text-slate-500">
+                                {isMs ? 'Dependensi:' : 'Depends:'}
+                              </span>
+                              {lib.dependencies.map((d) => (
+                                <span
+                                  key={d}
+                                  className="px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-300 font-mono-code"
+                                >
+                                  {d}
+                                </span>
+                              ))}
+                              {missingDeps.length > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={registryBusy}
+                                  onClick={() => void installLibraryDependencies(lib.id)}
+                                  className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-600 dark:text-amber-300 font-semibold cursor-pointer"
+                                >
+                                  {isMs ? 'Pasang Dependensi' : 'Install Deps'}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {(lib.hardwareNoteMs || lib.hardwareNoteEn) && lib.simStatus !== 'SIMULATED' && (
+                            <div className="text-[10.5px] text-amber-600 dark:text-amber-300">
+                              {isMs ? lib.hardwareNoteMs : lib.hardwareNoteEn}
+                            </div>
+                          )}
                           {lib.examples && lib.examples.length > 0 && (
                             <div className="flex flex-wrap items-center gap-1.5 pt-1">
                               <span className="text-[10px] font-semibold text-teal-600 dark:text-teal-400">
@@ -1088,6 +1466,155 @@ export const ManagersSheet: React.FC = () => {
                     );
                   })}
               </div>
+
+              {/* Official Arduino Registry, Adafruit, Espressif & Community Online/Offline Catalog */}
+              <section className="rounded-xl border border-indigo-500/35 bg-indigo-500/5 overflow-hidden">
+                <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
+                  <button
+                    type="button"
+                    onClick={() => setShowRegistryCatalog((v) => !v)}
+                    className="flex items-center gap-2 min-w-0 cursor-pointer text-left flex-1"
+                  >
+                    <BookOpen className="w-4 h-4 text-indigo-400 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-bold text-xs sm:text-sm truncate">
+                        {isMs
+                          ? `Katalog Registry Rasmi Arduino, Adafruit & Espressif (${matchingRegistryEntries.length} dipapar / ${registryEntries.length} indeks)`
+                          : `Arduino, Adafruit & Espressif Registry Catalog (${matchingRegistryEntries.length} shown / ${registryEntries.length} indexed)`}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {registryUpdatedAt
+                          ? `${isMs ? 'Indeks rasmi dikemas kini:' : 'Official index updated:'} ${new Date(registryUpdatedAt).toLocaleString()}`
+                          : isMs
+                          ? 'Tekan "Indeks Registry" di atas untuk memuat turun ribuan library rasmi Arduino Registry.'
+                          : 'Click "Registry Index" above to download thousands of official Arduino Registry libraries.'}
+                      </div>
+                    </div>
+                    {showRegistryCatalog ? (
+                      <ChevronUp className="w-4 h-4 shrink-0 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 shrink-0 text-slate-400" />
+                    )}
+                  </button>
+                </div>
+
+                {showRegistryCatalog && (
+                  <div className="p-3 space-y-2">
+                    {matchingRegistryEntries.map((entry) => {
+                      const localMatch = state.libraries.find(
+                        (l) =>
+                          l.name.toLowerCase() === entry.name.toLowerCase() ||
+                          l.headers.some((h) => entry.headers.some((eh) => matchesLibraryHeader([h], eh)))
+                      );
+                      const chosenVer =
+                        selectedRegistryVersions[entry.name] || entry.latestVersion;
+                      const compat = isLibraryCompatibleWithBoard(entry.architectures, selectedBoard);
+                      return (
+                        <div
+                          key={entry.name}
+                          className="p-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-xs">{entry.name}</span>
+                              <span className="text-[10px] font-mono-code text-slate-400">
+                                {entry.category}
+                              </span>
+                              {entry.license && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-[10px] font-mono-code">
+                                  {entry.license}
+                                </span>
+                              )}
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-mono-code ${
+                                  compat
+                                    ? 'bg-slate-200/60 dark:bg-slate-800 text-slate-500'
+                                    : 'bg-rose-500/15 text-rose-500 font-semibold'
+                                }`}
+                              >
+                                {entry.architectures.join(',')}
+                              </span>
+                              <span
+                                className={`text-[10px] font-medium ${
+                                  entry.simStatus === 'SIMULATED'
+                                    ? 'text-emerald-500'
+                                    : entry.simStatus === 'STUB'
+                                    ? 'text-amber-500'
+                                    : 'text-rose-500'
+                                }`}
+                              >
+                                {entry.simStatus === 'SIMULATED'
+                                  ? t.statusSimulated
+                                  : entry.simStatus === 'STUB'
+                                  ? t.statusStub
+                                  : t.statusUnsupported}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 line-clamp-2">{entry.sentence}</p>
+                            <div className="text-[10.5px] font-mono-code text-slate-400">
+                              {entry.author}
+                              {entry.headers.length > 0 ? ` · ${entry.headers.slice(0, 3).join(', ')}` : ''}
+                              {entry.dependencies.length > 0
+                                ? ` · Deps: ${entry.dependencies.join(', ')}`
+                                : ''}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <select
+                              value={chosenVer}
+                              onChange={(e) =>
+                                setSelectedRegistryVersions((prev) => ({
+                                  ...prev,
+                                  [entry.name]: e.target.value,
+                                }))
+                              }
+                              className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-[11px] font-mono-code"
+                            >
+                              {entry.versions.map((v) => (
+                                <option key={v} value={v}>
+                                  v{v}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={registryBusy}
+                              onClick={async () => {
+                                const res = await installRegistryLibrary(entry, chosenVer);
+                                if (!res.ok && res.error) {
+                                  setLibMessage(res.error);
+                                } else if (res.ok) {
+                                  setLibMessage(
+                                    isMs
+                                      ? `${entry.name} v${chosenVer} berjaya dipasang ke folder libraries!`
+                                      : `Installed ${entry.name} v${chosenVer} to libraries folder!`
+                                  );
+                                }
+                              }}
+                              className={`h-7 px-3 rounded-md text-[11px] font-semibold cursor-pointer ${
+                                localMatch?.installed
+                                  ? 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-300'
+                                  : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                              }`}
+                            >
+                              {localMatch?.installed
+                                ? localMatch.version === chosenVer
+                                  ? isMs
+                                    ? 'Pasang Semula'
+                                    : 'Reinstall'
+                                  : isMs
+                                  ? `Tukar v${chosenVer}`
+                                  : `Switch v${chosenVer}`
+                                : t.install}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
             </>
           )}
 

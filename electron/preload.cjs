@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('electronSerial', {
   listPorts: () => ipcRenderer.invoke('serial:list-ports'),
   hasArduinoCli: () => ipcRenderer.invoke('serial:has-arduino-cli'),
   getDiagnostics: () => ipcRenderer.invoke('serial:get-diagnostics'),
+  detectBoards: () => ipcRenderer.invoke('serial:detect-boards'),
   installCore: (coreId) => ipcRenderer.invoke('serial:install-core', coreId),
   compileSketch: (payload) => ipcRenderer.invoke('serial:compile-sketch', payload),
   uploadSketch: (payload) => ipcRenderer.invoke('serial:upload-sketch', payload),
@@ -57,6 +58,16 @@ contextBridge.exposeInMainWorld('electronSerial', {
     ipcRenderer.on('serial:compile-progress', listener);
     return () => ipcRenderer.removeListener('serial:compile-progress', listener);
   },
+  coreUpdateIndex: () => ipcRenderer.invoke('core:update-index'),
+  coreListAll: () => ipcRenderer.invoke('core:list-all'),
+  coreUpgrade: (coreId) => ipcRenderer.invoke('core:upgrade', coreId),
+  coreUninstall: (coreId) => ipcRenderer.invoke('core:uninstall', coreId),
+  libUpdateIndex: () => ipcRenderer.invoke('lib:update-index'),
+  libSearch: (query) => ipcRenderer.invoke('lib:search', query),
+  libInstall: (payload) => ipcRenderer.invoke('lib:install', payload),
+  libUpgrade: (name) => ipcRenderer.invoke('lib:upgrade', name),
+  libUninstall: (name) => ipcRenderer.invoke('lib:uninstall', name),
+  libInstallGit: (url) => ipcRenderer.invoke('lib:install-git', url),
 });
 
 contextBridge.exposeInMainWorld('electronOllama', {

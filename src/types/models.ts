@@ -573,6 +573,16 @@ export interface ArduinoLibrary {
   descriptionEn: string;
   installed: boolean;
   availableVersion?: string | null;
+  availableVersions?: string[];
+  architectures?: string[];
+  dependencies?: string[];
+  license?: string;
+  repositoryUrl?: string;
+  website?: string;
+  archiveUrl?: string;
+  source?: 'BUILTIN' | 'REGISTRY' | 'GITHUB' | 'ZIP' | 'CUSTOM' | 'CLI';
+  hardwareNoteMs?: string;
+  hardwareNoteEn?: string;
   isCustomZip?: boolean;
   isCustomCreated?: boolean;
   folderPath?: string;
@@ -584,6 +594,59 @@ export interface ArduinoLibrary {
     files: SketchFileTab[];
   }>;
   sampleSnippet?: string;
+}
+
+export interface BoardCorePackage {
+  id: string; // e.g. 'arduino:avr', 'esp32:esp32'
+  name: string;
+  maintainer: string;
+  family: string;
+  architectures: string[];
+  installedVersion: string | null;
+  latestVersion: string;
+  availableVersions: string[];
+  indexUrl?: string | null;
+  boards: string[];
+  installed: boolean;
+  source: 'CLI' | 'INDEX' | 'BUILTIN';
+  descriptionMs: string;
+  descriptionEn: string;
+}
+
+export interface LibraryVersionConflict {
+  kind: 'DUPLICATE_HEADER' | 'VERSION_MISMATCH';
+  header?: string;
+  libraryNames: string[];
+  messageMs: string;
+  messageEn: string;
+}
+
+export interface LibraryArchMismatch {
+  libraryId: string;
+  libraryName: string;
+  supportedArchitectures: string[];
+  boardArchitecture: string;
+  boardName: string;
+}
+
+export interface DependencyDiagnosticReport {
+  sketchIncludes: string[];
+  missingHeaders: string[];
+  missingDependencies: Array<{
+    name: string;
+    requiredBy: string;
+    inLocalDisabledId?: string;
+    inRegistryName?: string;
+  }>;
+  architectureMismatches: LibraryArchMismatch[];
+  conflicts: LibraryVersionConflict[];
+  simulatedLibraries: string[];
+  stubLibraries: string[];
+  hardwareOnlyLibraries: Array<{
+    name: string;
+    noteMs: string;
+    noteEn: string;
+  }>;
 }
 
 export interface SketchFileTab {
@@ -636,6 +699,173 @@ export interface CompileResult {
   missingLibraries: string[];
   includes: string[];
   program: unknown | null;
+}
+
+export type SmartCheckCategory =
+  | 'SYNTAX'
+  | 'SYMBOL'
+  | 'HEADER'
+  | 'DEPENDENCY'
+  | 'ARCHITECTURE'
+  | 'PIN_CONFLICT'
+  | 'MEMORY'
+  | 'COMPONENT'
+  | 'HARDWARE'
+  | 'UPLOAD';
+
+export type SmartRepairActionType =
+  | 'AUTO_FIX_LINE'
+  | 'ADD_INCLUDE'
+  | 'INSTALL_LIBRARY'
+  | 'SWITCH_BOARD'
+  | 'CLEAR_CACHE_RETRY'
+  | 'INSTALL_CORE'
+  | 'LOWER_BAUD_RETRY'
+  | 'REPAIR_CIRCUIT'
+  | 'USER_ACTION';
+
+export interface SmartAuditAutoFix {
+  id: string;
+  fileName: string;
+  targetLine: number;
+  replacementLine?: string;
+  insertAtTop?: string;
+  insertAtEnd?: string;
+  requiresLogicApproval?: boolean;
+  preservesLogicNoteMs?: string;
+  preservesLogicNoteEn?: string;
+  previewBefore: string;
+  previewAfter: string;
+}
+
+export interface SmartAuditItem {
+  id: string;
+  category: SmartCheckCategory;
+  severity: 'error' | 'warning';
+  file: string;
+  line: number;
+  column: number;
+  titleMs: string;
+  titleEn: string;
+  messageMs: string;
+  messageEn: string;
+  rootCauseMs: string;
+  rootCauseEn: string;
+  actionType: SmartRepairActionType;
+  actionLabelMs?: string;
+  actionLabelEn?: string;
+  requiresLogicApproval?: boolean;
+  missingHeader?: string;
+  suggestedLibName?: string;
+  targetBoardId?: string;
+  autoFix?: SmartAuditAutoFix;
+}
+
+export interface CodeSnapshotBackup {
+  id: string;
+  createdAt: number;
+  reasonMs: string;
+  reasonEn: string;
+  files: SketchFileTab[];
+}
+
+export interface BuildRecoveryLogEntry {
+  id: string;
+  timestampMs: number;
+  stage: 'VERIFY' | 'DEPS' | 'COMPILE' | 'FIRMWARE' | 'UPLOAD' | 'RECOVERY' | 'VALIDATE';
+  status: 'OK' | 'WARN' | 'ERROR' | 'FIXED';
+  message: string;
+}
+
+export interface DetectedHardwareProfile {
+  boardId: string;
+  boardName: string;
+  fqbn: string;
+  portPath: string | null;
+  chipLabel: string;
+  bootloader: string;
+  uploadProtocol: string;
+  recommendedBaud: number;
+  espFlashOffset: number;
+  via: 'USB_VID_PID' | 'CLI_BOARD_LIST' | 'CODE_HINT' | 'FALLBACK';
+  confidence: 'high' | 'medium' | 'low';
+  otgSupported: boolean;
+  notesMs: string;
+  notesEn: string;
+}
+
+export interface ValidationCheckItem {
+  id: string;
+  domain: 'HARDWARE' | 'SIMULATOR';
+  severity: 'pass' | 'warning' | 'error';
+  titleMs: string;
+  titleEn: string;
+  detailMs: string;
+  detailEn: string;
+  pinOrRef?: string;
+  componentId?: string;
+  boardIdSuggestion?: string;
+}
+
+export interface ValidationReport {
+  checkedAt: number;
+  hardwareReady: boolean;
+  simulatorReady: boolean;
+  hardwarePassCount: number;
+  hardwareWarnCount: number;
+  hardwareErrorCount: number;
+  simPassCount: number;
+  simWarnCount: number;
+  simErrorCount: number;
+  items: ValidationCheckItem[];
+}
+
+export interface FailureDiagnosis {
+  code:
+    | 'PORT_BUSY'
+    | 'PORT_NOT_FOUND'
+    | 'MISSING_DRIVER_CODE28'
+    | 'ESP_SYNC_TIMEOUT'
+    | 'AVR_STK500_SYNC'
+    | 'MISSING_CORE'
+    | 'MISSING_HEADER'
+    | 'FLASH_OVERFLOW'
+    | 'SRAM_OVERFLOW'
+    | 'CORRUPT_CACHE'
+    | 'SYNTAX_ERROR'
+    | 'PERMISSION_DENIED'
+    | 'UNKNOWN';
+  stage: 'COMPILE' | 'FIRMWARE' | 'UPLOAD';
+  titleMs: string;
+  titleEn: string;
+  rootCauseMs: string;
+  rootCauseEn: string;
+  recoveryAction:
+    | 'CLEAR_CACHE_RETRY'
+    | 'INSTALL_CORE_RETRY'
+    | 'INSTALL_LIBS_RETRY'
+    | 'AUTO_FIX_RETRY'
+    | 'LOWER_BAUD_RETRY'
+    | 'INSTALL_DRIVER'
+    | 'USER_CHECK';
+  recoveryLabelMs: string;
+  recoveryLabelEn: string;
+  missingCore?: string;
+  missingHeader?: string;
+}
+
+export interface AutoRepairRunReport {
+  timestampMs: number;
+  iterations: number;
+  repairedCount: number;
+  installedLibraries: string[];
+  addedIncludes: string[];
+  clearedCache: boolean;
+  verifiedClean: boolean;
+  backupId: string | null;
+  remainingItems: SmartAuditItem[];
+  userActionRequired: SmartAuditItem[];
+  stepLogs: string[];
 }
 
 export interface SerialLogLine {

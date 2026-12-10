@@ -24,9 +24,11 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  ShieldCheck,
   Smartphone,
   Terminal,
   Trash2,
+  Undo2,
   Upload,
   Usb,
   Waves,
@@ -86,6 +88,9 @@ export const SerialConsolePane: React.FC = () => {
     sendSerialText,
     jumpToCodeLine,
     installMissingLibByHeader,
+    dependencyReport,
+    registryBusy,
+    installAllMissingWithDependencies,
     triggerVirtualWirelessRx,
     clearWirelessPackets,
     toggleVirtualBle,
@@ -99,6 +104,18 @@ export const SerialConsolePane: React.FC = () => {
     toggleEspPeerAutoReply,
     sendFromEspPeer,
     setShowBluetoothRemote,
+    smartAudit,
+    validationReport,
+    codeBackups,
+    lastAutoRepairReport,
+    buildRecoveryLogs,
+    autoRepairBusy,
+    runSmartAuditAndCompile,
+    runAutoRepairLoop,
+    applySingleSmartFix,
+    restoreCodeBackup,
+    runBuildRecoveryAndRetry,
+    clearBuildCache,
   } = useIde();
 
   const [panelHeight, setPanelHeight] = useState(190);
@@ -585,6 +602,61 @@ export const SerialConsolePane: React.FC = () => {
                     <div className="ml-auto flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
+                        onClick={() => runSmartAuditAndCompile()}
+                        title={isMs ? 'Jalankan Smart Compile Audit' : 'Run Smart Compile Audit'}
+                        className="px-2 py-1 rounded-md border border-indigo-500/40 bg-indigo-500/12 hover:bg-indigo-500/22 text-indigo-600 dark:text-indigo-300 font-semibold text-[10.5px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <span>{isMs ? 'Smart Audit' : 'Smart Audit'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={autoRepairBusy}
+                        onClick={() => void runAutoRepairLoop()}
+                        title={
+                          isMs
+                            ? 'Auto Repair kod & dependensi dengan backup kod asal + lindungi logik'
+                            : 'Auto Repair code & dependencies with original code backup + logic protection'
+                        }
+                        className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-semibold text-[10.5px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <Wrench className="w-3.5 h-3.5" />
+                        <span>
+                          {autoRepairBusy
+                            ? isMs
+                              ? 'Membaiki...'
+                              : 'Repairing...'
+                            : isMs
+                            ? 'Auto Repair & Verify'
+                            : 'Auto Repair & Verify'}
+                        </span>
+                      </button>
+                      {codeBackups.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => restoreCodeBackup()}
+                          title={
+                            isMs
+                              ? 'Pulihkan kod asal daripada snapshot backup automatik'
+                              : 'Restore original code from automatic backup snapshot'
+                          }
+                          className="px-2 py-1 rounded-md border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/22 text-amber-600 dark:text-amber-300 font-semibold text-[10.5px] flex items-center gap-1 cursor-pointer"
+                        >
+                          <Undo2 className="w-3.5 h-3.5" />
+                          <span>{isMs ? `Pulih Backup (${codeBackups.length})` : `Restore Backup (${codeBackups.length})`}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void runBuildRecoveryAndRetry('compile')}
+                        title={isMs ? 'Bersihkan cache binaan & bina semula' : 'Clear build cache & rebuild'}
+                        className="px-2 py-1 rounded-md border border-slate-500/35 bg-slate-500/10 hover:bg-slate-500/20 text-slate-600 dark:text-slate-300 font-semibold text-[10.5px] flex items-center gap-1 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{isMs ? 'Build Recovery' : 'Build Recovery'}</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setActiveModal('LIBRARIES')}
                         title={
                           isMs
@@ -617,6 +689,57 @@ export const SerialConsolePane: React.FC = () => {
                     <span className="font-mono-code text-[10.5px] text-slate-400">
                       {state.compileResult.language.toUpperCase()}
                     </span>
+                  </div>
+
+                  {/* Validation & Smart Audit Summary Bar */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                    <span
+                      className={`px-2 py-0.5 rounded font-semibold border ${
+                        validationReport.hardwareReady
+                          ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-500'
+                          : 'bg-rose-500/12 border-rose-500/35 text-rose-500'
+                      }`}
+                    >
+                      {isMs ? 'Hardware:' : 'Hardware:'}{' '}
+                      {validationReport.hardwareReady
+                        ? isMs
+                          ? `Sedia (${validationReport.hardwarePassCount}✓)`
+                          : `Ready (${validationReport.hardwarePassCount}✓)`
+                        : `${validationReport.hardwareErrorCount} ${isMs ? 'Ralat' : 'Error'}`}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded font-semibold border ${
+                        validationReport.simulatorReady
+                          ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-500'
+                          : 'bg-rose-500/12 border-rose-500/35 text-rose-500'
+                      }`}
+                    >
+                      {isMs ? 'Simulator:' : 'Simulator:'}{' '}
+                      {validationReport.simulatorReady
+                        ? isMs
+                          ? `Sah (${validationReport.simPassCount}✓)`
+                          : `Valid (${validationReport.simPassCount}✓)`
+                        : `${validationReport.simErrorCount} ${isMs ? 'Ralat' : 'Error'}`}
+                    </span>
+                    {smartAudit.items.length > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-indigo-500/12 border border-indigo-500/35 text-indigo-400 font-mono-code">
+                        Smart Audit: {smartAudit.errorCount} ERR · {smartAudit.warningCount} WARN
+                      </span>
+                    )}
+                    {lastAutoRepairReport && (
+                      <span className="px-2 py-0.5 rounded bg-teal-500/12 border border-teal-500/35 text-teal-400 font-mono-code">
+                        {isMs
+                          ? `Auto Repair: ${lastAutoRepairReport.repairedCount} dibaiki (${lastAutoRepairReport.iterations} pusingan)`
+                          : `Auto Repair: ${lastAutoRepairReport.repairedCount} fixed (${lastAutoRepairReport.iterations} pass)`}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void clearBuildCache()}
+                      className="ml-auto px-1.5 py-0.5 rounded border border-[var(--ide-border-subtle)] hover:border-teal-500 text-slate-400 hover:text-teal-400 cursor-pointer"
+                    >
+                      {isMs ? 'Bersih Cache' : 'Clear Cache'}
+                    </button>
                   </div>
 
                   {/* Flash & SRAM Progress */}
@@ -667,22 +790,73 @@ export const SerialConsolePane: React.FC = () => {
                     })()}
                   </div>
 
-                  {/* Missing Lib Pills */}
-                  {state.compileResult.missingLibraries.length > 0 && (
-                    <div className="space-y-1">
-                      <p className="text-[11px] text-amber-500">{t.missingLibraryHint}</p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {state.compileResult.missingLibraries.map((hdr) => (
+                  {/* Missing Lib Pills + Recursive Dependency & Conflict Diagnostics */}
+                  {(state.compileResult.missingLibraries.length > 0 ||
+                    dependencyReport.missingDependencies.length > 0 ||
+                    dependencyReport.architectureMismatches.length > 0 ||
+                    dependencyReport.conflicts.length > 0) && (
+                    <div className="space-y-1.5">
+                      {state.compileResult.missingLibraries.length > 0 && (
+                        <>
+                          <p className="text-[11px] text-amber-500">{t.missingLibraryHint}</p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {state.compileResult.missingLibraries.map((hdr) => (
+                              <button
+                                key={hdr}
+                                type="button"
+                                onClick={() => installMissingLibByHeader(hdr)}
+                                className="px-2.5 py-1 rounded-md bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-mono-code cursor-pointer"
+                              >
+                                {t.installSuggested} {hdr}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              disabled={registryBusy}
+                              onClick={() => void installAllMissingWithDependencies()}
+                              className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              {isMs ? 'Pasang Semua + Dependensi' : 'Install All + Deps'}
+                            </button>
+                          </div>
+                        </>
+                      )}
+                      {dependencyReport.missingDependencies.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2 p-2 rounded-md bg-amber-500/12 border border-amber-500/30 text-amber-500 text-[11px]">
+                          <span>
+                            {isMs ? 'Dependensi hilang:' : 'Missing dependencies:'}{' '}
+                            {dependencyReport.missingDependencies
+                              .map((d) => `${d.name} (${d.requiredBy})`)
+                              .join(', ')}
+                          </span>
                           <button
-                            key={hdr}
                             type="button"
-                            onClick={() => installMissingLibByHeader(hdr)}
-                            className="px-2.5 py-1 rounded-md bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-mono-code cursor-pointer"
+                            disabled={registryBusy}
+                            onClick={() => void installAllMissingWithDependencies()}
+                            className="px-2 py-0.5 rounded bg-teal-600 text-white text-[10.5px] font-semibold cursor-pointer"
                           >
-                            {t.installSuggested} {hdr}
+                            {isMs ? 'Pasang Dependensi' : 'Install Deps'}
                           </button>
-                        ))}
-                      </div>
+                        </div>
+                      )}
+                      {dependencyReport.architectureMismatches.map((mm) => (
+                        <div
+                          key={mm.libraryId}
+                          className="p-2 rounded-md bg-rose-500/12 border border-rose-500/30 text-rose-500 text-[11px] font-mono-code"
+                        >
+                          {isMs
+                            ? `Senibina tidak serasi: ${mm.libraryName} [${mm.supportedArchitectures.join(',')}] != ${mm.boardName} (${mm.boardArchitecture})`
+                            : `Incompatible architecture: ${mm.libraryName} [${mm.supportedArchitectures.join(',')}] != ${mm.boardName} (${mm.boardArchitecture})`}
+                        </div>
+                      ))}
+                      {dependencyReport.conflicts.map((cf, i) => (
+                        <div
+                          key={`${cf.kind}_${i}`}
+                          className="p-2 rounded-md bg-amber-500/12 border border-amber-500/30 text-amber-500 text-[11px]"
+                        >
+                          {isMs ? cf.messageMs : cf.messageEn}
+                        </div>
+                      ))}
                     </div>
                   )}
 
@@ -715,6 +889,93 @@ export const SerialConsolePane: React.FC = () => {
                       </span>
                     </button>
                   ))}
+                  {/* Smart Audit Root Causes & Guided Auto-Fix */}
+                  {smartAudit.items.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-[11px] font-semibold text-indigo-400">
+                        {isMs
+                          ? `Pemeriksaan Pintar & Punca Masalah (${smartAudit.items.length})`
+                          : `Smart Audit & Root Cause Diagnostics (${smartAudit.items.length})`}
+                      </div>
+                      {smartAudit.items.map((item) => (
+                        <div
+                          key={item.id}
+                          className={`p-2 rounded-md border text-[11px] flex flex-wrap items-start justify-between gap-2 ${
+                            item.severity === 'error'
+                              ? 'bg-rose-500/10 border-rose-500/35 text-rose-400'
+                              : 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="font-mono-code font-bold flex flex-wrap items-center gap-1.5">
+                              <span>[{item.category}]</span>
+                              <button
+                                type="button"
+                                onClick={() => jumpToCodeLine(item.line)}
+                                className="underline hover:text-teal-400 cursor-pointer"
+                              >
+                                {item.file}:{item.line}
+                              </button>
+                              <span>— {isMs ? item.titleMs : item.titleEn}</span>
+                            </div>
+                            <div className="opacity-95">{isMs ? item.messageMs : item.messageEn}</div>
+                            <div className="text-[10.5px] text-slate-400">
+                              {isMs ? 'Punca:' : 'Root cause:'} {isMs ? item.rootCauseMs : item.rootCauseEn}
+                            </div>
+                          </div>
+                          {item.actionType !== 'USER_ACTION' && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              {item.requiresLogicApproval ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void applySingleSmartFix(item, true)}
+                                  className="px-2 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10.5px] font-bold cursor-pointer"
+                                >
+                                  {isMs ? 'Sahkan Ubah Logik' : 'Confirm Logic Change'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => void applySingleSmartFix(item, false)}
+                                  className="px-2 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10.5px] font-semibold cursor-pointer"
+                                >
+                                  {isMs
+                                    ? item.actionLabelMs || 'Baiki Automatik'
+                                    : item.actionLabelEn || 'Auto Fix'}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {buildRecoveryLogs.length > 0 && (
+                    <div className="p-2 rounded-md bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)] space-y-1">
+                      <div className="text-[10.5px] font-semibold text-slate-400">
+                        {isMs ? 'Log Pemulihan & Verifikasi Binaan' : 'Build Recovery & Verification Log'}
+                      </div>
+                      <div className="max-h-24 overflow-y-auto space-y-0.5 font-mono-code text-[10px]">
+                        {buildRecoveryLogs.slice(-8).map((entry) => (
+                          <div
+                            key={entry.id}
+                            className={
+                              entry.status === 'ERROR'
+                                ? 'text-rose-400'
+                                : entry.status === 'FIXED'
+                                ? 'text-emerald-400'
+                                : entry.status === 'WARN'
+                                ? 'text-amber-400'
+                                : 'text-slate-400'
+                            }
+                          >
+                            [{entry.stage}/{entry.status}] {entry.message}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
             </div>

@@ -8,12 +8,14 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import androidx.core.content.FileProvider
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -22,6 +24,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipFile
 import kotlin.concurrent.thread
 
@@ -471,5 +474,98 @@ class AppUpdaterPlugin : Plugin() {
             .put("attempt", attempt)
             .put("status", status)
         notifyListeners("downloadProgress", payload)
+    }
+
+    @PluginMethod
+    fun fetchUrlText(call: PluginCall) {
+        val sourceUrl = call.getString("url")?.trim() ?: ""
+        val timeoutMs = call.getInt("timeoutMs") ?: 45000
+        if (sourceUrl.isEmpty()) {
+            call.reject("URL kosong.")
+            return
+        }
+        thread(name = "AppUpdaterFetchText") {
+            try {
+                val resolved = resolveFinalUrl(sourceUrl)
+                val conn = (URL(resolved).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    setRequestProperty("User-Agent", "ArduinoSimDroid/1.0")
+                    setRequestProperty("Accept-Encoding", "gzip")
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        call.reject("HTTP $code")
+                        return@thread
+                    }
+                    val encoding = (conn.contentEncoding ?: "").lowercase()
+                    val isGz = encoding.contains("gzip") || resolved.endsWith(".gz", ignoreCase = true)
+                    val stream = if (isGz) GZIPInputStream(conn.inputStream) else conn.inputStream
+                    val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    call.resolve(
+                        JSObject()
+                            .put("text", text)
+                            .put("bytes", text.length)
+                            .put("status", code)
+                    )
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                call.reject("Gagal memuat turun URL: ${e.message}")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun downloadBinaryBase64(call: PluginCall) {
+        val sourceUrl = call.getString("url")?.trim() ?: ""
+        val timeoutMs = call.getInt("timeoutMs") ?: 45000
+        if (sourceUrl.isEmpty()) {
+            call.reject("URL kosong.")
+            return
+        }
+        thread(name = "AppUpdaterDownloadBin") {
+            try {
+                val resolved = resolveFinalUrl(sourceUrl)
+                val conn = (URL(resolved).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    setRequestProperty("User-Agent", "ArduinoSimDroid/1.0")
+                }
+                try {
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        call.reject("HTTP $code")
+                        return@thread
+                    }
+                    val baos = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    conn.inputStream.use { inp ->
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            baos.write(buf, 0, n)
+                        }
+                    }
+                    val rawBytes = baos.toByteArray()
+                    val b64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+                    call.resolve(
+                        JSObject()
+                            .put("base64", b64)
+                            .put("bytes", rawBytes.size)
+                            .put("status", code)
+                            .put("contentType", conn.contentType ?: "application/octet-stream")
+                    )
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                call.reject("Gagal muat turun binari: ${e.message}")
+            }
+        }
     }
 }

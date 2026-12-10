@@ -54,6 +54,13 @@ export const HardwareUploadDialog: React.FC = () => {
     runHardwareUpload,
     runVerifyCompileAndUpload,
     exportFirmwareDownload,
+    detectedHardwareProfile,
+    validationReport,
+    lastFailureDiagnosis,
+    applyDetectedHardwareProfile,
+    runBuildRecoveryAndRetry,
+    clearBuildCache,
+    runAutoRepairLoop,
   } = useIde();
 
   const [boardSearch, setBoardSearch] = useState('');
@@ -266,32 +273,33 @@ export const HardwareUploadDialog: React.FC = () => {
               </div>
             </div>
 
-            {(() => {
-              const allDeviceText = [
-                ...hw.missingDriverHints,
-                ...hw.usbDevices.map((d) => `${d.label} ${d.vendorId ? d.vendorId.toString(16) : ''}`),
-              ].join(' ');
-              const looksLikeEspHardware =
-                /cp210|10c4|303a|esp32|ch910|ch340|1a86/i.test(allDeviceText);
-              const boardIsEsp = selectedBoard.family === 'esp32' || selectedBoard.id === 'esp8266';
-              if (!looksLikeEspHardware || boardIsEsp) return null;
-              return (
-                <div className="p-2.5 rounded-lg border border-sky-500/35 bg-sky-500/10 text-sky-900 dark:text-sky-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
+            <div className="p-2.5 rounded-lg border border-sky-500/30 bg-sky-500/8 text-[11px] flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5 min-w-0 flex-1">
+                <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                  <Cpu className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                   <span>
-                    {isMs
-                      ? `Cip USB UART (${/cp210|10c4/i.test(allDeviceText) ? 'CP210x' : 'ESP32/CH340'}) dikesan, tetapi board dipilih ialah ${selectedBoard.name}.`
-                      : `USB UART chip detected, while current selected board is ${selectedBoard.name}.`}
+                    {isMs ? 'Profil Auto-Detect:' : 'Auto-Detected Profile:'}{' '}
+                    <strong>{detectedHardwareProfile.boardName}</strong>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => selectBoard('esp32')}
-                    className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer shrink-0"
-                  >
-                    {isMs ? 'Tukar ke ESP32 DevKit' : 'Switch to ESP32 DevKit'}
-                  </button>
+                  <span className="font-mono-code text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-300">
+                    {detectedHardwareProfile.via} · {detectedHardwareProfile.confidence.toUpperCase()}
+                  </span>
                 </div>
-              );
-            })()}
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono-code">
+                  {detectedHardwareProfile.bootloader} · {detectedHardwareProfile.uploadProtocol} @ {detectedHardwareProfile.recommendedBaud} baud
+                </div>
+              </div>
+              {(detectedHardwareProfile.boardId !== selectedBoard.id ||
+                detectedHardwareProfile.recommendedBaud !== hw.uploadBaud) && (
+                <button
+                  type="button"
+                  onClick={applyDetectedHardwareProfile}
+                  className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer shrink-0"
+                >
+                  {isMs ? 'Guna Profil Auto-Detect' : 'Apply Auto-Detected Profile'}
+                </button>
+              )}
+            </div>
 
             {hw.missingDriverHints.length > 0 && (() => {
               const hintJoined = hw.missingDriverHints.join(' · ');
@@ -546,8 +554,8 @@ export const HardwareUploadDialog: React.FC = () => {
                         ? `Enjin Compile: Bridge aktif (${hw.bridgeUrl})`
                         : `Compile Engine: Bridge online (${hw.bridgeUrl})`
                       : isMs
-                      ? 'arduino-cli / Bridge belum ditemui — Semak Kod (1) sedia digunakan, atau pasang arduino-cli / Arduino IDE 2.x / jalankan arduino_bridge.py untuk Compile (.hex/.bin).'
-                      : 'arduino-cli / Bridge not found — Verify Code (1) works offline; install arduino-cli / Arduino IDE 2.x or run arduino_bridge.py to compile .hex/.bin.'}
+                      ? 'Mod Luar Talian APK/Web aktif — Semak Kod (1) & Compile (2) menghasilkan fail .HEX/.BIN/.UF2 terus; sambungkan arduino-cli atau Bridge untuk toolchain desktop penuh.'
+                      : 'Offline APK/Web compiler ready — Verify (1) & Compile (2) build .HEX/.BIN/.UF2 locally; use arduino-cli or Bridge for full desktop toolchain.'}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -685,7 +693,84 @@ export const HardwareUploadDialog: React.FC = () => {
                     : `Note: Clicking Compile or Upload will automatically install ${requiredCore} before continuing.`}
                 </p>
               )}
+              <div className="pt-1.5 border-t border-[var(--ide-border-subtle)]/70 flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`px-2 py-0.5 rounded font-semibold ${
+                      validationReport.hardwareReady
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                        : 'bg-rose-500/15 text-rose-500'
+                    }`}
+                  >
+                    {isMs ? 'Validasi Hardware:' : 'HW Validation:'}{' '}
+                    {validationReport.hardwareReady
+                      ? isMs
+                        ? 'Lulus'
+                        : 'Ready'
+                      : `${validationReport.hardwareErrorCount} ${isMs ? 'Ralat' : 'Err'}`}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded font-semibold ${
+                      validationReport.simulatorReady
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-500'
+                    }`}
+                  >
+                    {isMs ? 'Validasi Litar:' : 'Circuit:'}{' '}
+                    {validationReport.simulatorReady
+                      ? isMs
+                        ? 'Sah'
+                        : 'Valid'
+                      : `${validationReport.simErrorCount} ${isMs ? 'Ralat' : 'Err'}`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={hw.isBusy}
+                  onClick={() => void clearBuildCache()}
+                  className="px-2 py-0.5 rounded border border-[var(--ide-border-subtle)] hover:border-teal-500 text-slate-500 hover:text-teal-500 font-semibold cursor-pointer"
+                >
+                  {isMs ? 'Bersih Cache Build' : 'Clear Build Cache'}
+                </button>
+              </div>
             </div>
+
+            {lastFailureDiagnosis && (
+              <div className="p-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-300 text-[11px] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>
+                      [{lastFailureDiagnosis.stage}] {isMs ? lastFailureDiagnosis.titleMs : lastFailureDiagnosis.titleEn}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={hw.isBusy}
+                      onClick={() => void runBuildRecoveryAndRetry(lastFailureDiagnosis.stage === 'UPLOAD' ? 'upload' : 'compile')}
+                      className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 disabled:opacity-45 text-white font-bold cursor-pointer"
+                    >
+                      {isMs ? 'Build Recovery & Cuba Semula' : 'Build Recovery & Retry'}
+                    </button>
+                    {lastFailureDiagnosis.stage === 'COMPILE' && (
+                      <button
+                        type="button"
+                        disabled={hw.isBusy}
+                        onClick={() => void runAutoRepairLoop()}
+                        className="px-2.5 py-1 rounded-md bg-teal-600 hover:bg-teal-500 text-white font-semibold cursor-pointer"
+                      >
+                        {isMs ? 'Auto Repair Kod' : 'Auto Repair Code'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="text-[10.5px] opacity-95">
+                  <strong>{isMs ? 'Punca:' : 'Root cause:'}</strong>{' '}
+                  {isMs ? lastFailureDiagnosis.rootCauseMs : lastFailureDiagnosis.rootCauseEn}
+                </div>
+              </div>
+            )}
 
             {hw.progress && (
               <div className="space-y-1.5 pt-1">

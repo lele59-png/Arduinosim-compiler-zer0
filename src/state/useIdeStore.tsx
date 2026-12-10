@@ -14,10 +14,27 @@ import {
   type CompiledProgramPayload,
 } from '../compiler/arduinoCompiler';
 import {
+  applySmartAutoFixToFiles,
+  createCodeSnapshotBackup,
+  diagnoseBuildOrUploadFailure,
+  runIterativeAutoRepairAndVerify,
+  runSmartCompileAudit,
+  verifyLogicPreservation,
+  type SmartAuditOutput,
+} from '../compiler/smartRepairEngine';
+import { buildOfflineFirmwareArtifacts } from '../compiler/firmwareBuilder';
+import {
   checkLatestRelease,
   INSTALLED_VERSION_NAME,
   normalizeRepoSlug,
 } from '../data/appUpdateChecker';
+import {
+  getBoardIndexLastUpdated,
+  loadPersistedBoardPackages,
+  persistBoardPackages,
+  refreshOnlineBoardPackageIndex,
+  resolveBoardCoreId,
+} from '../data/boardPackages';
 import {
   ANDROID_LIBRARIES_PATH,
   ANDROID_STORAGE_PATH,
@@ -49,16 +66,28 @@ import {
   createCustomLibraryObject,
   DEFAULT_LIBRARIES,
   detectIncludesInCode,
+  findLibraryForHeader,
   matchesLibraryHeader,
   parseLibraryZip,
   parseUploadedLibraryFiles,
 } from '../data/defaultLibraries';
+import {
+  analyzeLibraryDependenciesAndConflicts,
+  CURATED_ECOSYSTEM_REGISTRY,
+  downloadAndParseLibraryFromUrl,
+  getRegistryIndexLastUpdated,
+  loadCachedRegistryCatalog,
+  parseDependencyToken,
+  updateOfficialLibraryRegistryIndex,
+  type RegistryLibraryEntry,
+} from '../data/libraryRegistry';
 import { getTranslation, type TranslationDictionary } from '../data/i18n';
 import {
   buildRp2040Uf2,
   clearBuildCacheViaElectron,
   compileViaNativeOrBridge,
   decodeBase64Bytes,
+  detectHardwareProfile,
   flashAvrStk500v1WebSerial,
   flashEspSlipWebSerial,
   getDiagnosticBlinkHex,
@@ -84,6 +113,7 @@ import {
   subscribeCoreInstallProgress,
   subscribeUsbHotplug,
   uploadViaNativeOrBridge,
+  type CliDetectedBoardPort,
   type RemoteCompileCacheStats,
   type WebSerialPortLike,
 } from '../hardware/webSerialAndUploader';
@@ -105,6 +135,7 @@ import {
   type DetectedHardwareSummary,
 } from '../sim/codeCircuitSync';
 import { evaluateComponentBehavior } from '../sim/componentBehavior';
+import { validateHardwareAndSimulator } from '../sim/hardwareAndSimValidator';
 import {
   solveCircuitNetlist,
   type BoardPinElectricalState,
@@ -120,15 +151,19 @@ import {
   type ActivePane,
   type ActiveScreen,
   type ArduinoLibrary,
+  type AutoRepairRunReport,
+  type BoardCorePackage,
   type BoardDefinition,
   type BreadboardColor,
   type BtRemoteInputState,
   type BtRemoteSensorPayload,
   type BtRemoteTelemetrySnapshot,
   type BuildCacheStats,
+  type BuildRecoveryLogEntry,
   type BuiltInExample,
   type BusTrafficFrame,
   type CircuitNote,
+  type CodeSnapshotBackup,
   type CompileResult,
   type ComponentDefinition,
   type ComponentParams,
@@ -138,6 +173,9 @@ import {
   type CustomThemeGroup,
   type CustomThemeTokenKey,
   type DebugWatchVar,
+  type DependencyDiagnosticReport,
+  type DetectedHardwareProfile,
+  type FailureDiagnosis,
   type FirmwareSource,
   type HardwareUploadUiState,
   type LanguageCode,
@@ -155,10 +193,12 @@ import {
   type SerialTab,
   type SimViewMode,
   type SketchFileTab,
+  type SmartAuditItem,
   type StickyNoteColor,
   type SyntaxThemeId,
   type ThemeMode,
   type UsbDeviceBrief,
+  type ValidationReport,
   type WireConnection,
   type WirelessPacket,
   type WirelessSimState,
@@ -488,7 +528,24 @@ function loadSavedLibraries(): ArduinoLibrary[] {
             ...def,
             installed: needsPreinstallMigration ? true : match.installed,
             version: match.version || def.version,
+            availableVersion: match.availableVersion ?? def.availableVersion,
+            availableVersions:
+              match.availableVersions && match.availableVersions.length > 0
+                ? Array.from(new Set([...match.availableVersions, ...(def.availableVersions ?? [])]))
+                : def.availableVersions,
             files: match.files ?? def.files,
+            examples: match.examples && match.examples.length > 0 ? match.examples : def.examples,
+            architectures:
+              match.architectures && match.architectures.length > 0
+                ? match.architectures
+                : def.architectures,
+            dependencies:
+              match.dependencies && match.dependencies.length > 0
+                ? match.dependencies
+                : def.dependencies,
+            license: match.license || def.license,
+            hardwareNoteMs: match.hardwareNoteMs || def.hardwareNoteMs,
+            hardwareNoteEn: match.hardwareNoteEn || def.hardwareNoteEn,
           }
         : def;
     });
@@ -711,9 +768,33 @@ export interface IdeContextValue {
   resolvePendingUnsaved: (saveFirst: boolean, location?: SaveLocation) => void;
   dismissPendingUnsavedAction: () => void;
 
+  boardPackages: BoardCorePackage[];
+  boardIndexUpdatedAt: number | null;
+  registryEntries: RegistryLibraryEntry[];
+  registryUpdatedAt: number | null;
+  registryBusy: boolean;
+  dependencyReport: DependencyDiagnosticReport;
+
+  refreshBoardPackageIndex: () => Promise<void>;
+  installBoardPackage: (coreId: string, version?: string) => Promise<void>;
+  upgradeBoardPackage: (coreId: string) => Promise<void>;
+  removeBoardPackage: (coreId: string) => Promise<void>;
+
   toggleInstallLibrary: (libId: string) => void;
   updateLibrary: (libId: string) => void;
   installMissingLibByHeader: (header: string) => void;
+  refreshLibraryRegistryIndex: () => Promise<void>;
+  installRegistryLibrary: (
+    entry: RegistryLibraryEntry,
+    version?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  switchLibraryVersion: (
+    libId: string,
+    version: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  installLibraryFromUrlOrGit: (url: string) => Promise<{ ok: boolean; error?: string }>;
+  installLibraryDependencies: (libIdOrName: string) => Promise<number>;
+  installAllMissingWithDependencies: () => Promise<number>;
   importLibraryZip: (
     file: File
   ) => Promise<{ ok: true; lib: ArduinoLibrary } | { ok: false; error: string }>;
@@ -794,6 +875,22 @@ export interface IdeContextValue {
   runVerifyCompileAndUpload: () => Promise<void>;
   clearBuildCache: () => Promise<void>;
   exportFirmwareDownload: (format?: 'auto' | 'hex' | 'bin') => void;
+
+  smartAudit: SmartAuditOutput;
+  detectedHardwareProfile: DetectedHardwareProfile;
+  validationReport: ValidationReport;
+  lastFailureDiagnosis: FailureDiagnosis | null;
+  codeBackups: CodeSnapshotBackup[];
+  lastAutoRepairReport: AutoRepairRunReport | null;
+  buildRecoveryLogs: BuildRecoveryLogEntry[];
+  autoRepairBusy: boolean;
+  runSmartAuditAndCompile: () => SmartAuditOutput;
+  runAutoRepairLoop: () => Promise<AutoRepairRunReport>;
+  applySingleSmartFix: (item: SmartAuditItem, allowLogicChange?: boolean) => Promise<boolean>;
+  restoreCodeBackup: (backupId?: string) => boolean;
+  applyDetectedHardwareProfile: () => void;
+  runBuildRecoveryAndRetry: (target?: 'compile' | 'upload') => Promise<void>;
+  clearFailureDiagnosis: () => void;
 
   clearStatusMessage: () => void;
 }
@@ -1108,6 +1205,165 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
   const [ollamaPowerBusy, setOllamaPowerBusy] = useState(false);
 
+  const [boardPackages, setBoardPackages] = useState<BoardCorePackage[]>(() =>
+    loadPersistedBoardPackages([])
+  );
+  const [boardIndexUpdatedAt, setBoardIndexUpdatedAt] = useState<number | null>(() =>
+    getBoardIndexLastUpdated()
+  );
+  const [registryEntries, setRegistryEntries] = useState<RegistryLibraryEntry[]>(
+    CURATED_ECOSYSTEM_REGISTRY
+  );
+  const [registryUpdatedAt, setRegistryUpdatedAt] = useState<number | null>(() =>
+    getRegistryIndexLastUpdated()
+  );
+  const [registryBusy, setRegistryBusy] = useState(false);
+  const registryEntriesRef = useRef(registryEntries);
+  registryEntriesRef.current = registryEntries;
+  const boardPackagesRef = useRef(boardPackages);
+  boardPackagesRef.current = boardPackages;
+
+  const [cliDetectedBoards, setCliDetectedBoards] = useState<CliDetectedBoardPort[]>([]);
+  const [lastFailureDiagnosis, setLastFailureDiagnosis] = useState<FailureDiagnosis | null>(null);
+  const [codeBackups, setCodeBackups] = useState<CodeSnapshotBackup[]>([]);
+  const [lastAutoRepairReport, setLastAutoRepairReport] = useState<AutoRepairRunReport | null>(null);
+  const [buildRecoveryLogs, setBuildRecoveryLogs] = useState<BuildRecoveryLogEntry[]>([]);
+  const [autoRepairBusy, setAutoRepairBusy] = useState(false);
+
+  const pushRecoveryLog = useCallback(
+    (
+      stage: BuildRecoveryLogEntry['stage'],
+      status: BuildRecoveryLogEntry['status'],
+      message: string
+    ) => {
+      setBuildRecoveryLogs((prev) => [
+        ...prev.slice(-59),
+        {
+          id: `rlog_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestampMs: Date.now(),
+          stage,
+          status,
+          message,
+        },
+      ]);
+    },
+    []
+  );
+
+  const dependencyReport = useMemo<DependencyDiagnosticReport>(
+    () =>
+      analyzeLibraryDependenciesAndConflicts({
+        files: state.files,
+        libraries: state.libraries,
+        board: selectedBoard,
+        registryEntries,
+      }),
+    [state.files, state.libraries, selectedBoard, registryEntries]
+  );
+
+  const smartAudit = useMemo<SmartAuditOutput>(
+    () =>
+      runSmartCompileAudit({
+        files: state.files,
+        board: selectedBoard,
+        boards: state.boards,
+        libraries: state.libraries,
+        registryEntries,
+        lang: state.lang,
+      }),
+    [state.files, selectedBoard, state.boards, state.libraries, registryEntries, state.lang]
+  );
+
+  const detectedHardwareProfile = useMemo<DetectedHardwareProfile>(
+    () =>
+      detectHardwareProfile({
+        selectedBoard,
+        boards: state.boards,
+        usbDevices: state.hardware.usbDevices,
+        selectedUsbPortId: state.hardware.selectedUsbPortId,
+        cliDetectedBoards,
+        codeRecommendedBoardId: smartAudit.recommendedBoardId,
+      }),
+    [
+      selectedBoard,
+      state.boards,
+      state.hardware.usbDevices,
+      state.hardware.selectedUsbPortId,
+      cliDetectedBoards,
+      smartAudit.recommendedBoardId,
+    ]
+  );
+
+  const validationReport = useMemo<ValidationReport>(
+    () =>
+      validateHardwareAndSimulator({
+        files: state.files,
+        board: selectedBoard,
+        boards: state.boards,
+        circuit: {
+          components: state.components,
+          wires: state.wires,
+          notes: state.notes,
+        },
+        definitions: state.definitions,
+        netlist: state.netlist,
+        compileResult: state.compileResult ?? smartAudit.compileResult,
+        dependencyReport,
+        hardware: state.hardware,
+        detectedProfile: detectedHardwareProfile,
+      }),
+    [
+      state.files,
+      selectedBoard,
+      state.boards,
+      state.components,
+      state.wires,
+      state.notes,
+      state.definitions,
+      state.netlist,
+      state.compileResult,
+      smartAudit.compileResult,
+      dependencyReport,
+      state.hardware,
+      detectedHardwareProfile,
+    ]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadCachedRegistryCatalog().then((res) => {
+      if (cancelled) return;
+      if (res.entries.length > 0) setRegistryEntries(res.entries);
+      if (res.updatedAt) setRegistryUpdatedAt(res.updatedAt);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (state.hardware.installedCores.length === 0) return;
+    setBoardPackages((prev) => {
+      const cliSet = new Set(state.hardware.installedCores.map((c) => c.toLowerCase()));
+      let changed = false;
+      const next = prev.map((pkg) => {
+        const isCli = cliSet.has(pkg.id.toLowerCase());
+        if (isCli && (!pkg.installed || pkg.source !== 'CLI')) {
+          changed = true;
+          return {
+            ...pkg,
+            installed: true,
+            installedVersion: pkg.installedVersion || pkg.latestVersion,
+            source: 'CLI' as const,
+          };
+        }
+        return pkg;
+      });
+      if (changed) persistBoardPackages(next);
+      return changed ? next : prev;
+    });
+  }, [state.hardware.installedCores]);
+
   const refreshOllamaStatus = useCallback(async (): Promise<OllamaStatus | null> => {
     const bridge = getElectronOllama();
     if (!bridge) return null;
@@ -1236,6 +1492,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             installed: true,
             version: matchedDisk.version || lib.version,
             folderPath: matchedDisk.folderPath || lib.folderPath,
+            architectures:
+              matchedDisk.architectures && matchedDisk.architectures.length > 0
+                ? matchedDisk.architectures
+                : lib.architectures,
+            dependencies:
+              matchedDisk.dependencies && matchedDisk.dependencies.length > 0
+                ? matchedDisk.dependencies
+                : lib.dependencies,
+            license: matchedDisk.license || lib.license,
+            examples:
+              matchedDisk.examples && matchedDisk.examples.length > 0
+                ? matchedDisk.examples
+                : lib.examples,
             ...(matchedDisk.files && matchedDisk.files.length > 0 ? { files: matchedDisk.files } : {}),
           };
         });
@@ -2971,6 +3240,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       getNativeElectronDiagnostics(),
       pingArduinoBridge(bridgeUrl),
     ]);
+    if (diag?.detectedBoards) {
+      setCliDetectedBoards(diag.detectedBoards);
+    }
     setState((s) => ({
       ...s,
       hardware: {
@@ -2992,6 +3264,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await scanUsbPorts(true);
       const diag = await getNativeElectronDiagnostics();
       if (cancelled) return;
+      if (diag?.detectedBoards) {
+        setCliDetectedBoards(diag.detectedBoards);
+      }
       const cores = diag?.installedCores ?? [];
       setState((s) => ({
         ...s,
@@ -3171,6 +3446,245 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [state.showHardwareUpload, scanUsbPorts, refreshHardwareDiagnostics]);
 
+  const upsertLibraryIntoState = useCallback((nextLib: ArduinoLibrary) => {
+    setState((s) => {
+      const slug = nextLib.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const existing = s.libraries.find(
+        (l) =>
+          l.id === nextLib.id ||
+          l.name.toLowerCase().replace(/[^a-z0-9]/g, '') === slug
+      );
+      const merged: ArduinoLibrary = existing
+        ? {
+            ...existing,
+            ...nextLib,
+            id: existing.id,
+            installed: true,
+            availableVersions: Array.from(
+              new Set([
+                ...(nextLib.availableVersions ?? []),
+                ...(existing.availableVersions ?? []),
+                nextLib.version,
+              ].filter(Boolean))
+            ),
+            examples:
+              nextLib.examples && nextLib.examples.length > 0
+                ? nextLib.examples
+                : existing.examples,
+          }
+        : { ...nextLib, installed: true };
+      const rest = s.libraries.filter(
+        (l) =>
+          l.id !== merged.id &&
+          l.name.toLowerCase().replace(/[^a-z0-9]/g, '') !== slug
+      );
+      return { ...s, libraries: [merged, ...rest] };
+    });
+  }, []);
+
+  const installRegistryEntryInternal = useCallback(
+    async (
+      entry: RegistryLibraryEntry,
+      requestedVersion?: string,
+      depth = 0,
+      visited = new Set<string>()
+    ): Promise<{ ok: boolean; lib?: ArduinoLibrary; installedDeps: number; error?: string }> => {
+      const cleanKey = entry.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (visited.has(cleanKey) || depth > 4) {
+        return { ok: true, installedDeps: 0 };
+      }
+      visited.add(cleanKey);
+
+      const ver = requestedVersion || entry.latestVersion;
+      const rel =
+        entry.releases[ver] ??
+        entry.releases[entry.latestVersion] ??
+        Object.values(entry.releases)[0];
+      let installedLib: ArduinoLibrary | null = null;
+      let cliInstalled = false;
+
+      // 1. Try desktop arduino-cli first if available
+      const serialBridge = getElectronSerial();
+      if (serialBridge?.libInstall && (await hasNativeElectronCli())) {
+        try {
+          const cliRes = await serialBridge.libInstall({
+            name: entry.name,
+            version: rel?.version || ver,
+          });
+          if (cliRes.success) {
+            cliInstalled = true;
+            const diskLibs = await loadSavedLibrariesFromStorageFolders();
+            const foundDisk = diskLibs.find(
+              (dl) =>
+                dl.name.toLowerCase().replace(/[^a-z0-9]/g, '') === cleanKey ||
+                dl.headers.some((dh) => entry.headers.some((eh) => matchesLibraryHeader([eh], dh)))
+            );
+            if (foundDisk) {
+              installedLib = {
+                ...foundDisk,
+                availableVersions: entry.versions,
+                license: foundDisk.license || entry.license,
+                source: 'CLI',
+                simStatus: entry.simStatus,
+                installed: true,
+              };
+            }
+          }
+        } catch {
+          // fall back to direct registry ZIP download
+        }
+      }
+
+      // 2. Download real library ZIP archive from Arduino Registry / GitHub when not resolved by CLI
+      if (!installedLib && rel?.url) {
+        try {
+          const downloaded = await downloadAndParseLibraryFromUrl(rel.url, {
+            name: entry.name,
+            author: entry.author,
+            category: entry.category,
+            version: rel.version || ver,
+            availableVersions: entry.versions,
+            architectures: rel.architectures?.length ? rel.architectures : entry.architectures,
+            dependencies: rel.dependencies?.length ? rel.dependencies : entry.dependencies,
+            license: entry.license,
+            repositoryUrl: entry.repository,
+            website: entry.website,
+            source: cliInstalled ? 'CLI' : 'REGISTRY',
+            simStatus: entry.simStatus,
+          });
+          const stored = await saveLibraryToStorageFolder(downloaded);
+          installedLib = {
+            ...downloaded,
+            folderPath: stored.folderPath || ANDROID_LIBRARIES_PATH,
+          };
+        } catch {
+          if (!cliInstalled) {
+            // Fall through to metadata-backed entry only if completely offline & uncached
+          }
+        }
+      }
+
+      if (!installedLib) {
+        if (!cliInstalled && typeof navigator !== 'undefined' && navigator.onLine === false) {
+          return {
+            ok: false,
+            installedDeps: 0,
+            error: `Luar talian: gagal memuat turun arkib ${entry.name}. Sambung internet atau import fail .ZIP.`,
+          };
+        }
+        installedLib = {
+          id: `reg_${cleanKey}`,
+          name: entry.name,
+          version: rel?.version || ver,
+          availableVersions: entry.versions,
+          author: entry.author,
+          category: entry.category,
+          headers: entry.headers.length > 0 ? entry.headers : [`${entry.name.replace(/\s+/g, '_')}.h`],
+          simStatus: entry.simStatus,
+          descriptionMs: entry.sentence,
+          descriptionEn: entry.sentence,
+          installed: true,
+          architectures: entry.architectures,
+          dependencies: entry.dependencies,
+          license: entry.license,
+          repositoryUrl: entry.repository,
+          website: entry.website,
+          source: cliInstalled ? 'CLI' : 'REGISTRY',
+        };
+      }
+
+      upsertLibraryIntoState(installedLib);
+
+      // 3. Recursively resolve & install dependencies
+      let installedDeps = 0;
+      const depsToEnsure = Array.from(
+        new Set([...(installedLib.dependencies ?? []), ...(entry.dependencies ?? [])])
+      );
+      for (const rawDep of depsToEnsure) {
+        const { name: depName } = parseDependencyToken(rawDep);
+        if (!depName) continue;
+        const depSlug = depName.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const existingLocal = stateRef.current.libraries.find(
+          (l) =>
+            l.name.toLowerCase().replace(/[^a-z0-9]/g, '') === depSlug ||
+            matchesLibraryHeader(l.headers, `${depName}.h`)
+        );
+        if (existingLocal?.installed) continue;
+        if (existingLocal && !existingLocal.installed) {
+          setState((s) => ({
+            ...s,
+            libraries: s.libraries.map((l) =>
+              l.id === existingLocal.id ? { ...l, installed: true } : l
+            ),
+          }));
+          installedDeps += 1;
+          continue;
+        }
+        const depEntry = registryEntriesRef.current.find(
+          (r) =>
+            r.name.toLowerCase().replace(/[^a-z0-9]/g, '') === depSlug ||
+            r.headers.some((h) => matchesLibraryHeader([h], `${depName}.h`))
+        );
+        if (depEntry) {
+          const sub = await installRegistryEntryInternal(depEntry, undefined, depth + 1, visited);
+          if (sub.ok) installedDeps += 1 + sub.installedDeps;
+        }
+      }
+
+      return { ok: true, lib: installedLib, installedDeps };
+    },
+    [upsertLibraryIntoState]
+  );
+
+  const resolveDependenciesForLib = useCallback(
+    async (
+      lib: ArduinoLibrary,
+      depth = 0,
+      visited = new Set<string>()
+    ): Promise<number> => {
+      if (depth > 4) return 0;
+      const slug = lib.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (visited.has(slug)) return 0;
+      visited.add(slug);
+
+      let count = 0;
+      for (const rawDep of lib.dependencies ?? []) {
+        const { name: depName } = parseDependencyToken(rawDep);
+        if (!depName) continue;
+        const depSlug = depName.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const localMatch = stateRef.current.libraries.find(
+          (l) =>
+            l.name.toLowerCase().replace(/[^a-z0-9]/g, '') === depSlug ||
+            matchesLibraryHeader(l.headers, `${depName}.h`)
+        );
+        if (localMatch) {
+          if (!localMatch.installed) {
+            setState((s) => ({
+              ...s,
+              libraries: s.libraries.map((l) =>
+                l.id === localMatch.id ? { ...l, installed: true } : l
+              ),
+            }));
+            count += 1;
+          }
+          count += await resolveDependenciesForLib(localMatch, depth + 1, visited);
+          continue;
+        }
+        const regMatch = registryEntriesRef.current.find(
+          (r) =>
+            r.name.toLowerCase().replace(/[^a-z0-9]/g, '') === depSlug ||
+            r.headers.some((h) => matchesLibraryHeader([h], `${depName}.h`))
+        );
+        if (regMatch) {
+          const res = await installRegistryEntryInternal(regMatch, undefined, depth + 1, visited);
+          if (res.ok) count += 1 + res.installedDeps;
+        }
+      }
+      return count;
+    },
+    [installRegistryEntryInternal]
+  );
+
   // Actions object
   const value = useMemo<IdeContextValue>(
     () => ({
@@ -3179,6 +3693,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       t,
       examples: BUILTIN_EXAMPLES,
       codeAnalysis,
+      boardPackages,
+      boardIndexUpdatedAt,
+      registryEntries,
+      registryUpdatedAt,
+      registryBusy,
+      dependencyReport,
 
       setActiveScreen: (screen) => setState((s) => ({ ...s, activeScreen: screen })),
       returnToMainWorkspace: () =>
@@ -5322,46 +5842,427 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dismissPendingUnsavedAction: () =>
         setState((s) => ({ ...s, pendingUnsavedAction: null })),
 
-      toggleInstallLibrary: (libId) =>
+      refreshBoardPackageIndex: async () => {
+        const isMs = stateRef.current.lang === 'ms';
+        setRegistryBusy(true);
+        try {
+          const serialBridge = getElectronSerial();
+          if (serialBridge?.coreUpdateIndex && (await hasNativeElectronCli())) {
+            await serialBridge.coreUpdateIndex();
+            const cliList = await serialBridge.coreListAll?.();
+            if (cliList?.success) {
+              const cliInstalledSet = new Set(
+                (cliList.installed ?? []).map((p) => String(p.id || '').toLowerCase()).filter(Boolean)
+              );
+              setBoardPackages((prev) => {
+                const next = prev.map((pkg) => {
+                  const instCli = (cliList.installed ?? []).find(
+                    (p) => String(p.id || '').toLowerCase() === pkg.id.toLowerCase()
+                  );
+                  const availCli = (cliList.available ?? []).find(
+                    (p) => String(p.id || '').toLowerCase() === pkg.id.toLowerCase()
+                  );
+                  return {
+                    ...pkg,
+                    installed: cliInstalledSet.has(pkg.id.toLowerCase()),
+                    installedVersion:
+                      instCli?.installed_version || instCli?.installed || (cliInstalledSet.has(pkg.id.toLowerCase()) ? pkg.installedVersion : null),
+                    latestVersion: availCli?.latest || instCli?.latest || pkg.latestVersion,
+                    source: cliInstalledSet.has(pkg.id.toLowerCase()) ? ('CLI' as const) : pkg.source,
+                  };
+                });
+                persistBoardPackages(next);
+                return next;
+              });
+            }
+          }
+          const res = await refreshOnlineBoardPackageIndex(boardPackagesRef.current);
+          setBoardPackages(res.packages);
+          setBoardIndexUpdatedAt(Date.now());
+          showToast(
+            isMs
+              ? `Indeks Board dikemas kini (${res.sourcesQueried} sumber rasmi, ${res.updatedCount} teras).`
+              : `Board index updated (${res.sourcesQueried} official sources, ${res.updatedCount} cores).`
+          );
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Gagal kemas kini indeks board.');
+        } finally {
+          setRegistryBusy(false);
+        }
+      },
+      installBoardPackage: async (coreId, version) => {
+        const isMs = stateRef.current.lang === 'ms';
+        const serialBridge = getElectronSerial();
+        if (serialBridge && (await hasNativeElectronCli())) {
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: true,
+              logs: [...s.hardware.logs, `Memasang pakej board ${coreId}${version ? `@${version}` : ''}...`],
+            },
+          }));
+          const res = await installBoardCoreViaElectron(version ? `${coreId}@${version}` : coreId);
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: false,
+              installedCores: res.installedCores ?? s.hardware.installedCores,
+              logs: [...s.hardware.logs, res.stdout || res.stderr || `Core ${coreId} selesai.`],
+            },
+          }));
+          if (!res.success) {
+            showToast(res.stderr || `Gagal memasang ${coreId}.`);
+            return;
+          }
+          void refreshHardwareDiagnostics();
+        }
+        setBoardPackages((prev) => {
+          const next = prev.map((pkg) =>
+            pkg.id === coreId
+              ? {
+                  ...pkg,
+                  installed: true,
+                  installedVersion: version || pkg.latestVersion,
+                  source: serialBridge ? ('CLI' as const) : ('INDEX' as const),
+                }
+              : pkg
+          );
+          persistBoardPackages(next);
+          return next;
+        });
+        showToast(
+          isMs
+            ? `Pakej board ${coreId} v${version || boardPackagesRef.current.find((p) => p.id === coreId)?.latestVersion || 'latest'} dipasang.`
+            : `Board core ${coreId} installed.`
+        );
+      },
+      upgradeBoardPackage: async (coreId) => {
+        const isMs = stateRef.current.lang === 'ms';
+        const serialBridge = getElectronSerial();
+        if (serialBridge?.coreUpgrade && (await hasNativeElectronCli())) {
+          const res = await serialBridge.coreUpgrade(coreId);
+          if (!res.success) {
+            showToast(res.stderr || `Gagal naik taraf ${coreId}.`);
+            return;
+          }
+          void refreshHardwareDiagnostics();
+        }
+        setBoardPackages((prev) => {
+          const next = prev.map((pkg) =>
+            pkg.id === coreId
+              ? { ...pkg, installed: true, installedVersion: pkg.latestVersion }
+              : pkg
+          );
+          persistBoardPackages(next);
+          return next;
+        });
+        showToast(isMs ? `Teras ${coreId} dikemas kini ke versi terkini.` : `Updated ${coreId} to latest.`);
+      },
+      removeBoardPackage: async (coreId) => {
+        const isMs = stateRef.current.lang === 'ms';
+        const serialBridge = getElectronSerial();
+        if (serialBridge?.coreUninstall && (await hasNativeElectronCli())) {
+          const res = await serialBridge.coreUninstall(coreId);
+          if (!res.success) {
+            showToast(res.stderr || `Gagal membuang ${coreId}.`);
+            return;
+          }
+          void refreshHardwareDiagnostics();
+        }
+        setBoardPackages((prev) => {
+          const next = prev.map((pkg) =>
+            pkg.id === coreId ? { ...pkg, installed: false, installedVersion: null } : pkg
+          );
+          persistBoardPackages(next);
+          return next;
+        });
+        showToast(isMs ? `Teras ${coreId} dinyahpasang.` : `Removed ${coreId}.`);
+      },
+
+      toggleInstallLibrary: (libId) => {
+        const target = stateRef.current.libraries.find((l) => l.id === libId);
+        if (!target) return;
+        const willInstall = !target.installed;
+        if (!willInstall) {
+          void getElectronSerial()?.libUninstall?.(target.name);
+          if (target.isCustomZip || target.isCustomCreated || target.source === 'REGISTRY' || target.source === 'GITHUB') {
+            void removeLibraryFromStorageFolders(target.name);
+          }
+          setState((s) => ({
+            ...s,
+            libraries: s.libraries.map((l) => (l.id === libId ? { ...l, installed: false } : l)),
+          }));
+          return;
+        }
         setState((s) => ({
           ...s,
-          libraries: s.libraries.map((l) => (l.id === libId ? { ...l, installed: !l.installed } : l)),
-        })),
-      updateLibrary: (libId) =>
+          libraries: s.libraries.map((l) => (l.id === libId ? { ...l, installed: true } : l)),
+        }));
+        void resolveDependenciesForLib(target).then((depCount) => {
+          if (depCount > 0) {
+            showToast(
+              stateRef.current.lang === 'ms'
+                ? `${target.name} + ${depCount} dependensi dipasang automatik.`
+                : `${target.name} + ${depCount} dependency(ies) installed automatically.`
+            );
+          }
+        });
+      },
+      updateLibrary: (libId) => {
+        const target = stateRef.current.libraries.find((l) => l.id === libId);
+        if (!target) return;
+        const nextVer = target.availableVersion ?? target.version;
+        const regEntry = registryEntriesRef.current.find(
+          (r) => r.name.toLowerCase() === target.name.toLowerCase()
+        );
+        if (regEntry) {
+          void installRegistryEntryInternal(regEntry, regEntry.latestVersion);
+          return;
+        }
+        void getElectronSerial()?.libUpgrade?.(target.name);
         setState((s) => ({
           ...s,
           libraries: s.libraries.map((l) =>
-            l.id === libId
-              ? { ...l, version: l.availableVersion ?? l.version, availableVersion: null }
-              : l
+            l.id === libId ? { ...l, version: nextVer, availableVersion: null } : l
           ),
-        })),
-      installMissingLibByHeader: (header) =>
-        setState((s) => {
-          const exists = s.libraries.some((l) => matchesLibraryHeader(l.headers, header));
-          if (exists) {
-            return {
-              ...s,
-              libraries: s.libraries.map((l) =>
-                matchesLibraryHeader(l.headers, header) ? { ...l, installed: true } : l
-              ),
-            };
+        }));
+      },
+      installMissingLibByHeader: (header) => {
+        const existing = findLibraryForHeader(header, stateRef.current.libraries);
+        if (existing) {
+          setState((s) => ({
+            ...s,
+            libraries: s.libraries.map((l) =>
+              l.id === existing.id ? { ...l, installed: true } : l
+            ),
+          }));
+          void resolveDependenciesForLib(existing).then((depCount) => {
+            if (depCount > 0) {
+              showToast(
+                stateRef.current.lang === 'ms'
+                  ? `${existing.name} + ${depCount} dependensi dipasang.`
+                  : `${existing.name} + ${depCount} dependency(ies) installed.`
+              );
+            }
+          });
+          return;
+        }
+        const regMatch = registryEntriesRef.current.find((r) =>
+          r.headers.some((h) => matchesLibraryHeader([h], header))
+        );
+        if (regMatch) {
+          void installRegistryEntryInternal(regMatch).then((res) => {
+            if (res.ok) {
+              showToast(
+                stateRef.current.lang === 'ms'
+                  ? `Dipasang dari Registry: ${regMatch.name}${res.installedDeps ? ` (+${res.installedDeps} dependensi)` : ''}`
+                  : `Installed from Registry: ${regMatch.name}`
+              );
+            } else if (res.error) {
+              showToast(res.error);
+            }
+          });
+          return;
+        }
+        const baseName = header.split('/').pop() ?? header;
+        const customLib: ArduinoLibrary = {
+          id: `lib_${header.replace(/[^a-zA-Z0-9]/g, '_')}`,
+          name: baseName.replace(/\.(h|hpp)$/i, ''),
+          version: '1.0.0',
+          author: 'Custom Header',
+          category: 'Other',
+          headers: [header],
+          simStatus: 'STUB',
+          descriptionMs: `Library terpasang untuk #include <${header}>.`,
+          descriptionEn: `Installed library for #include <${header}>.`,
+          installed: true,
+        };
+        setState((s) => ({ ...s, libraries: [...s.libraries, customLib] }));
+      },
+      refreshLibraryRegistryIndex: async () => {
+        const isMs = stateRef.current.lang === 'ms';
+        setRegistryBusy(true);
+        try {
+          const serialBridge = getElectronSerial();
+          if (serialBridge?.libUpdateIndex && (await hasNativeElectronCli())) {
+            void serialBridge.libUpdateIndex();
           }
-          const baseName = header.split('/').pop() ?? header;
-          const customLib: ArduinoLibrary = {
-            id: `lib_${header.replace(/[^a-zA-Z0-9]/g, '_')}`,
-            name: baseName.replace(/\.(h|hpp)$/i, ''),
-            version: '1.0.0',
-            author: 'Custom Header',
-            category: 'Other',
-            headers: [header],
-            simStatus: 'STUB',
-            descriptionMs: `Library terpasang untuk #include <${header}>.`,
-            descriptionEn: `Installed library for #include <${header}>.`,
-            installed: true,
+          const res = await updateOfficialLibraryRegistryIndex();
+          setRegistryEntries(res.entries);
+          setRegistryUpdatedAt(Date.now());
+          showToast(
+            isMs
+              ? `Indeks Registry Arduino rasmi dikemas kini (${res.count.toLocaleString()} library)!`
+              : `Official Arduino Library Registry updated (${res.count.toLocaleString()} libraries)!`
+          );
+        } catch (err) {
+          showToast(
+            err instanceof Error
+              ? err.message
+              : isMs
+              ? 'Gagal mengemas kini indeks Arduino Registry.'
+              : 'Failed to update Arduino Registry index.'
+          );
+        } finally {
+          setRegistryBusy(false);
+        }
+      },
+      installRegistryLibrary: async (entry, version) => {
+        setRegistryBusy(true);
+        try {
+          const res = await installRegistryEntryInternal(entry, version);
+          if (res.ok) {
+            showToast(
+              stateRef.current.lang === 'ms'
+                ? `${entry.name} v${version || entry.latestVersion} dipasang${res.installedDeps ? ` (+${res.installedDeps} dependensi)` : ''}!`
+                : `Installed ${entry.name} v${version || entry.latestVersion}!`
+            );
+          }
+          return { ok: res.ok, error: res.error };
+        } finally {
+          setRegistryBusy(false);
+        }
+      },
+      switchLibraryVersion: async (libId, targetVersion) => {
+        const target = stateRef.current.libraries.find((l) => l.id === libId);
+        if (!target) return { ok: false, error: 'Library tidak ditemui.' };
+        const regMatch = registryEntriesRef.current.find(
+          (r) => r.name.toLowerCase() === target.name.toLowerCase()
+        );
+        if (regMatch && regMatch.releases[targetVersion]) {
+          setRegistryBusy(true);
+          try {
+            const res = await installRegistryEntryInternal(regMatch, targetVersion);
+            return { ok: res.ok, error: res.error };
+          } finally {
+            setRegistryBusy(false);
+          }
+        }
+        const serialBridge = getElectronSerial();
+        if (serialBridge?.libInstall && (await hasNativeElectronCli())) {
+          const cliRes = await serialBridge.libInstall({ name: target.name, version: targetVersion });
+          if (!cliRes.success) {
+            return { ok: false, error: cliRes.stderr || 'Gagal menukar versi melalui arduino-cli.' };
+          }
+        }
+        setState((s) => ({
+          ...s,
+          libraries: s.libraries.map((l) =>
+            l.id === libId ? { ...l, version: targetVersion, installed: true } : l
+          ),
+        }));
+        return { ok: true };
+      },
+      installLibraryFromUrlOrGit: async (url) => {
+        const clean = url.trim();
+        if (!/^https?:\/\//i.test(clean)) {
+          return { ok: false, error: 'Masukkan URL GitHub / .ZIP yang sah (https://...).' };
+        }
+        setRegistryBusy(true);
+        try {
+          const downloaded = await downloadAndParseLibraryFromUrl(clean);
+          const stored = await saveLibraryToStorageFolder(downloaded);
+          const storedLib: ArduinoLibrary = {
+            ...downloaded,
+            folderPath: stored.folderPath || ANDROID_LIBRARIES_PATH,
           };
-          return { ...s, libraries: [...s.libraries, customLib] };
-        }),
+          upsertLibraryIntoState(storedLib);
+          const depCount = await resolveDependenciesForLib(storedLib);
+          const serialBridge = getElectronSerial();
+          if (serialBridge?.libInstallGit && (await hasNativeElectronCli())) {
+            void serialBridge.libInstallGit(clean);
+          }
+          showToast(
+            stateRef.current.lang === 'ms'
+              ? `Library '${storedLib.name}' dipasang dari URL${depCount ? ` (+${depCount} dependensi)` : ''}!`
+              : `Installed '${storedLib.name}' from URL!`
+          );
+          return { ok: true };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          return { ok: false, error: msg };
+        } finally {
+          setRegistryBusy(false);
+        }
+      },
+      installLibraryDependencies: async (libIdOrName) => {
+        const lib = stateRef.current.libraries.find(
+          (l) => l.id === libIdOrName || l.name.toLowerCase() === libIdOrName.toLowerCase()
+        );
+        if (!lib) return 0;
+        setRegistryBusy(true);
+        try {
+          return await resolveDependenciesForLib(lib);
+        } finally {
+          setRegistryBusy(false);
+        }
+      },
+      installAllMissingWithDependencies: async () => {
+        setRegistryBusy(true);
+        let total = 0;
+        try {
+          const report = analyzeLibraryDependenciesAndConflicts({
+            files: stateRef.current.files,
+            libraries: stateRef.current.libraries,
+            board: selectedBoard,
+            registryEntries: registryEntriesRef.current,
+          });
+          for (const hdr of report.missingHeaders) {
+            const localMatch = findLibraryForHeader(hdr, stateRef.current.libraries);
+            if (localMatch) {
+              setState((s) => ({
+                ...s,
+                libraries: s.libraries.map((l) =>
+                  l.id === localMatch.id ? { ...l, installed: true } : l
+                ),
+              }));
+              total += 1 + (await resolveDependenciesForLib(localMatch));
+              continue;
+            }
+            const regMatch = registryEntriesRef.current.find((r) =>
+              r.headers.some((h) => matchesLibraryHeader([h], hdr))
+            );
+            if (regMatch) {
+              const res = await installRegistryEntryInternal(regMatch);
+              if (res.ok) total += 1 + res.installedDeps;
+            }
+          }
+          for (const dep of report.missingDependencies) {
+            if (dep.inLocalDisabledId) {
+              const localLib = stateRef.current.libraries.find((l) => l.id === dep.inLocalDisabledId);
+              if (localLib && !localLib.installed) {
+                setState((s) => ({
+                  ...s,
+                  libraries: s.libraries.map((l) =>
+                    l.id === localLib.id ? { ...l, installed: true } : l
+                  ),
+                }));
+                total += 1 + (await resolveDependenciesForLib(localLib));
+              }
+            } else if (dep.inRegistryName) {
+              const regMatch = registryEntriesRef.current.find(
+                (r) => r.name.toLowerCase() === dep.inRegistryName?.toLowerCase()
+              );
+              if (regMatch) {
+                const res = await installRegistryEntryInternal(regMatch);
+                if (res.ok) total += 1 + res.installedDeps;
+              }
+            }
+          }
+          if (total > 0) {
+            showToast(
+              stateRef.current.lang === 'ms'
+                ? `${total} library & dependensi dipasang automatik.`
+                : `${total} library & dependency item(s) installed automatically.`
+            );
+          }
+          return total;
+        } finally {
+          setRegistryBusy(false);
+        }
+      },
       importLibraryZip: async (file) => {
         try {
           const lib = await parseLibraryZip(file);
@@ -6298,9 +7199,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       },
       runHardwareCompileOnly: async () => {
+        setLastFailureDiagnosis(null);
         const verifyRes = verifyCode();
         if (!verifyRes.success) {
           const errMsg = verifyRes.errors[0]?.message ?? 'Terdapat ralat sintaks dalam kod.';
+          const diag = diagnoseBuildOrUploadFailure(errMsg, { stage: 'COMPILE', fqbn: selectedBoard.fqbn });
+          setLastFailureDiagnosis(diag);
+          pushRecoveryLog('COMPILE', 'ERROR', errMsg);
           setState((s) => ({
             ...s,
             hardware: {
@@ -6314,6 +7219,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
 
+        pushRecoveryLog('VERIFY', 'OK', `Semak sintaks & memori lulus (${verifyRes.flashBytes} B Flash).`);
         setState((s) => ({
           ...s,
           hardware: {
@@ -6334,6 +7240,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
           if (!resp.success && resp.missingCore && (await hasNativeElectronCli())) {
             const neededCore = resp.missingCore;
+            pushRecoveryLog('RECOVERY', 'WARN', `Core ${neededCore} hilang — memasang automatik.`);
             setState((s) => ({
               ...s,
               hardware: {
@@ -6351,6 +7258,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (!coreRes.success) {
               throw new Error(coreRes.stderr || `Gagal memasang core ${neededCore}.`);
             }
+            pushRecoveryLog('RECOVERY', 'FIXED', `Core ${neededCore} siap dipasang.`);
             setState((s) => ({
               ...s,
               hardware: {
@@ -6377,7 +7285,61 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             resp = retry.resp;
             via = retry.via;
           }
+          if (!resp.success && resp.stderr) {
+            const firstDiag = diagnoseBuildOrUploadFailure(resp.stderr, { stage: 'COMPILE', fqbn: selectedBoard.fqbn });
+            if (firstDiag.code === 'CORRUPT_CACHE' && (await hasNativeElectronCli())) {
+              pushRecoveryLog('RECOVERY', 'WARN', 'Cache binaan rosak dikesan — membersih & mencuba compile semula.');
+              await clearBuildCacheViaElectron();
+              const cleanRetry = await compileViaNativeOrBridge(
+                cur.hardware.bridgeUrl,
+                selectedBoard,
+                cur.files,
+                cur.sketchName
+              );
+              resp = cleanRetry.resp;
+              via = cleanRetry.via;
+              if (resp.success) {
+                pushRecoveryLog('RECOVERY', 'FIXED', 'Compile berjaya selepas pembersihan cache automatik.');
+              }
+            }
+          }
           if (!resp.success) {
+            const cliExists = await hasNativeElectronCli();
+            const bridgeOnline = Boolean(cur.hardware.bridgeOnline);
+            if (!cliExists && !bridgeOnline) {
+              const offline = buildOfflineFirmwareArtifacts({
+                board: selectedBoard,
+                files: cur.files,
+                sketchName: cur.sketchName,
+                compileResult: verifyRes,
+              });
+              const offStats = recordBuildCacheStats('SIM', selectedBoard.fqbn, null, cur.files.length, 45);
+              const coreLabel = resolveBoardCoreId(selectedBoard);
+              pushRecoveryLog('FIRMWARE', 'OK', `Firmware luar talian dijana: ${offline.fileName} (${offline.flashBytes} B).`);
+              setState((s) => ({
+                ...s,
+                hardware: {
+                  ...s.hardware,
+                  isBusy: false,
+                  missingCore: null,
+                  compiledHex: offline.hex,
+                  compiledBin: offline.bin,
+                  espFlashOffset: offline.flashOffset,
+                  customFileName: offline.fileName,
+                  buildCacheStats: offStats,
+                  progress: {
+                    phase: 'DONE',
+                    pct: 100,
+                    message: `Compile luar talian (${offline.format}): ${offline.fileName} (${offline.flashBytes} B)`,
+                  },
+                  logs: [
+                    ...s.hardware.logs,
+                    `Compile Luar Talian OK (${coreLabel}) -> ${offline.fileName} (${offline.flashBytes} B). Sedia untuk muat turun atau OTG.`,
+                  ],
+                },
+              }));
+              return;
+            }
             const failStats = resp.cacheStats
               ? recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1)
               : undefined;
@@ -6395,6 +7357,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           const bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
           const cliStats = recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1);
+          pushRecoveryLog('FIRMWARE', 'OK', `Firmware siap: ${resp.fileName ?? 'output'} (${via}).`);
           setState((s) => ({
             ...s,
             hardware: {
@@ -6420,6 +7383,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           void refreshHardwareDiagnostics();
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          const diag = diagnoseBuildOrUploadFailure(msg, { stage: 'COMPILE', fqbn: selectedBoard.fqbn });
+          setLastFailureDiagnosis(diag);
+          pushRecoveryLog('COMPILE', 'ERROR', `${diag.titleMs}: ${msg.slice(0, 140)}`);
           setState((s) => ({
             ...s,
             hardware: {
@@ -6650,6 +7616,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           uploadOk = true;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          const diag = diagnoseBuildOrUploadFailure(msg, { stage: 'UPLOAD', fqbn: selectedBoard.fqbn });
+          setLastFailureDiagnosis(diag);
+          pushRecoveryLog('UPLOAD', 'ERROR', `${diag.titleMs}: ${msg.slice(0, 140)}`);
           setState((s) => ({
             ...s,
             hardware: {
@@ -6660,12 +7629,17 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             },
           }));
         } finally {
+          if (uploadOk) {
+            setLastFailureDiagnosis(null);
+            pushRecoveryLog('UPLOAD', 'OK', `Muat naik berjaya ke ${selectedBoard.name}.`);
+          }
           if (uploadOk && prevMonitor.wasConnected) {
             reconnectMonitorAfterUpload(prevMonitor);
           }
         }
       },
       runVerifyCompileAndUpload: async () => {
+        setLastFailureDiagnosis(null);
         setState((s) => ({
           ...s,
           hardware: {
@@ -6844,38 +7818,66 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               via = retry.via;
             }
             if (!resp.success) {
-              const failStats = resp.cacheStats
-                ? recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1)
-                : undefined;
-              if (resp.missingCore || failStats) {
+              const bridgeOnline = Boolean(cur.hardware.bridgeOnline);
+              if (!nativeCliReady && !bridgeOnline) {
+                const offline = buildOfflineFirmwareArtifacts({
+                  board: selectedBoard,
+                  files: cur.files,
+                  sketchName: cur.sketchName,
+                  compileResult: verifyRes,
+                });
+                hex = offline.hex;
+                bin = offline.bin;
+                offset = offline.flashOffset;
+                const offStats = recordBuildCacheStats('SIM', selectedBoard.fqbn, null, cur.files.length, 45);
                 setState((s) => ({
                   ...s,
                   hardware: {
                     ...s.hardware,
-                    missingCore: resp.missingCore ?? s.hardware.missingCore,
-                    buildCacheStats: failStats ?? s.hardware.buildCacheStats,
+                    compiledHex: hex,
+                    compiledBin: bin,
+                    espFlashOffset: offset,
+                    customFileName: offline.fileName,
+                    buildCacheStats: offStats,
+                    progress: { phase: 'WRITE', pct: 60, message: `3/3 Memuat naik firmware luar talian (${offline.fileName})...` },
+                    logs: [...s.hardware.logs, `[3/3 Upload] Firmware luar talian (${offline.fileName}, ${offline.flashBytes} B) siap.`],
                   },
                 }));
+              } else {
+                const failStats = resp.cacheStats
+                  ? recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1)
+                  : undefined;
+                if (resp.missingCore || failStats) {
+                  setState((s) => ({
+                    ...s,
+                    hardware: {
+                      ...s.hardware,
+                      missingCore: resp.missingCore ?? s.hardware.missingCore,
+                      buildCacheStats: failStats ?? s.hardware.buildCacheStats,
+                    },
+                  }));
+                }
+                throw new Error(resp.stderr || 'Kompilasi gagal.');
               }
-              throw new Error(resp.stderr || 'Kompilasi gagal.');
+            } else {
+              hex = resp.hex ?? null;
+              bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
+              offset = resp.binOffset ?? offset;
+              const compileStats = recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1);
+              setState((s) => ({
+                ...s,
+                hardware: {
+                  ...s.hardware,
+                  compiledHex: hex,
+                  compiledBin: bin,
+                  espFlashOffset: offset,
+                  customFileName: resp.fileName ?? null,
+                  buildCacheStats: compileStats,
+                  progress: { phase: 'WRITE', pct: 60, message: `3/3 Memuat naik firmware (${via === 'ELECTRON_CLI' ? 'arduino-cli' : 'Bridge'})...` },
+                  logs: [...s.hardware.logs, `[3/3 Upload] Firmware siap (${resp.fileName ?? 'hex/bin'}). Menghantar ke board...`],
+                },
+              }));
             }
-            hex = resp.hex ?? null;
-            bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
-            offset = resp.binOffset ?? offset;
-            const compileStats = recordBuildCacheStats('CLI', selectedBoard.fqbn, resp.cacheStats, cur.files.length, 1);
-            setState((s) => ({
-              ...s,
-              hardware: {
-                ...s.hardware,
-                compiledHex: hex,
-                compiledBin: bin,
-                espFlashOffset: offset,
-                customFileName: resp.fileName ?? null,
-                buildCacheStats: compileStats,
-                progress: { phase: 'WRITE', pct: 60, message: `3/3 Memuat naik firmware (${via === 'ELECTRON_CLI' ? 'arduino-cli' : 'Bridge'})...` },
-                logs: [...s.hardware.logs, `[3/3 Upload] Firmware siap (${resp.fileName ?? 'hex/bin'}). Menghantar ke board...`],
-              },
-            }));
           }
 
           if (cur.hardware.firmwareSource === 'BRIDGE_DIRECT' && targetPortPath) {
@@ -6926,6 +7928,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           uploadOk = true;
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          const diag = diagnoseBuildOrUploadFailure(msg, { stage: 'UPLOAD', fqbn: selectedBoard.fqbn });
+          setLastFailureDiagnosis(diag);
+          pushRecoveryLog('UPLOAD', 'ERROR', `${diag.titleMs}: ${msg.slice(0, 140)}`);
           setState((s) => ({
             ...s,
             hardware: {
@@ -6936,6 +7941,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             },
           }));
         } finally {
+          if (uploadOk) {
+            setLastFailureDiagnosis(null);
+            pushRecoveryLog('UPLOAD', 'OK', `Semak + Compile + Upload selesai untuk ${selectedBoard.name}.`);
+          }
           if (uploadOk && prevMonitor.wasConnected) {
             reconnectMonitorAfterUpload(prevMonitor);
           }
@@ -7013,11 +8022,21 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           blob = new Blob([new Uint8Array(hw.compiledBin)], { type: 'application/octet-stream' });
           name = `${baseName}.bin`;
+        } else if (hw.compiledHex && hw.customFileName?.toLowerCase().endsWith('.hex')) {
+          blob = new Blob([hw.compiledHex], { type: 'text/plain' });
+          name = `${baseName}.hex`;
         } else if (hw.compiledBin) {
           const isRp = selectedBoard.family === 'rp2040' || selectedBoard.id.includes('pico');
-          const bytes = isRp ? buildRp2040Uf2(hw.compiledBin) : hw.compiledBin;
+          const alreadyUf2 =
+            (hw.compiledBin.length >= 4 &&
+              hw.compiledBin[0] === 0x55 &&
+              hw.compiledBin[1] === 0x46 &&
+              hw.compiledBin[2] === 0x32 &&
+              hw.compiledBin[3] === 0x0a) ||
+            Boolean(hw.customFileName?.toLowerCase().endsWith('.uf2'));
+          const bytes = isRp && !alreadyUf2 ? buildRp2040Uf2(hw.compiledBin) : hw.compiledBin;
           blob = new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' });
-          name = isRp ? `${baseName}.uf2` : `${baseName}.bin`;
+          name = isRp || alreadyUf2 ? `${baseName}.uf2` : `${baseName}.bin`;
         } else {
           const hexText = hw.compiledHex || getDiagnosticBlinkHex(selectedBoard);
           blob = new Blob([hexText], { type: 'text/plain' });
@@ -7032,6 +8051,420 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         showToast(isMs ? `Memuat turun ${name}` : `Downloading ${name}`);
       },
 
+      smartAudit,
+      detectedHardwareProfile,
+      validationReport,
+      lastFailureDiagnosis,
+      codeBackups,
+      lastAutoRepairReport,
+      buildRecoveryLogs,
+      autoRepairBusy,
+
+      runSmartAuditAndCompile: () => {
+        const cur = stateRef.current;
+        const res = verifyCode();
+        const audit = runSmartCompileAudit({
+          files: cur.files,
+          board: selectedBoard,
+          boards: cur.boards,
+          libraries: cur.libraries,
+          registryEntries: registryEntriesRef.current,
+          lang: cur.lang,
+        });
+        pushRecoveryLog(
+          'VERIFY',
+          audit.errorCount === 0 ? 'OK' : 'WARN',
+          `Smart Audit (${selectedBoard.name}): ${audit.errorCount} ralat, ${audit.warningCount} amaran, Flash ${res.flashBytes} B.`
+        );
+        void refreshHardwareDiagnostics();
+        return audit;
+      },
+
+      runAutoRepairLoop: async () => {
+        setAutoRepairBusy(true);
+        try {
+          const cur = stateRef.current;
+          const res = await runIterativeAutoRepairAndVerify({
+            initialFiles: cur.files,
+            board: selectedBoard,
+            boards: cur.boards,
+            libraries: cur.libraries,
+            registryEntries: registryEntriesRef.current,
+            lang: cur.lang,
+            onInstallHeaderOrDep: async ({ missingHeader, libName }) => {
+              const latestLibs = stateRef.current.libraries;
+              const match = missingHeader
+                ? findLibraryForHeader(missingHeader, latestLibs)
+                : latestLibs.find((l) => l.name.toLowerCase() === (libName || '').toLowerCase());
+              if (match) {
+                const updated = latestLibs.map((l) =>
+                  l.id === match.id ? { ...l, installed: true } : l
+                );
+                setState((s) => ({ ...s, libraries: updated }));
+                await resolveDependenciesForLib(match);
+                return { installedName: match.name, updatedLibraries: stateRef.current.libraries };
+              }
+              const regMatch = registryEntriesRef.current.find(
+                (r) =>
+                  (missingHeader && r.headers.some((h) => matchesLibraryHeader([h], missingHeader))) ||
+                  (libName && r.name.toLowerCase() === libName.toLowerCase())
+              );
+              if (regMatch) {
+                const installRes = await installRegistryEntryInternal(regMatch);
+                if (installRes.ok) {
+                  return { installedName: regMatch.name, updatedLibraries: stateRef.current.libraries };
+                }
+              }
+              return { installedName: null, updatedLibraries: stateRef.current.libraries };
+            },
+          });
+
+          if (res.backup) {
+            setCodeBackups((prev) => [res.backup!, ...prev].slice(0, 5));
+          }
+          const filesChanged = res.finalFiles.some(
+            (f, idx) => f.content !== cur.files[idx]?.content
+          );
+          if (filesChanged) {
+            setState((s) => ({
+              ...s,
+              files: res.finalFiles,
+              compileResult: res.finalAudit.compileResult,
+              hasUnsaved: true,
+            }));
+          } else {
+            setState((s) => ({
+              ...s,
+              compileResult: res.finalAudit.compileResult,
+            }));
+          }
+
+          setLastAutoRepairReport(res.report);
+          for (const line of res.report.stepLogs) {
+            pushRecoveryLog(
+              'RECOVERY',
+              res.report.verifiedClean ? 'FIXED' : 'WARN',
+              line
+            );
+          }
+
+          const isMs = cur.lang === 'ms';
+          if (res.report.verifiedClean) {
+            showToast(
+              isMs
+                ? `Auto Repair selesai (${res.report.repairedCount} pembaikan, backup disimpan) & verifikasi lulus!`
+                : `Auto Repair complete (${res.report.repairedCount} fixes, backup saved) & verified clean!`
+            );
+          } else if (res.report.userActionRequired.length > 0) {
+            showToast(
+              isMs
+                ? `${res.report.repairedCount} isu dibaiki. ${res.report.userActionRequired.length} isu perlukan tindakan/pengesahan anda.`
+                : `${res.report.repairedCount} fixed. ${res.report.userActionRequired.length} issue(s) need your confirmation.`
+            );
+          }
+          return res.report;
+        } finally {
+          setAutoRepairBusy(false);
+        }
+      },
+
+      applySingleSmartFix: async (item, allowLogicChange = false) => {
+        const cur = stateRef.current;
+        const isMs = cur.lang === 'ms';
+
+        if (item.actionType === 'INSTALL_LIBRARY') {
+          if (item.missingHeader) {
+            const existing = findLibraryForHeader(item.missingHeader, cur.libraries);
+            if (existing) {
+              setState((s) => ({
+                ...s,
+                libraries: s.libraries.map((l) =>
+                  l.id === existing.id ? { ...l, installed: true } : l
+                ),
+              }));
+              await resolveDependenciesForLib(existing);
+            } else {
+              const regMatch = registryEntriesRef.current.find((r) =>
+                r.headers.some((h) => matchesLibraryHeader([h], item.missingHeader!))
+              );
+              if (regMatch) {
+                await installRegistryEntryInternal(regMatch);
+              }
+            }
+            pushRecoveryLog('DEPS', 'FIXED', `Dipasang library untuk ${item.missingHeader}.`);
+            verifyCode();
+            return true;
+          }
+          await resolveDependenciesForLib(
+            cur.libraries.find((l) => l.name.toLowerCase() === (item.suggestedLibName || '').toLowerCase()) ??
+              cur.libraries[0]
+          );
+          verifyCode();
+          return true;
+        }
+
+        if (item.actionType === 'SWITCH_BOARD' && item.targetBoardId) {
+          const targetBoard = cur.boards.find((b) => b.id === item.targetBoardId);
+          if (targetBoard) {
+            setState((s) => ({
+              ...s,
+              selectedBoardId: targetBoard.id,
+              hasUnsaved: true,
+            }));
+            pushRecoveryLog('VERIFY', 'FIXED', `Board ditukar kepada ${targetBoard.name}.`);
+            showToast(
+              isMs ? `Board ditukar kepada ${targetBoard.name}.` : `Switched board to ${targetBoard.name}.`
+            );
+            return true;
+          }
+        }
+
+        if (item.actionType === 'CLEAR_CACHE_RETRY') {
+          await clearBuildCacheViaElectron();
+          pushRecoveryLog('RECOVERY', 'FIXED', 'Cache binaan dibersihkan.');
+          verifyCode();
+          return true;
+        }
+
+        if (item.actionType === 'INSTALL_CORE') {
+          const coreId = resolveBoardCoreId(selectedBoard);
+          await installBoardCoreViaElectron(coreId);
+          void refreshHardwareDiagnostics();
+          return true;
+        }
+
+        if (item.actionType === 'REPAIR_CIRCUIT') {
+          setState((s) => {
+            const repaired = s.components.map((c) => ({
+              ...c,
+              runtimeState: { ...c.runtimeState, damaged: false, overheated: false, faultReason: null, temperatureC: 25 },
+            }));
+            const nl = solveCircuitNetlist(selectedBoard, repaired, s.definitions, s.wires, s.pinStates);
+            return { ...s, components: repaired, netlist: nl };
+          });
+          pushRecoveryLog('VALIDATE', 'FIXED', 'Komponen litar dipulihkan dan disejukkan.');
+          return true;
+        }
+
+        if (item.autoFix) {
+          if (item.requiresLogicApproval && !allowLogicChange) {
+            showToast(
+              isMs
+                ? 'Pembaikan ini mengubah logik program — sahkan dengan butang Sahkan Ubah Logik.'
+                : 'This fix alters program logic — confirm explicitly to apply.'
+            );
+            return false;
+          }
+          const backup = createCodeSnapshotBackup(
+            cur.files,
+            `Backup sebelum baiki ${item.file}:${item.line}`,
+            `Backup before fixing ${item.file}:${item.line}`
+          );
+          const nextFiles = applySmartAutoFixToFiles(cur.files, item.autoFix);
+          if (!allowLogicChange) {
+            const guard = verifyLogicPreservation({
+              beforeFiles: cur.files,
+              afterFiles: nextFiles,
+              board: selectedBoard,
+              libraries: cur.libraries,
+            });
+            if (!guard.preserved) {
+              showToast(isMs ? guard.reasonMs : guard.reasonEn);
+              return false;
+            }
+          }
+          setCodeBackups((prev) => [backup, ...prev].slice(0, 5));
+          const compiled = compileArduinoSketch(nextFiles, selectedBoard, cur.libraries);
+          setState((s) => ({
+            ...s,
+            files: nextFiles,
+            compileResult: compiled,
+            hasUnsaved: true,
+          }));
+          pushRecoveryLog('RECOVERY', 'FIXED', `Dibaiki ${item.file}:${item.line} (${item.titleMs}).`);
+          showToast(isMs ? `Dibaiki + backup asal disimpan.` : `Applied fix + backup saved.`);
+          return true;
+        }
+
+        return false;
+      },
+
+      restoreCodeBackup: (backupId) => {
+        const cur = stateRef.current;
+        const target = backupId
+          ? codeBackups.find((b) => b.id === backupId)
+          : codeBackups[0];
+        if (!target) return false;
+        const compiled = compileArduinoSketch(target.files, selectedBoard, cur.libraries);
+        setState((s) => ({
+          ...s,
+          files: target.files.map((f) => ({ ...f })),
+          compileResult: compiled,
+          hasUnsaved: true,
+        }));
+        pushRecoveryLog('RECOVERY', 'OK', `Kod dipulihkan dari backup (${new Date(target.createdAt).toLocaleTimeString()}).`);
+        showToast(
+          cur.lang === 'ms'
+            ? 'Kod asal berjaya dipulihkan daripada backup!'
+            : 'Original code restored from backup!'
+        );
+        return true;
+      },
+
+      applyDetectedHardwareProfile: () => {
+        const cur = stateRef.current;
+        const profile = detectedHardwareProfile;
+        const targetBoard = cur.boards.find((b) => b.id === profile.boardId) ?? selectedBoard;
+        const { nl, updatedComps } = recomputeStaticNetlist(
+          targetBoard,
+          cur.components,
+          cur.definitions,
+          cur.wires,
+          cur.pinStates
+        );
+        setState((s) => ({
+          ...s,
+          selectedBoardId: targetBoard.id,
+          components: updatedComps,
+          netlist: nl,
+          hardware: {
+            ...s.hardware,
+            uploadBaud: profile.recommendedBaud,
+            espFlashOffset: profile.espFlashOffset,
+            bridgePort: profile.portPath || s.hardware.bridgePort,
+          },
+        }));
+        pushRecoveryLog(
+          'VALIDATE',
+          'FIXED',
+          `Profil auto-detect digunakan: ${targetBoard.name} (${profile.uploadProtocol} @ ${profile.recommendedBaud} baud).`
+        );
+        showToast(
+          cur.lang === 'ms'
+            ? `Profil hardware digunakan: ${targetBoard.name} @ ${profile.recommendedBaud} baud`
+            : `Applied hardware profile: ${targetBoard.name} @ ${profile.recommendedBaud} baud`
+        );
+      },
+
+      runBuildRecoveryAndRetry: async (target = 'compile') => {
+        const diag = lastFailureDiagnosis;
+        pushRecoveryLog('RECOVERY', 'WARN', `Memulakan Build Recovery (${diag?.code ?? 'CLEAN_RETRY'})...`);
+
+        if (diag?.code === 'MISSING_CORE' || diag?.recoveryAction === 'INSTALL_CORE_RETRY') {
+          const core = diag.missingCore || resolveBoardCoreId(selectedBoard);
+          await installBoardCoreViaElectron(core);
+        } else if (diag?.code === 'MISSING_HEADER' || diag?.code === 'SYNTAX_ERROR') {
+          // Run full iterative repair + dependency resolution first
+          const latest = await runIterativeAutoRepairAndVerify({
+            initialFiles: stateRef.current.files,
+            board: selectedBoard,
+            boards: stateRef.current.boards,
+            libraries: stateRef.current.libraries,
+            registryEntries: registryEntriesRef.current,
+            lang: stateRef.current.lang,
+          });
+          if (latest.backup) {
+            setCodeBackups((prev) => [latest.backup!, ...prev].slice(0, 5));
+          }
+          setState((s) => ({ ...s, files: latest.finalFiles, compileResult: latest.finalAudit.compileResult }));
+        } else if (diag?.code === 'ESP_SYNC_TIMEOUT' || diag?.code === 'AVR_STK500_SYNC') {
+          // Lower baud rate for noisy CH340/USB-UART clones before retrying upload
+          const fallbackBaud =
+            selectedBoard.id === 'nano' ? 57600 : 115200;
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              uploadBaud: fallbackBaud,
+              logs: [...s.hardware.logs, `[Build Recovery] Menurunkan baud kepada ${fallbackBaud} sebelum cuba semula...`],
+            },
+          }));
+        }
+
+        // Always clear stale compile cache before retry
+        await clearBuildCacheViaElectron();
+        verifyCacheRef.current = {
+          boardId: '',
+          libsKey: '',
+          fileHashes: {},
+          fullKey: '',
+          result: null,
+        };
+        setLastFailureDiagnosis(null);
+
+        if (target === 'upload') {
+          await refreshHardwareDiagnostics();
+          // Re-verify & retry compile/upload via bridge/native path
+          const cur = stateRef.current;
+          const selectedBrief = cur.hardware.usbDevices.find((d) => d.id === cur.hardware.selectedUsbPortId);
+          const targetPortPath = selectedBrief?.portPath || cur.hardware.bridgePort;
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: true,
+              progress: { phase: 'CONNECTING', pct: 40, message: `Build Recovery: Mencuba semula muat naik (${targetPortPath})...` },
+              logs: [...s.hardware.logs, `[Build Recovery] Mencuba semula muat naik...`],
+            },
+          }));
+          try {
+            const { resp } = await uploadViaNativeOrBridge(
+              cur.hardware.bridgeUrl,
+              selectedBoard,
+              cur.files,
+              targetPortPath,
+              cur.sketchName
+            );
+            if (!resp.success) throw new Error(resp.stderr || 'Retry muat naik gagal.');
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                isBusy: false,
+                progress: { phase: 'DONE', pct: 100, message: `Build Recovery berjaya! Dimuat naik ke ${targetPortPath}.` },
+                logs: [...s.hardware.logs, `[Build Recovery OK] ${resp.stdout || targetPortPath}`],
+              },
+            }));
+            pushRecoveryLog('UPLOAD', 'FIXED', `Build Recovery + Upload berjaya ke ${targetPortPath}.`);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            setLastFailureDiagnosis(diagnoseBuildOrUploadFailure(msg, { stage: 'UPLOAD', fqbn: selectedBoard.fqbn, port: targetPortPath }));
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                isBusy: false,
+                progress: { phase: 'ERROR', pct: 0, message: msg },
+                logs: [...s.hardware.logs, `[Build Recovery ERR] ${msg}`],
+              },
+            }));
+          }
+          return;
+        }
+
+        // Compile retry
+        const verifyRes = verifyCode();
+        setState((s) => ({
+          ...s,
+          hardware: {
+            ...s.hardware,
+            verifySnapshot: verifyRes.success ? `OK (${verifyRes.flashBytes} B)` : `${verifyRes.errors.length} error(s)`,
+            progress: verifyRes.success
+              ? { phase: 'DONE', pct: 100, message: `Build Recovery: Cache dibersih & kompilasi berjaya (${verifyRes.flashBytes} B).` }
+              : { phase: 'ERROR', pct: 0, message: verifyRes.errors[0]?.message || 'Semak gagal.' },
+          },
+        }));
+        pushRecoveryLog(
+          'COMPILE',
+          verifyRes.success ? 'FIXED' : 'ERROR',
+          verifyRes.success
+            ? `Build Recovery berjaya (${verifyRes.flashBytes} B).`
+            : `Build Recovery mendapati ralat baki: ${verifyRes.errors[0]?.message || ''}`
+        );
+      },
+
+      clearFailureDiagnosis: () => setLastFailureDiagnosis(null),
+
       clearStatusMessage,
     }),
     [
@@ -7039,6 +8472,20 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       storageFolderLinked,
       selectedBoard,
       codeAnalysis,
+      boardPackages,
+      boardIndexUpdatedAt,
+      registryEntries,
+      registryUpdatedAt,
+      registryBusy,
+      dependencyReport,
+      smartAudit,
+      detectedHardwareProfile,
+      validationReport,
+      lastFailureDiagnosis,
+      codeBackups,
+      lastAutoRepairReport,
+      buildRecoveryLogs,
+      autoRepairBusy,
       t,
       verifyCode,
       runSimulator,
@@ -7054,6 +8501,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       applyPendingAction,
       scanUsbPorts,
       refreshHardwareDiagnostics,
+      pushRecoveryLog,
       showToast,
       appendSerialLine,
       openUsbSerialMonitorConnection,
@@ -7062,6 +8510,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       reconnectMonitorAfterUpload,
       handleWirelessEvent,
       recomputeStaticNetlist,
+      upsertLibraryIntoState,
+      installRegistryEntryInternal,
+      resolveDependenciesForLib,
     ]
   );
 

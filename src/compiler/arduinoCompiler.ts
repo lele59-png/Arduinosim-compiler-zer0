@@ -166,10 +166,27 @@ const BASE_TYPES = new Set([
   'File',
   'TinyGPSPlus',
   'Encoder',
+  'Stepper',
+  'AccelStepper',
+  'PID',
+  'ESP32Servo',
+  'Adafruit_BMP280',
+  'Adafruit_SHT31',
+  'Adafruit_VL53L0X',
+  'HX711',
+  'Preferences',
+  'EEPROMClass',
+  'Adafruit_PN532',
+  'MCP_CAN',
+  'Audio',
+  'TwoWire',
+  'SPIClass',
+  'SPISettings',
 ]);
 
 const CORE_BUILTIN_HEADERS = new Set([
   'arduino.h',
+  'arch.h',
   'stdint.h',
   'stdbool.h',
   'stddef.h',
@@ -177,11 +194,36 @@ const CORE_BUILTIN_HEADERS = new Set([
   'string.h',
   'stdlib.h',
   'stdio.h',
+  'inttypes.h',
+  'ctype.h',
+  'limits.h',
+  'float.h',
+  'pgmspace.h',
+  'pins_arduino.h',
+  'eeprom.h',
+  'fs.h',
+  'spiffs.h',
+  'littlefs.h',
+  'preferences.h',
+  'esp.h',
+  'wificlient.h',
+  'wifiserver.h',
+  'ticker.h',
+  'functionalinterrupt.h',
   'avr/pgmspace.h',
   'avr/io.h',
   'avr/interrupt.h',
+  'avr/wdt.h',
+  'avr/sleep.h',
+  'util/delay.h',
   'esp_wifi.h',
   'esp_system.h',
+  'esp_err.h',
+  'esp_log.h',
+  'esp_camera.h',
+  'driver/i2s.h',
+  'freertos/freertos.h',
+  'freertos/task.h',
 ]);
 
 const MULTI_CHAR_OPS = [
@@ -1988,14 +2030,34 @@ export function compileArduinoSketch(
               missingHeader: inc.header,
               message: `Library '${matchedLib.name}' (${inc.header}) belum dipasang.`,
             });
-          } else if (matchedLib.simStatus === 'UNSUPPORTED') {
-            warnings.push({
-              severity: 'warning',
-              file: file.name,
-              line: inc.line,
-              column: 1,
-              message: `Library '${matchedLib.name}' disokong untuk papan asal sahaja (stub dalam simulator).`,
-            });
+          } else {
+            if (matchedLib.architectures && matchedLib.architectures.length > 0 && !matchedLib.architectures.includes('*')) {
+              const bArch = (board.fqbn.split(':')[1] || board.family || 'avr').toLowerCase();
+              const okArch = matchedLib.architectures.some((a) => {
+                const low = a.toLowerCase();
+                return low === '*' || low === bArch || (bArch === 'renesas_uno' && low === 'renesas');
+              });
+              if (!okArch) {
+                warnings.push({
+                  severity: 'warning',
+                  file: file.name,
+                  line: inc.line,
+                  column: 1,
+                  message: `Seni bina library '${matchedLib.name}' (${matchedLib.architectures.join(', ')}) mungkin tidak serasi dengan ${board.name} (${bArch}).`,
+                });
+              }
+            }
+            if (matchedLib.simStatus === 'UNSUPPORTED') {
+              warnings.push({
+                severity: 'warning',
+                file: file.name,
+                line: inc.line,
+                column: 1,
+                message:
+                  matchedLib.hardwareNoteMs ||
+                  `Library '${matchedLib.name}' memerlukan perkakasan fizikal sebenar atau arduino-cli pada PC.`,
+              });
+            }
           }
           if (matchedLib.installed && matchedLib.files && matchedLib.files.length > 0 && !seenLibIds.has(matchedLib.id)) {
             seenLibIds.add(matchedLib.id);
@@ -2129,6 +2191,58 @@ export function compileArduinoSketch(
         }
       }
     });
+    // Check ESP32 flash-SPI / strapping pins & AVR out-of-range pins
+    const esp32ClassicFlashPins = new Set(['6', '7', '8', '9', '10', '11']);
+    const validBoardPinSet = new Set([
+      ...board.digitalPins,
+      ...board.analogPins,
+      ...board.pwmPins,
+      ...board.dacPins,
+      board.ledBuiltin,
+    ]);
+    walkAst(combinedProgram, (node) => {
+      if (node.kind === 'Call' && node.callee.kind === 'Identifier') {
+        const fn = node.callee.name;
+        const arg0 = node.args[0];
+        if (
+          (fn === 'pinMode' || fn === 'digitalWrite' || fn === 'digitalRead' || fn === 'analogWrite' || fn === 'tone') &&
+          arg0?.kind === 'Literal'
+        ) {
+          const pinTok = String(arg0.value).trim();
+          if (/^\d+$/.test(pinTok) || /^A\d+$/.test(pinTok)) {
+            if (!validBoardPinSet.has(pinTok) && board.family !== 'other') {
+              warnings.push({
+                severity: 'warning',
+                file: mainFile,
+                line: node.line,
+                column: 1,
+                message: `Pin '${pinTok}' mungkin tiada pada ${board.name} (julat digital: ${board.digitalPins[0]}..${board.digitalPins[board.digitalPins.length - 1]}).`,
+              });
+            }
+            if (board.id === 'esp32' || board.id === 'esp32_wroom_32' || board.id === 'esp32_wrover') {
+              if (esp32ClassicFlashPins.has(pinTok)) {
+                errors.push({
+                  severity: 'error',
+                  file: mainFile,
+                  line: node.line,
+                  column: 1,
+                  message: `ESP32 GPIO${pinTok} disambungkan ke memori SPI Flash dalaman — dilarang digunakan sebagai I/O (${fn}).`,
+                });
+              }
+            }
+            if (fn === 'analogWrite' && board.family === 'avr' && board.pwmPins.length > 0 && !board.pwmPins.includes(pinTok)) {
+              warnings.push({
+                severity: 'warning',
+                file: mainFile,
+                line: node.line,
+                column: 1,
+                message: `Pin ${pinTok} pada ${board.name} bukan pin PWM perkakasan (pin PWM sah: ${board.pwmPins.join(', ')}).`,
+              });
+            }
+          }
+        }
+      }
+    });
   }
 
   const combinedAst: Extract<ASTNode, { kind: 'Program' }> = {
@@ -2136,6 +2250,54 @@ export function compileArduinoSketch(
     body: programBodies,
     line: 1,
   };
+
+  // Estimate static arrays, global vars, and non-PROGMEM string literals accurately
+  let arraySramBytes = 0;
+  let globalVarCount = 0;
+  let progmemDataBytes = 0;
+  const wordSize = board.family === 'avr' ? 2 : 4;
+  const typeSizeBytes = (dt: string): number => {
+    const low = dt.toLowerCase();
+    if (/(uint8_t|int8_t|char|byte|bool|boolean)/.test(low)) return 1;
+    if (/(uint16_t|int16_t|short|word)/.test(low)) return 2;
+    if (/(uint64_t|int64_t|long long)/.test(low)) return 8;
+    if (/(uint32_t|int32_t|float|double|long)/.test(low)) return 4;
+    if (/\bint\b/.test(low)) return wordSize;
+    if (/string/.test(low)) return board.family === 'avr' ? 6 : 16;
+    return wordSize;
+  };
+  walkAst(combinedAst, (node) => {
+    if (node.kind === 'VarDecl') {
+      globalVarCount += 1;
+      if (node.isArray) {
+        let count = node.arrayElements?.length ?? 0;
+        if (node.arraySize?.kind === 'Literal' && typeof node.arraySize.value === 'number') {
+          count = Math.max(count, node.arraySize.value);
+        }
+        if (count > 0) {
+          const bytes = count * typeSizeBytes(node.dataType);
+          if (/PROGMEM/i.test(node.dataType)) {
+            progmemDataBytes += bytes;
+          } else {
+            arraySramBytes += bytes;
+          }
+        }
+      }
+    }
+  });
+
+  const combinedText = files.map((f) => f.content).join('\n');
+  let literalSramBytes = 0;
+  if (board.family === 'avr') {
+    for (const m of combinedText.matchAll(/"([^"\n\\]|\\.)*"/g)) {
+      const idx = m.index ?? 0;
+      const before = combinedText.slice(Math.max(0, idx - 6), idx);
+      if (/F\s*\(\s*$/.test(before) || /#\s*include/.test(combinedText.slice(Math.max(0, idx - 24), idx))) {
+        continue;
+      }
+      literalSramBytes += Math.max(2, m[0].length - 1);
+    }
+  }
 
   const totalChars = files.reduce((sum, f) => sum + f.content.length, 0);
   const baseOverhead =
@@ -2146,14 +2308,50 @@ export function compileArduinoSketch(
       : board.family === 'other'
       ? 14200
       : 1080;
-  const codeSize = Math.round(totalChars * 2.4 + programBodies.length * 44);
+  const codeSize = Math.round(totalChars * 2.4 + programBodies.length * 44) + progmemDataBytes + literalSramBytes;
   const flashMaxBytes = board.flashKB * 1024;
-  const flashBytes = Math.min(flashMaxBytes, baseOverhead + codeSize);
+  const flashBytes = baseOverhead + codeSize;
 
   const baseSram = board.family === 'esp32' ? 28400 : 188;
-  const varCount = programBodies.filter((n) => n.kind === 'VarDecl').length;
   const sramMaxBytes = board.sramKB * 1024;
-  const sramBytes = Math.min(sramMaxBytes, baseSram + varCount * 18 + allIncludes.length * 24);
+  const sramBytes = baseSram + globalVarCount * 16 + allIncludes.length * 24 + arraySramBytes + literalSramBytes;
+
+  const mainFileForMem = files[0]?.name ?? 'sketch.ino';
+  if (flashBytes > flashMaxBytes) {
+    errors.push({
+      severity: 'error',
+      file: mainFileForMem,
+      line: 1,
+      column: 1,
+      message: `Flash Overflow: Saiz kod (${flashBytes} B) melebihi kapasiti Flash ${board.name} (${flashMaxBytes} B). Kurangkan library/saiz tatasusunan atau tukar board berkapasiti lebih besar.`,
+    });
+  } else if (flashBytes >= flashMaxBytes * 0.88) {
+    warnings.push({
+      severity: 'warning',
+      file: mainFileForMem,
+      line: 1,
+      column: 1,
+      message: `Memori Flash hampir penuh (${Math.round((flashBytes / Math.max(1, flashMaxBytes)) * 100)}%: ${flashBytes}/${flashMaxBytes} B).`,
+    });
+  }
+
+  if (sramBytes > sramMaxBytes) {
+    errors.push({
+      severity: 'error',
+      file: mainFileForMem,
+      line: 1,
+      column: 1,
+      message: `SRAM / RAM Overflow: Penggunaan pemboleh ubah statik & rentetan (${sramBytes} B) melebihi RAM ${board.name} (${sramMaxBytes} B). Gunakan F("...") untuk teks atau kecilkan saiz array.`,
+    });
+  } else if (sramBytes >= sramMaxBytes * 0.85) {
+    warnings.push({
+      severity: 'warning',
+      file: mainFileForMem,
+      line: 1,
+      column: 1,
+      message: `SRAM / RAM hampir penuh (${Math.round((sramBytes / Math.max(1, sramMaxBytes)) * 100)}%: ${sramBytes}/${sramMaxBytes} B) — risiko ketidakstabilan masa jalan.`,
+    });
+  }
 
   const programPayload: CompiledProgramPayload = {
     ast: combinedAst,
@@ -2982,6 +3180,58 @@ export function analyzeSymbolAndSyntaxDiagnostics(
                   }
                 : undefined,
           });
+        }
+
+        // Check common Arduino C++ API case typos (pinmode, digitalwrite, Serial.printline, etc.)
+        if (!isPy) {
+          const apiTypoRe =
+            /\b(pinmode|digitalwrite|digitalread|analogread|analogwrite|delaymicroseconds|serial\.begin|serial\.print|serial\.println|Serial\.printline)\b/;
+          const typoMatch = codeOnly.match(apiTypoRe);
+          if (typoMatch) {
+            const bad = typoMatch[1];
+            const replacements: Record<string, string> = {
+              pinmode: 'pinMode',
+              digitalwrite: 'digitalWrite',
+              digitalread: 'digitalRead',
+              analogread: 'analogRead',
+              analogwrite: 'analogWrite',
+              delaymicroseconds: 'delayMicroseconds',
+              'serial.begin': 'Serial.begin',
+              'serial.print': 'Serial.print',
+              'serial.println': 'Serial.println',
+              'Serial.printline': 'Serial.println',
+            };
+            const good = replacements[bad] ?? bad;
+            const fixedTypoLine = replaceOutsideStringsAndComments(raw, (seg) =>
+              seg.replace(new RegExp(`\\b${bad.replace('.', '\\.')}\\b`, 'g'), good)
+            );
+            if (fixedTypoLine !== raw) {
+              pushUnique({
+                id: `sym_apitypo_${file.name}_${lineNum}_${bad}`,
+                category: 'SYMBOL',
+                severity: 'error',
+                file: file.name,
+                line: lineNum,
+                column: (typoMatch.index ?? 0) + 1,
+                title: isMs ? `Ejaan API Arduino '${bad}' Salah` : `Misspelled Arduino API '${bad}'`,
+                message: isMs
+                  ? `C++ peka huruf besar/kecil: '${bad}' seharusnya '${good}'.`
+                  : `C++ is case-sensitive: '${bad}' should be '${good}'.`,
+                exampleFix: `${good}(...);`,
+                autoFix: {
+                  id: `fix_apitypo_${file.name}_${lineNum}_${bad}`,
+                  title: isMs ? `Tukar '${bad}' → '${good}'` : `Fix '${bad}' → '${good}'`,
+                  description: isMs
+                    ? `Membetulkan ejaan huruf besar/kecil '${bad}' kepada '${good}'.`
+                    : `Corrects identifier casing from '${bad}' to '${good}'.`,
+                  targetLine: lineNum,
+                  replacementLine: fixedTypoLine,
+                  previewBefore: raw.trim(),
+                  previewAfter: fixedTypoLine.trim(),
+                },
+              });
+            }
+          }
         }
 
         // Track brackets {}, (), [] (skip preprocessor lines)

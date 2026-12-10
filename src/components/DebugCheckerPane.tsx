@@ -29,6 +29,9 @@ export const DebugCheckerPane: React.FC = () => {
     jumpToCodeLine,
     repairComponent,
     repairAllDamagedComponents,
+    validationReport,
+    selectBoard,
+    runAutoRepairLoop,
   } = useIde();
 
   const isMs = state.lang === 'ms';
@@ -318,6 +321,89 @@ export const DebugCheckerPane: React.FC = () => {
             })}
           </div>
         )}
+      </div>
+
+      {/* Hardware Validation & Simulator Validation */}
+      <div className="rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)]/70 p-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-semibold">
+            <ShieldCheck
+              className={`w-4 h-4 ${
+                validationReport.hardwareReady && validationReport.simulatorReady
+                  ? 'text-emerald-500'
+                  : 'text-amber-500'
+              }`}
+            />
+            <span>
+              {isMs
+                ? 'Validasi Hardware & Simulator Sebenar'
+                : 'Hardware & Simulator Validation'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[10.5px] font-mono-code">
+            <span
+              className={`px-2 py-0.5 rounded font-semibold ${
+                validationReport.simulatorReady
+                  ? 'bg-emerald-500/15 text-emerald-500'
+                  : 'bg-rose-500/15 text-rose-400'
+              }`}
+            >
+              SIM: {validationReport.simPassCount}✓ / {validationReport.simWarnCount}! / {validationReport.simErrorCount}✗
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded font-semibold ${
+                validationReport.hardwareReady
+                  ? 'bg-emerald-500/15 text-emerald-500'
+                  : 'bg-rose-500/15 text-rose-400'
+              }`}
+            >
+              HW: {validationReport.hardwarePassCount}✓ / {validationReport.hardwareWarnCount}! / {validationReport.hardwareErrorCount}✗
+            </span>
+            {(!validationReport.hardwareReady || !validationReport.simulatorReady) && (
+              <button
+                type="button"
+                onClick={() => void runAutoRepairLoop()}
+                className="px-2 py-0.5 rounded bg-teal-600 hover:bg-teal-500 text-white font-semibold cursor-pointer"
+              >
+                {isMs ? 'Auto Repair' : 'Auto Repair'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          {validationReport.items.map((chk) => (
+            <div
+              key={chk.id}
+              className={`p-2 rounded-md border flex items-start justify-between gap-2 text-[11px] ${
+                chk.severity === 'error'
+                  ? 'bg-rose-500/10 border-rose-500/35 text-rose-400'
+                  : chk.severity === 'warning'
+                  ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
+                  : 'bg-emerald-500/8 border-emerald-500/25 text-emerald-400'
+              }`}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <span className="font-mono-code text-[10px] px-1 rounded bg-black/20">
+                    {chk.domain}
+                  </span>
+                  <span>{isMs ? chk.titleMs : chk.titleEn}</span>
+                </div>
+                <div className="opacity-90 mt-0.5">{isMs ? chk.detailMs : chk.detailEn}</div>
+              </div>
+              {chk.boardIdSuggestion && (
+                <button
+                  type="button"
+                  onClick={() => selectBoard(chk.boardIdSuggestion!)}
+                  className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] font-semibold shrink-0 cursor-pointer"
+                >
+                  {isMs ? 'Tukar Board' : 'Switch Board'}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );
