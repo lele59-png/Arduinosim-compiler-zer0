@@ -309,6 +309,18 @@ async function tryRawGithubFallback(
               remoteTag
             )}/ArduinoSim-Droid-Setup-${remoteVer}-build${remoteBuildCode}.exe`
           : null,
+        apkSha256Url: remoteBuildCode
+          ? `https://github.com/${repoSlug}/releases/download/${encodeURIComponent(
+              remoteTag
+            )}/ArduinoSim-Droid-${remoteVer}-build${remoteBuildCode}.apk.sha256`
+          : null,
+        exeSha256Url: remoteBuildCode
+          ? `https://github.com/${repoSlug}/releases/download/${encodeURIComponent(
+              remoteTag
+            )}/ArduinoSim-Droid-Setup-${remoteVer}-build${remoteBuildCode}.exe.sha256`
+          : null,
+        apkSha256: null,
+        exeSha256: null,
         publishedAt: null,
         releaseNotes: remoteChangelogNotes,
         newerReleases: [],
@@ -459,6 +471,12 @@ export async function checkLatestRelease(
     assets.find((a) => a.name?.toLowerCase().endsWith('.apk') && !a.name.toLowerCase().includes('latest')) ??
     assets.find((a) => a.name?.toLowerCase().endsWith('.apk'));
   const exeAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.exe'));
+  const apkShaAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.apk.sha256'));
+  const exeShaAsset = assets.find((a) => a.name?.toLowerCase().endsWith('.exe.sha256'));
+
+  const rawBody = (dto.body || '').trim();
+  const apkShaBodyMatch = rawBody.match(/([a-fA-F0-9]{64})\s+\*?[^\r\n]*\.apk\b/i);
+  const exeShaBodyMatch = rawBody.match(/([a-fA-F0-9]{64})\s+\*?[^\r\n]*\.exe\b/i);
 
   const remoteBuildCode = extractBuildCode(dto);
   const hasUpdate = isNewerThanInstalled(remoteVer, remoteBuildCode);
@@ -553,8 +571,12 @@ export async function checkLatestRelease(
     releaseUrl: dto.html_url || `https://github.com/${repoSlug}/releases/latest`,
     apkDownloadUrl: apkAsset?.browser_download_url || null,
     exeDownloadUrl: exeAsset?.browser_download_url || null,
+    apkSha256Url: apkShaAsset?.browser_download_url || null,
+    exeSha256Url: exeShaAsset?.browser_download_url || null,
+    apkSha256: apkShaBodyMatch?.[1]?.toLowerCase() || null,
+    exeSha256: exeShaBodyMatch?.[1]?.toLowerCase() || null,
     publishedAt: dto.published_at || null,
-    releaseNotes: (dto.body || '').trim(),
+    releaseNotes: rawBody,
     newerReleases,
     recentCommits,
     checkedAt: new Date().toISOString(),

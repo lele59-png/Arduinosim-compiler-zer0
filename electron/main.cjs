@@ -1,5 +1,6 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, shell } = require('electron');
 const { execFile, exec, spawn } = require('child_process');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -4520,9 +4521,396 @@ function registerOllamaIpcHandlers() {
   });
 }
 
+let activeUpdaterDownload = { cancelled: false, running: false, req: null };
+
+function resolveRedirectUrlWithNet(initialUrl, maxHops = 8) {
+  return new Promise((resolve) => {
+    let current = initialUrl;
+    let hops = 0;
+
+    const step = () => {
+      if (hops >= maxHops) {
+        resolve(current);
+        return;
+      }
+      hops++;
+      try {
+        const req = net.request({ method: 'HEAD', url: current, redirect: 'manual' });
+        req.setHeader('User-Agent', 'ArduinoSimDroid-Updater/1.0');
+        const timer = setTimeout(() => {
+          try { req.abort(); } catch {}
+          resolve(current);
+        }, 20000);
+        req.on('response', (res) => {
+          clearTimeout(timer);
+          const loc = res.headers?.location;
+          const locStr = Array.isArray(loc) ? loc[0] : loc;
+          if (res.statusCode >= 300 && res.statusCode < 400 && locStr) {
+            try {
+              current = new URL(locStr, current).toString();
+            } catch {
+              current = locStr;
+            }
+            step();
+          } else {
+            resolve(current);
+          }
+        });
+        req.on('redirect', (statusCode, _method, redirectUrl) => {
+          clearTimeout(timer);
+          if (statusCode >= 300 && statusCode < 400 && redirectUrl) {
+            current = redirectUrl;
+            try { req.abort(); } catch {}
+            step();
+          }
+        });
+        req.on('error', () => {
+          clearTimeout(timer);
+          resolve(current);
+        });
+        req.end();
+      } catch {
+        resolve(current);
+      }
+    };
+
+    step();
+  });
+}
+
+async function fetchSha256TextWithNet(shaUrl) {
+  if (!shaUrl) return null;
+  try {
+    const resp = await net.fetch(shaUrl, { headers: { 'User-Agent': 'ArduinoSimDroid-Updater/1.0' } });
+    if (!resp.ok) return null;
+    const txt = await resp.text();
+    const m = txt.match(/\b([a-fA-F0-9]{64})\b/);
+    return m ? m[1].toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function computeFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(filePath);
+    rs.on('data', (chunk) => hash.update(chunk));
+    rs.on('end', () => resolve(hash.digest('hex')));
+    rs.on('error', reject);
+  });
+}
+
+function registerUpdaterIpcHandlers() {
+  ipcMain.handle('updater:cancel-download', async () => {
+    activeUpdaterDownload.cancelled = true;
+    try { activeUpdaterDownload.req?.abort(); } catch {}
+    return { ok: true };
+  });
+
+  ipcMain.handle('updater:launch-installer', async (_ev, filePath) => {
+    const clean = String(filePath || '').trim();
+    if (!clean || !fs.existsSync(clean)) {
+      return { ok: false, error: 'Fail installer tidak ditemui.' };
+    }
+    const errMsg = await shell.openPath(clean);
+    if (errMsg) return { ok: false, error: errMsg };
+    return { ok: true };
+  });
+
+  ipcMain.handle('updater:reveal-in-folder', async (_ev, filePath) => {
+    const clean = String(filePath || '').trim();
+    if (!clean || !fs.existsSync(clean)) {
+      return { ok: false, error: 'Fail tidak ditemui.' };
+    }
+    shell.showItemInFolder(clean);
+    return { ok: true };
+  });
+
+  ipcMain.handle('updater:download-asset', async (ev, payload) => {
+    const sourceUrl = String(payload?.url || '').trim();
+    const rawName = String(payload?.fileName || 'download.bin').trim();
+    const fileName = rawName.replace(/[^a-zA-Z0-9._-]/g, '_') || 'download.bin';
+    let targetSha = String(payload?.expectedSha256 || '').trim().toLowerCase();
+    if (targetSha.length !== 64) targetSha = '';
+    const sha256Url = String(payload?.sha256Url || '').trim();
+
+    if (!sourceUrl) {
+      return { ok: false, error: 'URL muat turun kosong.' };
+    }
+    if (activeUpdaterDownload.running) {
+      return { ok: false, error: 'Muat turun sedang berjalan.' };
+    }
+
+    activeUpdaterDownload = { cancelled: false, running: true, req: null };
+
+    const emitProgress = (info) => {
+      if (!ev.sender.isDestroyed()) {
+        ev.sender.send('updater:progress', { fileName, ...info });
+      }
+    };
+
+    try {
+      if (!targetSha && sha256Url) {
+        targetSha = (await fetchSha256TextWithNet(sha256Url)) || '';
+      }
+
+      const downloadsDir = path.join(app.getPath('downloads'), 'ArduinoSim-Droid');
+      fs.mkdirSync(downloadsDir, { recursive: true });
+      const partPath = path.join(downloadsDir, `${fileName}.part`);
+      const finalPath = path.join(downloadsDir, fileName);
+
+      let downloadedBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+      let totalBytes = -1;
+      let attempt = 0;
+      const maxAttempts = 25;
+      let completed = false;
+
+      emitProgress({
+        receivedBytes: downloadedBytes,
+        totalBytes,
+        percent: 0,
+        speedBps: 0,
+        attempt: 1,
+        status: 'Menyambung (sokongan VPN & resume aktif)...',
+      });
+
+      while (attempt < maxAttempts && !activeUpdaterDownload.cancelled) {
+        attempt++;
+        try {
+          const finalUrl = await resolveRedirectUrlWithNet(sourceUrl);
+          const result = await new Promise((resolve, reject) => {
+            const req = net.request({ method: 'GET', url: finalUrl });
+            activeUpdaterDownload.req = req;
+            req.setHeader('User-Agent', 'ArduinoSimDroid-Updater/1.0');
+            req.setHeader('Accept-Encoding', 'identity');
+            if (downloadedBytes > 0) {
+              req.setHeader('Range', `bytes=${downloadedBytes}-`);
+            }
+
+            let stallTimer = null;
+            const bumpStall = () => {
+              if (stallTimer) clearTimeout(stallTimer);
+              stallTimer = setTimeout(() => {
+                try { req.abort(); } catch {}
+                reject(new Error('Sambungan terhenti (timeout)'));
+              }, 45000);
+            };
+            bumpStall();
+
+            req.on('response', (res) => {
+              const code = res.statusCode;
+              if (code === 416) {
+                if (stallTimer) clearTimeout(stallTimer);
+                const cr = Array.isArray(res.headers['content-range'])
+                  ? res.headers['content-range'][0]
+                  : res.headers['content-range'];
+                const crTotal = cr ? Number(String(cr).split('/').pop()) : -1;
+                if (crTotal > 0 && downloadedBytes === crTotal) {
+                  totalBytes = crTotal;
+                  resolve('done');
+                } else {
+                  try { fs.unlinkSync(partPath); } catch {}
+                  downloadedBytes = 0;
+                  resolve('retry');
+                }
+                return;
+              }
+
+              if (code === 403 || code === 410 || code === 429 || code >= 500) {
+                if (stallTimer) clearTimeout(stallTimer);
+                resolve(`retry_http_${code}`);
+                return;
+              }
+
+              if (code !== 200 && code !== 206) {
+                if (stallTimer) clearTimeout(stallTimer);
+                reject(new Error(`Pelayan memulangkan HTTP ${code}`));
+                return;
+              }
+
+              if (code === 200 && downloadedBytes > 0) {
+                try { fs.unlinkSync(partPath); } catch {}
+                downloadedBytes = 0;
+              }
+
+              const clHdr = Array.isArray(res.headers['content-length'])
+                ? res.headers['content-length'][0]
+                : res.headers['content-length'];
+              const crHdr = Array.isArray(res.headers['content-range'])
+                ? res.headers['content-range'][0]
+                : res.headers['content-range'];
+
+              if (code === 206 && crHdr) {
+                const crTotal = Number(String(crHdr).split('/').pop());
+                if (Number.isFinite(crTotal) && crTotal > 0) totalBytes = crTotal;
+              } else if (clHdr) {
+                const clNum = Number(clHdr);
+                if (Number.isFinite(clNum) && clNum > 0) {
+                  totalBytes = code === 206 ? downloadedBytes + clNum : clNum;
+                }
+              }
+
+              const ws = fs.createWriteStream(partPath, {
+                flags: code === 206 && downloadedBytes > 0 ? 'a' : 'w',
+              });
+              let lastEmitAt = 0;
+              let bytesSinceTick = 0;
+              let speedStart = Date.now();
+              let speedBps = 0;
+
+              res.on('data', (chunk) => {
+                bumpStall();
+                if (activeUpdaterDownload.cancelled) {
+                  try { req.abort(); } catch {}
+                  ws.close();
+                  return;
+                }
+                ws.write(chunk);
+                downloadedBytes += chunk.length;
+                bytesSinceTick += chunk.length;
+
+                const now = Date.now();
+                const elapsed = now - speedStart;
+                if (elapsed >= 1000) {
+                  speedBps = Math.round((bytesSinceTick * 1000) / elapsed);
+                  bytesSinceTick = 0;
+                  speedStart = now;
+                }
+                if (now - lastEmitAt >= 350) {
+                  lastEmitAt = now;
+                  const pct = totalBytes > 0 ? Math.min(98, Math.floor((downloadedBytes * 98) / totalBytes)) : 0;
+                  emitProgress({
+                    receivedBytes: downloadedBytes,
+                    totalBytes,
+                    percent: pct,
+                    speedBps,
+                    attempt,
+                    status: 'Memuat turun...',
+                  });
+                }
+              });
+
+              res.on('end', () => {
+                if (stallTimer) clearTimeout(stallTimer);
+                ws.end(() => {
+                  if (activeUpdaterDownload.cancelled) {
+                    reject(new Error('Muat turun dibatalkan.'));
+                  } else if (totalBytes > 0 && downloadedBytes < totalBytes) {
+                    resolve('retry_incomplete');
+                  } else {
+                    resolve('done');
+                  }
+                });
+              });
+
+              res.on('error', (err) => {
+                if (stallTimer) clearTimeout(stallTimer);
+                ws.close();
+                reject(err);
+              });
+            });
+
+            req.on('error', (err) => {
+              if (stallTimer) clearTimeout(stallTimer);
+              reject(err);
+            });
+
+            req.end();
+          });
+
+          if (result === 'done') {
+            completed = true;
+            break;
+          }
+
+          emitProgress({
+            receivedBytes: downloadedBytes,
+            totalBytes,
+            percent: totalBytes > 0 ? Math.min(98, Math.floor((downloadedBytes * 98) / totalBytes)) : 0,
+            speedBps: 0,
+            attempt,
+            status: `Sambungan terputus (${result}) — menyambung semula...`,
+          });
+          await new Promise((r) => setTimeout(r, Math.min(12000, 1500 * attempt)));
+        } catch (err) {
+          if (activeUpdaterDownload.cancelled) {
+            return { ok: false, error: 'Muat turun dibatalkan.' };
+          }
+          if (attempt >= maxAttempts) {
+            throw err;
+          }
+          emitProgress({
+            receivedBytes: downloadedBytes,
+            totalBytes,
+            percent: totalBytes > 0 ? Math.min(98, Math.floor((downloadedBytes * 98) / totalBytes)) : 0,
+            speedBps: 0,
+            attempt,
+            status: `Cuba sambung semula (#${attempt}): ${err?.message || 'Ralat rangkaian'}`,
+          });
+          await new Promise((r) => setTimeout(r, Math.min(12000, 1500 * attempt)));
+        }
+      }
+
+      if (!completed) {
+        return { ok: false, error: `Muat turun gagal disiapkan selepas ${maxAttempts} cubaan.` };
+      }
+
+      emitProgress({
+        receivedBytes: downloadedBytes,
+        totalBytes: totalBytes > 0 ? totalBytes : downloadedBytes,
+        percent: 99,
+        speedBps: 0,
+        attempt,
+        status: 'Mengesahkan SHA-256 & integriti fail...',
+      });
+
+      const actualSha = await computeFileSha256(partPath);
+      if (targetSha && actualSha.toLowerCase() !== targetSha) {
+        try { fs.unlinkSync(partPath); } catch {}
+        return {
+          ok: false,
+          error: `Semakan SHA-256 tidak sepadan (dijangka ${targetSha.slice(0, 12)}..., dapat ${actualSha.slice(0, 12)}...).`,
+        };
+      }
+
+      if (fs.existsSync(finalPath)) {
+        try { fs.unlinkSync(finalPath); } catch {}
+      }
+      fs.renameSync(partPath, finalPath);
+      const st = fs.statSync(finalPath);
+
+      emitProgress({
+        receivedBytes: st.size,
+        totalBytes: st.size,
+        percent: 100,
+        speedBps: 0,
+        attempt,
+        status: 'Selesai & disahkan!',
+      });
+
+      return {
+        ok: true,
+        fileName,
+        localPath: finalPath,
+        publicPath: finalPath,
+        sizeBytes: st.size,
+        sha256: actualSha,
+        sha256Verified: Boolean(targetSha),
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    } finally {
+      activeUpdaterDownload.running = false;
+      activeUpdaterDownload.req = null;
+    }
+  });
+}
+
 app.whenReady().then(() => {
   registerIpcHandlers();
   registerBluetoothRemoteIpcHandlers();
+  registerUpdaterIpcHandlers();
   createWindow();
   // Seed bundled libraries & sanitize any legacy 'arch' folders immediately on launch
   setTimeout(() => {

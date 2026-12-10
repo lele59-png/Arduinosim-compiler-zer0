@@ -43,6 +43,7 @@ import {
 } from '../data/defaultLibraries';
 import { ANDROID_LIBRARIES_PATH } from '../data/deviceStorageFolder';
 import { useIde } from '../state/useIdeStore';
+import { ReleaseDownloadControls } from './ReleaseDownloadControls';
 import { BREADBOARD_COLOR_OPTIONS } from '../types/models';
 import { EditorAndAutoSaveSettings } from './EditorAndAutoSaveSettings';
 
@@ -1698,39 +1699,7 @@ export const ManagersSheet: React.FC = () => {
                       );
                     })()}
 
-                    <div className="flex flex-wrap gap-2">
-                      <a
-                        href={state.updateInfo.releaseUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-600 text-white font-semibold"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>GitHub Releases</span>
-                      </a>
-                      {state.updateInfo.apkDownloadUrl && (
-                        <a
-                          href={state.updateInfo.apkDownloadUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 text-white font-semibold"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>APK</span>
-                        </a>
-                      )}
-                      {state.updateInfo.exeDownloadUrl && (
-                        <a
-                          href={state.updateInfo.exeDownloadUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 text-white font-semibold"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>EXE</span>
-                        </a>
-                      )}
-                    </div>
+                    <ReleaseDownloadControls updateInfo={state.updateInfo} isMs={isMs} compact />
                   </div>
                 )}
               </div>

@@ -829,6 +829,10 @@ export interface ReleaseUpdateInfo {
   releaseUrl: string;
   apkDownloadUrl: string | null;
   exeDownloadUrl?: string | null;
+  apkSha256Url?: string | null;
+  exeSha256Url?: string | null;
+  apkSha256?: string | null;
+  exeSha256?: string | null;
   publishedAt?: string | null;
   releaseNotes: string;
   newerReleases?: ReleaseSummaryEntry[];

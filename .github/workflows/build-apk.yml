@@ -167,7 +167,9 @@ jobs:
           grep -n "INSTALLED_VERSION" "$CHECKER"
 
       - name: Build web app
-        run: bun run build
+        run: |
+          bun run build
+          rm -rf dist/assets/aistudio
 
       - name: Create Android project (hanya jika belum ada)
         run: |
@@ -245,14 +247,21 @@ jobs:
             --out "$APK_NAME" \
             aligned.apk
 
+          "$BT/apksigner" verify --verbose --print-certs "$APK_NAME"
+          unzip -t "$APK_NAME" > /dev/null
+          sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
+          cat "${APK_NAME}.sha256"
+
           rm -f release.jks aligned.apk
-          ls -l "$APK_NAME"
+          ls -lh "$APK_NAME" "${APK_NAME}.sha256"
 
       - name: Upload artifact APK
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.APK_NAME }}
-          path: ${{ env.APK_NAME }}
+          path: |
+            ${{ env.APK_NAME }}
+            ${{ env.APK_NAME }}.sha256
 
   build-windows:
     needs: resolve-version
@@ -295,7 +304,9 @@ jobs:
           grep -n "INSTALLED_VERSION" "$CHECKER"
 
       - name: Build web app (base relatif untuk file://)
-        run: npx vite build --base=./
+        run: |
+          npx vite build --base=./
+          rm -rf dist/assets/aistudio
 
       - name: Jana ikon Windows daripada ikon rasmi APK
         run: |
@@ -599,14 +610,24 @@ jobs:
             7z t "$EXE_NAME" > /dev/null
             echo "Semakan integriti CRC arkib NSIS 7z berjaya untuk $EXE_NAME"
           fi
-          sha256sum "$EXE_NAME" > "${EXE_NAME}.sha256" || certutil -hashfile "$EXE_NAME" SHA256
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$EXE_NAME" > "${EXE_NAME}.sha256"
+          else
+            node -e '
+            const fs = require("fs"), crypto = require("crypto");
+            const h = crypto.createHash("sha256").update(fs.readFileSync(process.env.EXE_NAME)).digest("hex");
+            fs.writeFileSync(process.env.EXE_NAME + ".sha256", `${h}  ${process.env.EXE_NAME}\n`);
+            '
+          fi
           cat "${EXE_NAME}.sha256" || true
 
       - name: Upload artifact EXE
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.EXE_NAME }}
-          path: ${{ env.EXE_NAME }}
+          path: |
+            ${{ env.EXE_NAME }}
+            ${{ env.EXE_NAME }}.sha256
 
   publish-release:
     needs: [resolve-version, build-apk, build-windows]
@@ -629,7 +650,7 @@ jobs:
           merge-multiple: true
 
       - name: Semak fail untuk release
-        run: ls -l *.apk *.exe
+        run: ls -lh *.apk *.exe *.sha256
 
       - name: Buang asset lama untuk versi ini (jika wujud)
         env:
@@ -661,6 +682,12 @@ jobs:
             echo ""
             echo "Muat turun APK untuk Android, atau installer .exe untuk Windows."
             echo "Untuk kemas kini Android, pasang APK ini terus atas versi lama (tak perlu uninstall)."
+            echo "Nota Windows: Salin fail .exe ke folder tempatan PC terlebih dahulu sebelum dijalankan (jangan buka terus dari sambungan USB MTP telefon)."
+            echo ""
+            echo "### Semakan Integriti (SHA-256)"
+            echo '```text'
+            cat *.sha256 2>/dev/null || true
+            echo '```'
           } > release_notes.md
           cat release_notes.md
 
@@ -672,6 +699,7 @@ jobs:
           files: |
             *.apk
             *.exe
+            *.sha256
           make_latest: true
           body_path: release_notes.md
 

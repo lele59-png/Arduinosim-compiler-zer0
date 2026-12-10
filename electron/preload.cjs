@@ -112,3 +112,19 @@ contextBridge.exposeInMainWorld('electronBtRemote', {
   },
 });
 
+contextBridge.exposeInMainWorld('electronUpdater', {
+  isElectron: true,
+  downloadAsset: (payload) => ipcRenderer.invoke('updater:download-asset', payload),
+  cancelDownload: () => ipcRenderer.invoke('updater:cancel-download'),
+  launchInstaller: (filePath) => ipcRenderer.invoke('updater:launch-installer', filePath),
+  revealInFolder: (filePath) => ipcRenderer.invoke('updater:reveal-in-folder', filePath),
+  onProgress: (cb) => {
+    const listener = (_ev, data) => {
+      if (typeof cb === 'function') cb(data);
+    };
+    ipcRenderer.on('updater:progress', listener);
+    return () => ipcRenderer.removeListener('updater:progress', listener);
+  },
+});
+
+

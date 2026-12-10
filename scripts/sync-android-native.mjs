@@ -78,6 +78,7 @@ if (fs.existsSync(manifestPath)) {
     '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
     '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />',
     '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+    '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
     '<uses-feature android:name="android.hardware.bluetooth" android:required="false" />',
     '<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />',
   ];
@@ -91,6 +92,21 @@ if (fs.existsSync(manifestPath)) {
       `    ${missing.join('\n    ')}\n</manifest>`
     );
     fs.writeFileSync(manifestPath, manifest, 'utf8');
-    console.log(`[sync-android-native] Added ${missing.length} Bluetooth/sensor permissions to AndroidManifest.xml`);
+    console.log(`[sync-android-native] Added ${missing.length} Bluetooth/sensor/updater permissions to AndroidManifest.xml`);
   }
 }
+
+// Ensure FileProvider file_paths.xml exposes external-files-path for in-app APK installer
+const filePathsPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'xml', 'file_paths.xml');
+if (fs.existsSync(filePathsPath)) {
+  let xml = fs.readFileSync(filePathsPath, 'utf8');
+  if (!xml.includes('external-files-path')) {
+    xml = xml.replace(
+      '</paths>',
+      '    <external-files-path name="my_external_files" path="." />\n    <files-path name="my_files" path="." />\n    <cache-path name="my_cache" path="." />\n</paths>'
+    );
+    fs.writeFileSync(filePathsPath, xml, 'utf8');
+    console.log('[sync-android-native] Added external-files-path to file_paths.xml');
+  }
+}
+

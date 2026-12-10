@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import { ANDROID_STORAGE_PATH, getElectronFs } from '../data/deviceStorageFolder';
 import { getElectronOllama } from '../hardware/ollamaClient';
+import { ReleaseDownloadControls } from './ReleaseDownloadControls';
 import { BUILTIN_EXAMPLES, getExamplesForBoard } from '../data/builtinExamples';
 import {
   compareSemVer,
@@ -2229,39 +2230,7 @@ export const MainMenuScreen: React.FC = () => {
                       </pre>
                     )}
 
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <a
-                        href={state.updateInfo.releaseUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="h-8 px-3 rounded-lg bg-sky-600 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>GitHub Releases</span>
-                      </a>
-                      {state.updateInfo.apkDownloadUrl && (
-                        <a
-                          href={state.updateInfo.apkDownloadUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="h-8 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>{isMs ? 'Muat Turun APK' : 'Download APK'}</span>
-                        </a>
-                      )}
-                      {state.updateInfo.exeDownloadUrl && (
-                        <a
-                          href={state.updateInfo.exeDownloadUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="h-8 px-3 rounded-lg bg-indigo-600 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>{isMs ? 'Muat Turun Windows EXE' : 'Download EXE'}</span>
-                        </a>
-                      )}
-                    </div>
+                    <ReleaseDownloadControls updateInfo={state.updateInfo} isMs={isMs} />
                   </div>
                 )}
               </section>
