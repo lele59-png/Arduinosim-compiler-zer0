@@ -1,7 +1,7 @@
 {
   "name": "arduinosim-droid",
   "private": true,
-  "version": "1.0.43",
+  "version": "1.0.44",
   "type": "module",
   "main": "electron/main.cjs",
   "description": "ArduinoSim Droid",
