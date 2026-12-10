@@ -1,18 +1,44 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Bluetooth,
   BookOpen,
   Check,
   Copy,
   Cpu,
+  Gamepad2,
   GraduationCap,
+  Laptop,
   Play,
+  Smartphone,
   Usb,
   X,
 } from 'lucide-react';
 import { getBoardPinReference, getBoardPinReferenceSummary } from '../data/pinReference';
 import { useIde } from '../state/useIdeStore';
 
-type TeachingTab = 'PINS' | 'LIBRARIES' | 'WORKFLOW';
+type TeachingTab = 'PINS' | 'LIBRARIES' | 'WORKFLOW' | 'BT_REMOTE';
+
+const BT_REMOTE_SAMPLE_SKETCH = `void setup() {
+  Serial.begin(115200);
+  pinMode(2, INPUT);
+  pinMode(13, OUTPUT);
+  pinMode(9, OUTPUT);
+}
+
+void loop() {
+  int sw = digitalRead(2);      // Dari SW D2 di telefon
+  int pot = analogRead(A0);     // Dari POT A0 di telefon (0-1023)
+  int pwm = map(pot, 0, 1023, 0, 255);
+
+  digitalWrite(13, sw);         // LED menyala bila SW D2 = HIGH
+  analogWrite(9, pwm);          // Kawal kelajuan motor / kecerahan LED
+
+  Serial.print("SW=");
+  Serial.print(sw);
+  Serial.print(" PWM=");
+  Serial.println(pwm);
+  delay(80);
+}`;
 
 export const TeachingDialog: React.FC = () => {
   const {
@@ -21,6 +47,7 @@ export const TeachingDialog: React.FC = () => {
     examples,
     setShowTeaching,
     setShowHardwareUpload,
+    setShowBluetoothRemote,
     requestLoadExample,
   } = useIde();
 
@@ -89,6 +116,7 @@ export const TeachingDialog: React.FC = () => {
               { id: 'PINS', label: isMs ? 'Rujukan Pin Board' : 'Board Pin Reference', Icon: Cpu },
               { id: 'LIBRARIES', label: isMs ? 'Panduan Library' : 'Library Guides', Icon: BookOpen },
               { id: 'WORKFLOW', label: isMs ? 'Aliran Verify & Upload' : 'Verify & Upload Flow', Icon: Usb },
+              { id: 'BT_REMOTE', label: isMs ? 'Bluetooth Remote' : 'Bluetooth Remote', Icon: Bluetooth },
             ] as const
           ).map(({ id, label, Icon }) => (
             <button
@@ -285,6 +313,254 @@ export const TeachingDialog: React.FC = () => {
                     {isMs ? 'Buka Panduan & Muat Naik Board Asli' : 'Open Real Board Uploader & Guide'}
                   </span>
                 </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'BT_REMOTE' && (
+            <div className="space-y-3 leading-relaxed">
+              {/* Intro + Direct Launcher */}
+              <div className="p-3 rounded-xl border border-sky-500/35 bg-sky-500/10 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1 flex-1 min-w-[220px]">
+                  <h3 className="font-bold text-sm text-sky-400 flex items-center gap-1.5">
+                    <Bluetooth className="w-4 h-4" />
+                    <span>
+                      {isMs
+                        ? 'Sistem Kawalan Jauh Bluetooth Luar Talian (APK ↔ Windows EXE)'
+                        : 'Offline Bluetooth Remote System (Android APK ↔ Windows EXE)'}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    {isMs
+                      ? 'Sambungkan telefon Android (Transmitter) ke laptop Windows (Hos Simulasi) melalui Bluetooth Classic RFCOMM SPP atau BLE tanpa internet, lengkap dengan komunikasi dua hala, heartbeat, dan auto-reconnect.'
+                      : 'Connect your Android phone (Transmitter) to your Windows laptop (Simulation Host) offline via Bluetooth Classic RFCOMM SPP or BLE with two-way telemetry, heartbeat, and auto-reconnect.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTeaching(false);
+                    setShowBluetoothRemote(true);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  <Bluetooth className="w-3.5 h-3.5" />
+                  <span>
+                    {isMs ? 'Buka Bluetooth Remote' : 'Open Bluetooth Remote'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Pairing & Connection Steps */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+                  <h4 className="font-bold text-xs text-teal-400 flex items-center gap-1.5">
+                    <Laptop className="w-3.5 h-3.5" />
+                    <span>
+                      1. {isMs ? 'Persediaan & Hos Laptop (Windows EXE)' : 'Setup & Laptop Host (Windows EXE)'}
+                    </span>
+                  </h4>
+                  <ol className="list-decimal pl-4 space-y-1 text-[11px] text-slate-400">
+                    <li>
+                      {isMs
+                        ? 'Pair telefon Android dengan PC melalui Settings Windows → Bluetooth & devices.'
+                        : 'Pair your Android phone with the PC via Windows Settings → Bluetooth & devices.'}
+                    </li>
+                    <li>
+                      {isMs
+                        ? 'Buka Menu Lagi (⋮) → Bluetooth Remote (APK ↔ EXE) dan pilih tab Windows EXE Host.'
+                        : 'Open More Menu (⋮) → Bluetooth Remote (APK ↔ EXE) and switch to Windows EXE Host.'}
+                    </li>
+                    <li>
+                      {isMs
+                        ? 'Tekan Aktifkan Hos RFCOMM (menyokong berbilang telefon serentak), kemudian tekan Run pada simulasi litar.'
+                        : 'Click Start RFCOMM Host (supports multiple phones simultaneously), then click Run on your circuit simulation.'}
+                    </li>
+                    <li>
+                      {isMs
+                        ? 'Jika PC menyekat WinRT RFCOMM, guna Sandaran Port COM Bluetooth (Paired) → Segar → pilih COMx telefon.'
+                        : 'If Windows blocks WinRT RFCOMM, use Paired Bluetooth COM Fallback → Refresh → select your phone COM port.'}
+                    </li>
+                  </ol>
+                </div>
+
+                <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+                  <h4 className="font-bold text-xs text-sky-400 flex items-center gap-1.5">
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>
+                      2. {isMs ? 'Transmitter Telefon (Android APK)' : 'Phone Transmitter (Android APK)'}
+                    </span>
+                  </h4>
+                  <ol className="list-decimal pl-4 space-y-1 text-[11px] text-slate-400">
+                    <li>
+                      {isMs
+                        ? 'Buka Bluetooth Remote (APK ↔ EXE) di telefon → pilih tab APK Transmitter.'
+                        : 'Open Bluetooth Remote (APK ↔ EXE) on your phone → select APK Transmitter.'}
+                    </li>
+                    <li>
+                      {isMs
+                        ? 'Pilih RFCOMM SPP (utama, paling stabil) atau BLE, dan benarkan kebenaran Bluetooth / Lokasi / Mikrofon.'
+                        : 'Choose RFCOMM SPP (primary, most reliable) or BLE, and allow Bluetooth / Location / Microphone permissions.'}
+                    </li>
+                    <li>
+                      {isMs
+                        ? 'Tekan Imbas / Paired, pilih nama PC Windows anda, lalu tekan Sambung.'
+                        : 'Tap Scan / Paired, pick your Windows PC from the list, and tap Pair / Connect.'}
+                    </li>
+                    <li>
+                      {isMs
+                        ? 'Aktifkan Auto-Reconnect untuk menyambung semula automatik jika isyarat terputus seketika.'
+                        : 'Enable Auto-Reconnect so the phone recovers automatically after brief signal drops.'}
+                    </li>
+                  </ol>
+                </div>
+              </div>
+
+              {/* 3 Operation Modes */}
+              <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+                <h4 className="font-bold text-xs text-amber-400 flex items-center gap-1.5">
+                  <Gamepad2 className="w-3.5 h-3.5" />
+                  <span>3. {isMs ? 'Tiga Mod Operasi' : 'Three Operation Modes'}</span>
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                  <div className="p-2 rounded-lg border border-[var(--ide-border-subtle)] bg-slate-900/30">
+                    <div className="font-bold text-teal-300">Remote Control</div>
+                    <p className="text-slate-400 mt-0.5">
+                      {isMs
+                        ? 'Hantar suis, pushbutton, slider PWM, potensiometer & joystick 2D ke litar laptop.'
+                        : 'Send virtual switches, buttons, PWM sliders, potentiometer & 2D joystick to the simulation.'}
+                    </p>
+                  </div>
+                  <div className="p-2 rounded-lg border border-[var(--ide-border-subtle)] bg-slate-900/30">
+                    <div className="font-bold text-amber-300">Remote Sensor</div>
+                    <p className="text-slate-400 mt-0.5">
+                      {isMs
+                        ? 'Tekan Mula Sensor untuk menstrim Accelerometer, Gyroscope & Mikrofon (tandakan AudioRecord).'
+                        : 'Tap Start Sensors to stream real phone Accelerometer, Gyroscope & Microphone RMS (check AudioRecord).'}
+                    </p>
+                  </div>
+                  <div className="p-2 rounded-lg border border-[var(--ide-border-subtle)] bg-slate-900/30">
+                    <div className="font-bold text-sky-300">Full Remote Lab</div>
+                    <p className="text-slate-400 mt-0.5">
+                      {isMs
+                        ? 'Gabungan penuh kawalan maya + sensor telefon + maklum balas GPIO, suhu & Serial dua hala.'
+                        : 'Combines virtual controls, live phone sensors, and bidirectional GPIO, thermal & Serial telemetry.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Pin & Component Mapping Table */}
+              <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+                <h4 className="font-bold text-xs text-emerald-400">
+                  4. {isMs ? 'Pemetaan Kawalan Telefon → Pin & Komponen Maya' : 'Phone Control → Virtual Pin & Component Mapping'}
+                </h4>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-[11px]">
+                    <thead>
+                      <tr className="border-b border-[var(--ide-border-subtle)] text-slate-400">
+                        <th className="py-1.5 pr-3 font-semibold">{isMs ? 'Kawalan Telefon' : 'Phone Control'}</th>
+                        <th className="py-1.5 pr-3 font-semibold">{isMs ? 'Pin / Komponen' : 'Pin / Component'}</th>
+                        <th className="py-1.5 font-semibold">{isMs ? 'Kesan Simulasi' : 'Simulation Effect'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--ide-border-subtle)] font-mono-code">
+                      <tr>
+                        <td className="py-1.5 pr-3 text-sky-300">SW D2 / SW D3</td>
+                        <td className="py-1.5 pr-3">Pin 2, 3 + Toggle Switch</td>
+                        <td className="py-1.5 font-sans text-slate-400">digitalRead(2/3) HIGH/LOW</td>
+                      </tr>
+                      <tr>
+                        <td className="py-1.5 pr-3 text-sky-300">BTN D4 / BTN D5</td>
+                        <td className="py-1.5 pr-3">Pin 4, 5 + Pushbutton</td>
+                        <td className="py-1.5 font-sans text-slate-400">
+                          {isMs ? 'Aktif semasa butang ditahan' : 'HIGH while button is held'}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="py-1.5 pr-3 text-sky-300">PWM D9 / D10</td>
+                        <td className="py-1.5 pr-3">Pin 9, 10 (0–255)</td>
+                        <td className="py-1.5 font-sans text-slate-400">
+                          {isMs ? 'Nilai analog & kawalan motor/PWM' : 'Analog value & motor/PWM speed'}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="py-1.5 pr-3 text-sky-300">POT A0</td>
+                        <td className="py-1.5 pr-3">A0 (0–1023) + Potentiometer</td>
+                        <td className="py-1.5 font-sans text-slate-400">analogRead(A0) & knobPct</td>
+                      </tr>
+                      <tr>
+                        <td className="py-1.5 pr-3 text-sky-300">Joystick 2D</td>
+                        <td className="py-1.5 pr-3">A1 (X), A2 (Y), Pin 8 (SW)</td>
+                        <td className="py-1.5 font-sans text-slate-400">
+                          {isMs ? 'Memacu Joystick KY-023 maya' : 'Drives virtual KY-023 Joystick'}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="py-1.5 pr-3 text-amber-300">Accel &amp; Gyro</td>
+                        <td className="py-1.5 pr-3">MPU6050 (I2C)</td>
+                        <td className="py-1.5 font-sans text-slate-400">
+                          {isMs ? 'Paksi X/Y/Z sebenar ke kod MPU6050' : 'Real phone X/Y/Z streamed to MPU6050'}
+                        </td>
+                      </tr>
+                      <tr>
+                        <td className="py-1.5 pr-3 text-amber-300">Mic RMS</td>
+                        <td className="py-1.5 pr-3">Sound Sensor (mic_sound)</td>
+                        <td className="py-1.5 font-sans text-slate-400">
+                          {isMs ? 'Tahap bunyi 0–100% ke sensor bunyi' : 'Audio level 0–100% to Sound Sensor'}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Sample Sketch */}
+              <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-bold text-xs text-teal-400">
+                    5. {isMs ? 'Contoh Lakaran Ujian Pantas' : 'Quick Test Arduino Sketch'}
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => copySnippet('bt_remote_sample', BT_REMOTE_SAMPLE_SKETCH)}
+                    className="px-2 py-1 rounded bg-slate-200/70 dark:bg-slate-800/70 flex items-center gap-1 cursor-pointer"
+                  >
+                    {copiedId === 'bt_remote_sample' ? (
+                      <Check className="w-3 h-3 text-emerald-500" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>{copiedId === 'bt_remote_sample' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                <pre className="p-2.5 rounded-lg bg-slate-950 text-emerald-300 font-mono-code text-[11px] overflow-x-auto">
+                  {BT_REMOTE_SAMPLE_SKETCH}
+                </pre>
+              </div>
+
+              {/* Feedback & Troubleshooting */}
+              <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-1.5">
+                <h4 className="font-bold text-xs text-rose-400">
+                  6. {isMs ? 'Maklum Balas Dua Hala & Tips Penyelesaian Masalah' : 'Two-Way Telemetry & Troubleshooting Tips'}
+                </h4>
+                <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-400">
+                  <li>
+                    {isMs
+                      ? 'Telefon memaparkan status pin GPIO (HIGH/LOW/PWM), arus keseluruhan (mA), suhu maksimum (°C), barisan akhir Serial Monitor, serta ping RTT (ms).'
+                      : 'The phone receives live GPIO states (HIGH/LOW/PWM), total current (mA), max temperature (°C), Serial Monitor tail, and heartbeat RTT (ms).'}
+                  </li>
+                  <li>
+                    {isMs
+                      ? 'Ujian 1 peranti: Tekan butang Suntik Ke Sim Tempatan pada tetingkap transmitter untuk menguji kawalan terus pada peranti yang sama.'
+                      : 'Single-device test: Tap Inject Local Sim on the transmitter panel to test virtual inputs locally without a second device.'}
+                  </li>
+                  <li>
+                    {isMs
+                      ? 'Tiada perubahan pada litar? Pastikan simulasi Windows EXE sedang berjalan (Run) dan pilih mod Full Remote Lab.'
+                      : 'No response in circuit? Confirm the Windows EXE simulation is running (Run) and mode is set to Full Remote Lab.'}
+                  </li>
+                </ul>
               </div>
             </div>
           )}

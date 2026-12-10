@@ -141,6 +141,9 @@ const KNOWN_HANDLED_KEYS: Record<string, string[]> = {
   power_supply: ['railVoltage'],
   bluetooth_hc05: ['baudRate'],
   wifi_esp01: ['baudRate'],
+  gsm_sim800l: ['baudRate', 'gsmOperator', 'gsmSignalRssi'],
+  lora_sx1278: ['loraFreqMhz', 'loraRssi'],
+  battery_lipo: ['voltage', 'capacityMah', 'batteryPct', 'internalResistanceOhm'],
   pir: ['motionDetected'],
   touch_ttp223: ['activeHigh'],
   mic_sound: ['soundLevelPct', 'soundThresholdPct'],
@@ -160,6 +163,9 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
     rotateComponent,
     snapComponentToHole,
     removeComponent,
+    repairComponent,
+    injectGsmSms,
+    injectLoraRx,
   } = useIde();
 
   const comp = useMemo(
@@ -2003,14 +2009,79 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
             </div>
           )}
 
-          {/* Battery */}
-          {model === 'battery' && (
+          {/* Live Electrical & Thermal Telemetry */}
+          <div className="rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {isMs ? 'Telemetri Elektrik & Haba' : 'Electrical & Thermal Health'}
+              </span>
+              {(comp.runtimeState.damaged || comp.runtimeState.overheated) && (
+                <button
+                  type="button"
+                  onClick={() => repairComponent(comp.instanceId)}
+                  className="px-2 py-0.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10.5px] font-semibold cursor-pointer"
+                >
+                  {isMs ? 'Baiki / Sejukkan' : 'Repair / Cool Down'}
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-4 gap-1.5 font-mono-code text-[10.5px]">
+              <div className="p-1.5 rounded bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]">
+                <div className="text-slate-400">Vdrop</div>
+                <div className="font-bold">{comp.runtimeState.voltageDrop.toFixed(2)}V</div>
+              </div>
+              <div className="p-1.5 rounded bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]">
+                <div className="text-slate-400">Current</div>
+                <div className="font-bold">{comp.runtimeState.currentMa.toFixed(1)}mA</div>
+              </div>
+              <div className="p-1.5 rounded bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]">
+                <div className="text-slate-400">Power</div>
+                <div className="font-bold">{(comp.runtimeState.powerMw ?? 0).toFixed(0)}mW</div>
+              </div>
+              <div
+                className={`p-1.5 rounded border ${
+                  comp.runtimeState.damaged
+                    ? 'bg-rose-500/15 border-rose-500/50 text-rose-400'
+                    : comp.runtimeState.overheated
+                    ? 'bg-orange-500/15 border-orange-500/50 text-orange-400'
+                    : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)]'
+                }`}
+              >
+                <div className="text-slate-400">Temp</div>
+                <div className="font-bold">
+                  {(comp.runtimeState.temperatureC ?? 25).toFixed(1)}°C
+                </div>
+              </div>
+            </div>
+            {comp.runtimeState.damaged && (
+              <div className="px-2 py-1 rounded bg-rose-500/15 border border-rose-500/40 text-rose-400 text-[11px] font-semibold">
+                {isMs
+                  ? 'Komponen terbakar/rosak akibat voltan atau arus berlebihan!'
+                  : 'Component damaged/burnt due to overvoltage or overcurrent!'}
+              </div>
+            )}
+          </div>
+
+          {/* Battery & Li-Po Pack */}
+          {(model === 'battery' || model === 'battery_lipo') && (
             <div className="space-y-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
-              <div className="font-semibold text-slate-800 dark:text-slate-200">
-                {isMs ? 'Voltan Bateri (V)' : 'Battery Voltage (V)'}
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {isMs ? 'Voltan & Cas Bateri' : 'Battery Voltage & Charge'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateComponentParams(comp.instanceId, { batteryPct: 100 });
+                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, batteryPct: 100 }));
+                  }}
+                  className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold cursor-pointer"
+                >
+                  {isMs ? 'Cas Penuh 100%' : 'Recharge 100%'}
+                </button>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                {[1.5, 3.0, 3.7, 5.0, 9.0, 12.0].map((v) => (
+                {(model === 'battery_lipo' ? [3.7, 7.4, 11.1] : [1.5, 3.0, 3.7, 5.0, 9.0, 12.0]).map((v) => (
                   <button
                     key={v}
                     type="button"
@@ -2038,6 +2109,105 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                   }}
                   className="w-20 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-right ml-auto"
                 />
+              </div>
+              <label className="block space-y-1">
+                <div className="flex justify-between text-[11px] text-slate-500">
+                  <span>{isMs ? 'Aras Cas Baki (%)' : 'Remaining Charge (%)'}</span>
+                  <span className="font-mono-code font-bold text-teal-400">
+                    {Math.round(Number(comp.runtimeState.batteryPct ?? mergedParams.batteryPct ?? 100))}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(Number(comp.runtimeState.batteryPct ?? mergedParams.batteryPct ?? 100))}
+                  onChange={(e) => {
+                    const pct = Number(e.target.value);
+                    updateComponentParams(comp.instanceId, { batteryPct: pct });
+                    updateComponentRuntime(comp.instanceId, (rt) => ({ ...rt, batteryPct: pct }));
+                  }}
+                  className="w-full accent-teal-500"
+                />
+              </label>
+            </div>
+          )}
+
+          {/* GSM SIM800L */}
+          {model === 'gsm_sim800l' && (
+            <div className="space-y-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  GSM SIM800L Cellular
+                </span>
+                <button
+                  type="button"
+                  onClick={() => injectGsmSms('+60123456789', 'LED ON')}
+                  className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10.5px] font-semibold cursor-pointer"
+                >
+                  {isMs ? 'Simulasi SMS Masuk' : 'Simulate Incoming SMS'}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-0.5">
+                  <span className="text-[10.5px] text-slate-500">{isMs ? 'Pengendali' : 'Operator'}</span>
+                  <input
+                    type="text"
+                    value={String(mergedParams.gsmOperator ?? 'Maxis 4G')}
+                    onChange={(e) => updateComponentParams(comp.instanceId, { gsmOperator: e.target.value })}
+                    className="w-full h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-xs"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[10.5px] text-slate-500">CSQ RSSI (0–31)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={31}
+                    value={Number(mergedParams.gsmSignalRssi ?? 24)}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      if (Number.isFinite(n)) {
+                        updateComponentParams(comp.instanceId, { gsmSignalRssi: Math.max(0, Math.min(31, n)) });
+                      }
+                    }}
+                    className="w-full h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-xs"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* LoRa SX1278 */}
+          {model === 'lora_sx1278' && (
+            <div className="space-y-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  LoRa SX1278 RF Link
+                </span>
+                <button
+                  type="button"
+                  onClick={() => injectLoraRx('PEER_PING:27.5C', -62)}
+                  className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10.5px] font-semibold cursor-pointer"
+                >
+                  {isMs ? 'Hantar Paket LoRa' : 'Inject LoRa RX'}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[433, 868, 915].map((mhz) => (
+                  <button
+                    key={mhz}
+                    type="button"
+                    onClick={() => updateComponentParams(comp.instanceId, { loraFreqMhz: mhz })}
+                    className={`px-2.5 py-1 rounded font-mono-code text-[11px] border cursor-pointer ${
+                      Number(mergedParams.loraFreqMhz ?? 433) === mhz
+                        ? 'bg-teal-600 border-teal-500 text-white font-semibold'
+                        : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)]'
+                    }`}
+                  >
+                    {mhz} MHz
+                  </button>
+                ))}
               </div>
             </div>
           )}

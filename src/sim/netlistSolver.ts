@@ -47,11 +47,21 @@ export interface CircuitDiagnostic {
   ref?: string;
 }
 
+export interface ElectricalFault {
+  type: string;
+  severity: 'CRITICAL' | 'WARNING';
+  pinOrNet: string;
+  componentId?: string;
+  messageMs: string;
+  messageEn: string;
+}
+
 export interface NetlistResult {
   refToNetId: Record<string, string>;
   nets: Record<string, NetNodeInfo>;
   shortCircuitDetected: boolean;
   diagnostics: CircuitDiagnostic[];
+  faults: ElectricalFault[];
   getRefInfo(ref: string): RefInfo;
   getPinVoltage(compId: string, pinName: string): number | null;
   getPinPwm(compId: string, pinName: string): number;
@@ -230,10 +240,22 @@ export function solveCircuitNetlist(
         const comp = compById.get(compId);
         const def = comp ? defById.get(comp.defId) : undefined;
         if (comp && def) {
-          if (def.model === 'battery') {
+          if (def.model === 'battery' || def.model === 'battery_lipo') {
             if (pinName === '+') {
-              const vNom = Number(comp.params.voltage ?? def.params.voltage ?? 9);
-              drive.strongVoltages.push(vNom);
+              const vNom = Number(
+                comp.params.voltage ?? def.params.voltage ?? (def.model === 'battery_lipo' ? 3.7 : 9)
+              );
+              const pct = Math.max(0, Math.min(100, comp.runtimeState.batteryPct ?? 100));
+              const rInt = Number(
+                comp.params.internalResistanceOhm ?? (def.model === 'battery_lipo' ? 0.08 : 1.2)
+              );
+              const iLoadA = Math.max(0, (comp.runtimeState.currentMa ?? 0) / 1000);
+              const vNoLoad =
+                def.model === 'battery_lipo'
+                  ? vNom * (0.86 + 0.27 * (pct / 100))
+                  : vNom * (0.65 + 0.35 * (pct / 100));
+              const vOut = pct <= 0.5 ? 0 : Math.max(0, vNoLoad - iLoadA * rInt);
+              drive.strongVoltages.push(vOut);
               drive.hasVcc = true;
             } else if (pinName === '-') {
               drive.strongVoltages.push(0);
@@ -281,12 +303,24 @@ export function solveCircuitNetlist(
   for (const comp of components) {
     const def = defById.get(comp.defId);
     if (!def) continue;
-    if (def.model === 'battery') {
+    if (def.model === 'battery' || def.model === 'battery_lipo') {
       const vPlusNet = refToRawNet.get(`${comp.instanceId}:+`);
       const vMinusNet = refToRawNet.get(`${comp.instanceId}:-`);
-      const vNom = Number(comp.params.voltage ?? def.params.voltage ?? 9);
+      const vNom = Number(
+        comp.params.voltage ?? def.params.voltage ?? (def.model === 'battery_lipo' ? 3.7 : 9)
+      );
+      const pct = Math.max(0, Math.min(100, comp.runtimeState.batteryPct ?? 100));
+      const rInt = Number(
+        comp.params.internalResistanceOhm ?? (def.model === 'battery_lipo' ? 0.08 : 1.2)
+      );
+      const iLoadA = Math.max(0, (comp.runtimeState.currentMa ?? 0) / 1000);
+      const vNoLoad =
+        def.model === 'battery_lipo'
+          ? vNom * (0.86 + 0.27 * (pct / 100))
+          : vNom * (0.65 + 0.35 * (pct / 100));
+      const vOut = pct <= 0.5 ? 0 : Math.max(0, vNoLoad - iLoadA * rInt);
       if (vPlusNet) {
-        rawVoltage.set(vPlusNet, vNom);
+        rawVoltage.set(vPlusNet, vOut);
         rawVcc.set(vPlusNet, true);
       }
       if (vMinusNet) {
@@ -713,11 +747,172 @@ export function solveCircuitNetlist(
     }
   }
 
+  // Advanced Circuit Checker: Overvoltage GPIO (3.3V MCUs), Reverse Polarity, Part Overvoltage, Unresisted LED
+  const resistorNets = new Set<string>();
+  for (const comp of components) {
+    const def = defById.get(comp.defId);
+    if (!def || def.model !== 'resistor') continue;
+    const n1 = refToNetId[`${comp.instanceId}:P1`];
+    const n2 = refToNetId[`${comp.instanceId}:P2`];
+    if (n1) resistorNets.add(n1);
+    if (n2) resistorNets.add(n2);
+  }
+
+  const powerPinNames = new Set(['GND', 'GND2', '5V', '3.3V', 'VIN']);
+  if (board.voltage <= 3.6) {
+    for (const bp of getBoardPins(board)) {
+      if (powerPinNames.has(bp.pinName)) continue;
+      const nid = refToNetId[normalizeBoardRef(bp.ref)];
+      if (!nid) continue;
+      const v = nets[nid]?.voltage ?? null;
+      if (v !== null && v > 3.65) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'OVERVOLTAGE_GPIO',
+          messageMs: `Voltan berlebihan (${v.toFixed(1)}V) pada pin 3.3V ${bp.pinName} (${board.name})! Risiko kerosakan MCU.`,
+          messageEn: `Overvoltage (${v.toFixed(1)}V) on 3.3V pin ${bp.pinName} (${board.name})! Risk of MCU pin damage.`,
+          ref: bp.ref,
+        });
+      }
+    }
+  }
+
+  const getVolt = (compId: string, pinName: string): number | null => {
+    const nid = refToNetId[`${compId}:${pinName}`];
+    return nid ? nets[nid]?.voltage ?? null : null;
+  };
+
+  for (const comp of components) {
+    const def = defById.get(comp.defId);
+    if (!def) continue;
+    const label = comp.label ? `${def.nameMs} (${comp.label})` : def.nameMs;
+    const labelEn = comp.label ? `${def.name} (${comp.label})` : def.name;
+
+    if (def.model === 'capacitor') {
+      const isPol = Boolean(comp.params.polarized ?? def.params.polarized);
+      const pPos = isPol ? '+' : (def.pins[0]?.name ?? 'P1');
+      const pNeg = isPol ? '-' : (def.pins[1]?.name ?? 'P2');
+      const vPos = getVolt(comp.instanceId, pPos);
+      const vNeg = getVolt(comp.instanceId, pNeg);
+      const rating = Number(comp.params.voltageRating ?? def.params.voltageRating ?? 25);
+      if (vPos !== null && vNeg !== null) {
+        if (isPol && vNeg - vPos >= 1.0) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'REVERSE_POLARITY',
+            messageMs: `Kekutuban terbalik pada ${label}: pin '-' lebih tinggi (${(vNeg - vPos).toFixed(1)}V) daripada '+'.`,
+            messageEn: `Reverse polarity on ${labelEn}: '-' pin is ${(vNeg - vPos).toFixed(1)}V above '+'.`,
+            ref: `${comp.instanceId}:${pPos}`,
+          });
+        }
+        if (Math.abs(vPos - vNeg) > rating) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'OVERVOLTAGE_PART',
+            messageMs: `Voltan melebihi had (${Math.abs(vPos - vNeg).toFixed(1)}V > ${rating}V) pada ${label}.`,
+            messageEn: `Voltage exceeds rating (${Math.abs(vPos - vNeg).toFixed(1)}V > ${rating}V) on ${labelEn}.`,
+            ref: `${comp.instanceId}:${pPos}`,
+          });
+        }
+      }
+    } else if (def.model === 'led' || def.model === 'custom_led') {
+      const vA = getVolt(comp.instanceId, 'A');
+      const vK = getVolt(comp.instanceId, 'K');
+      const vf = Number(comp.params.forwardVoltage ?? def.params.forwardVoltage ?? 2.0);
+      if (vA !== null && vK !== null) {
+        if (vK - vA >= 4.5) {
+          diagnostics.push({
+            severity: 'warning',
+            code: 'REVERSE_POLARITY',
+            messageMs: `LED ${label} dipasang terbalik (Katod ${(vK - vA).toFixed(1)}V > Anod).`,
+            messageEn: `LED ${labelEn} is reverse-biased (Cathode ${(vK - vA).toFixed(1)}V > Anode).`,
+            ref: `${comp.instanceId}:A`,
+          });
+        } else if (vA - vK >= vf + 0.8) {
+          const nidA = refToNetId[`${comp.instanceId}:A`];
+          const nidK = refToNetId[`${comp.instanceId}:K`];
+          if ((!nidA || !resistorNets.has(nidA)) && (!nidK || !resistorNets.has(nidK))) {
+            diagnostics.push({
+              severity: 'warning',
+              code: 'OVERCURRENT_LED',
+              messageMs: `${label} tiada perintang siri pada ${(vA - vK).toFixed(1)}V — arus berlebihan, risiko LED terbakar!`,
+              messageEn: `${labelEn} has no series resistor at ${(vA - vK).toFixed(1)}V — excessive current may burn the LED!`,
+              ref: `${comp.instanceId}:A`,
+            });
+          }
+        }
+      }
+    } else if (def.model === 'voltage_reg_7805') {
+      const vin = getVolt(comp.instanceId, 'IN');
+      const vgnd = getVolt(comp.instanceId, 'GND');
+      if (vin !== null && vgnd !== null && vgnd - vin >= 0.8) {
+        diagnostics.push({
+          severity: 'error',
+          code: 'REVERSE_POLARITY',
+          messageMs: `Kekutuban terbalik pada ${label} (GND > IN).`,
+          messageEn: `Reverse polarity on ${labelEn} (GND > IN).`,
+          ref: `${comp.instanceId}:IN`,
+        });
+      }
+    } else {
+      const vccPin = def.pins.find((p) => p.name === 'VCC' || p.name === '3.3V' || p.name === 'VDD');
+      const gndPin = def.pins.find((p) => p.name === 'GND' || p.name === 'VSS');
+      if (vccPin && gndPin) {
+        const vVcc = getVolt(comp.instanceId, vccPin.name);
+        const vGnd = getVolt(comp.instanceId, gndPin.name);
+        if (vVcc !== null && vGnd !== null && vGnd - vVcc >= 0.8) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'REVERSE_POLARITY',
+            messageMs: `Kekutuban kuasa terbalik pada ${label} (${gndPin.name} > ${vccPin.name})!`,
+            messageEn: `Power polarity reversed on ${labelEn} (${gndPin.name} > ${vccPin.name})!`,
+            ref: `${comp.instanceId}:${vccPin.name}`,
+          });
+        }
+        const maxVolt =
+          def.model === 'lora_sx1278' || def.model === 'rfid_rc522' || def.model === 'wifi_esp01' || def.model === 'bme280'
+            ? 3.75
+            : def.model === 'gsm_sim800l'
+            ? 5.5
+            : def.model === 'oled_ssd1306' || def.model === 'lcd_i2c' || def.model === 'ultrasonic' || def.model === 'dht11' || def.model === 'dht22' || def.model === 'servo'
+            ? 5.8
+            : null;
+        if (maxVolt !== null && vVcc !== null && vVcc > maxVolt) {
+          diagnostics.push({
+            severity: 'error',
+            code: 'OVERVOLTAGE_PART',
+            messageMs: `Voltan ${vVcc.toFixed(1)}V melebihi had maks ${maxVolt}V pada ${label}!`,
+            messageEn: `Supply ${vVcc.toFixed(1)}V exceeds max ${maxVolt}V rating on ${labelEn}!`,
+            ref: `${comp.instanceId}:${vccPin.name}`,
+          });
+        }
+      }
+    }
+  }
+
+  const faults: ElectricalFault[] = diagnostics.map((d) => {
+    const refStr = d.ref || '';
+    const colonIdx = refStr.indexOf(':');
+    const compId =
+      colonIdx > 0 && !refStr.startsWith('board:') && !refStr.startsWith('bb:')
+        ? refStr.slice(0, colonIdx)
+        : undefined;
+    return {
+      type: d.code,
+      severity: d.severity === 'error' ? 'CRITICAL' : 'WARNING',
+      pinOrNet: refStr || d.code,
+      componentId: compId,
+      messageMs: d.messageMs,
+      messageEn: d.messageEn,
+    };
+  });
+
   return {
     refToNetId,
     nets,
     shortCircuitDetected,
     diagnostics,
+    faults,
     getRefInfo(ref: string): RefInfo {
       const norm = normalizeBoardRef(ref);
       const nid = refToNetId[norm] ?? null;

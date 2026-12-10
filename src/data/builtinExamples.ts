@@ -2968,6 +2968,218 @@ void loop() {
       ],
     },
   },
+  {
+    id: 'lora_sx1278_telemetry',
+    titleMs: 'LoRa SX1278 (433MHz) — Pemancar Telemetri Jarak Jauh',
+    titleEn: 'LoRa SX1278 (433MHz) — Long-Range Telemetry TX',
+    descriptionMs: 'Menghantar paket telemetri LoRa 433MHz menggunakan modul SX1278 Ra-02 melalui bas SPI ESP32.',
+    descriptionEn: 'Transmits 433MHz LoRa telemetry packets using SX1278 Ra-02 over ESP32 SPI bus.',
+    boardId: 'esp32',
+    boardIds: ['esp32', 'esp32_wroom_32', 'uno', 'nano'],
+    family: 'esp32',
+    files: [
+      {
+        name: 'LoRa_Telemetry.ino',
+        content: `// LoRa SX1278 (433MHz) Pemancar & Penerima Paket
+#include <SPI.h>
+#include <LoRa.h>
+
+const int LED_PIN = 2;
+int counter = 0;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_PIN, OUTPUT);
+  LoRa.setPins(5, 14, 26);
+  if (!LoRa.begin(433E6)) {
+    Serial.println("Ralat memulakan modul LoRa!");
+    while (1);
+  }
+  LoRa.setSpreadingFactor(7);
+  Serial.println("LoRa 433MHz Sedia!");
+}
+
+void loop() {
+  counter++;
+  digitalWrite(LED_PIN, HIGH);
+  LoRa.beginPacket();
+  LoRa.print("PKT#");
+  LoRa.print(counter);
+  LoRa.print("|TEMP=28.4C");
+  LoRa.endPacket();
+
+  Serial.print("LoRa TX: PKT#");
+  Serial.println(counter);
+
+  int packetSize = LoRa.parsePacket();
+  if (packetSize > 0) {
+    Serial.print("LoRa RX (RSSI ");
+    Serial.print(LoRa.packetRssi());
+    Serial.print("): ");
+    Serial.println(LoRa.readString());
+  }
+
+  delay(250);
+  digitalWrite(LED_PIN, LOW);
+  delay(750);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_lora_1', defId: 'lora_sx1278', x: 356, y: 396, rotation: 0, params: { loraFreqMhz: 433 }, runtimeState: defaultRuntimeState({ loraFreqMhz: 433 }) },
+        { instanceId: 'comp_lora_led', defId: 'led_green', x: 520, y: 426, rotation: 0, params: { color: '#22c55e', forwardVoltage: 2.1 }, runtimeState: defaultRuntimeState({ color: '#22c55e', forwardVoltage: 2.1 }) },
+      ],
+      wires: [
+        { id: 'wlora1', fromRef: 'board:3.3V', toRef: 'bb:BP_3', color: '#ef4444' },
+        { id: 'wlora2', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wlora3', fromRef: 'bb:I_7', toRef: 'bb:BP_7', color: '#ef4444' },
+        { id: 'wlora4', fromRef: 'bb:I_8', toRef: 'bb:BN_8', color: '#1e293b' },
+        { id: 'wlora5', fromRef: 'board:5', toRef: 'bb:I_9', color: '#eab308' },
+        { id: 'wlora6', fromRef: 'board:23', toRef: 'bb:I_10', color: '#22c55e' },
+        { id: 'wlora7', fromRef: 'board:19', toRef: 'bb:I_11', color: '#3b82f6' },
+        { id: 'wlora8', fromRef: 'board:18', toRef: 'bb:I_12', color: '#a855f7' },
+        { id: 'wlora9', fromRef: 'board:14', toRef: 'bb:I_13', color: '#f97316' },
+        { id: 'wlora10', fromRef: 'board:2', toRef: 'bb:I_18', color: '#22c55e' },
+        { id: 'wlora11', fromRef: 'bb:I_19', toRef: 'bb:BN_19', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'gsm_sim800l_sms_alert',
+    titleMs: 'SIM800L GSM — Amaran SMS Pintar (Perintah AT)',
+    titleEn: 'SIM800L GSM — Smart SMS Alert (AT Commands)',
+    descriptionMs: 'Menghantar amaran SMS melalui modul SIM800L menggunakan arahan AT + semakan kualiti isyarat GSM.',
+    descriptionEn: 'Sends SMS alerts over SIM800L GSM modem using AT commands and signal quality checks.',
+    boardId: 'uno',
+    boardIds: ['uno', 'nano', 'mega2560', 'esp32'],
+    family: 'arduino',
+    files: [
+      {
+        name: 'SIM800L_SMS_Alert.ino',
+        content: `// SIM800L GSM Modul — Penggera SMS & Semakan Rangkaian AT
+#include <SoftwareSerial.h>
+
+SoftwareSerial sim800(7, 8);
+const int BTN_PIN = 4;
+const int LED_PIN = 13;
+bool sentAlert = false;
+
+void setup() {
+  Serial.begin(9600);
+  sim800.begin(9600);
+  pinMode(BTN_PIN, INPUT_PULLUP);
+  pinMode(LED_PIN, OUTPUT);
+
+  sim800.println("AT");
+  delay(150);
+  sim800.println("AT+CSQ");
+  delay(150);
+  sim800.println("AT+CMGF=1");
+  Serial.println("Modem SIM800L Sedia!");
+}
+
+void loop() {
+  while (sim800.available()) {
+    Serial.println(sim800.readString());
+  }
+  if (digitalRead(BTN_PIN) == LOW && !sentAlert) {
+    sentAlert = true;
+    digitalWrite(LED_PIN, HIGH);
+    sim800.println("AT+CMGS=\\"+60123456789\\"");
+    delay(100);
+    sim800.print("AMARAN: Sensor pencetus diaktifkan!");
+    sim800.write(26);
+    Serial.println("SMS Amaran Dihantar!");
+  } else if (digitalRead(BTN_PIN) == HIGH) {
+    sentAlert = false;
+    digitalWrite(LED_PIN, LOW);
+  }
+  delay(200);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_gsm_1', defId: 'gsm_sim800l', x: 380, y: 404, rotation: 0, params: { gsmOperator: 'SimNet-4G' }, runtimeState: defaultRuntimeState({ gsmOperator: 'SimNet-4G' }) },
+        { instanceId: 'comp_gsm_btn', defId: 'pushbutton', x: 520, y: 436, rotation: 0, params: {}, runtimeState: defaultRuntimeState() },
+      ],
+      wires: [
+        { id: 'wgsm1', fromRef: 'board:5V', toRef: 'bb:BP_3', color: '#ef4444' },
+        { id: 'wgsm2', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wgsm3', fromRef: 'bb:I_7', toRef: 'bb:BP_7', color: '#ef4444' },
+        { id: 'wgsm4', fromRef: 'board:8', toRef: 'bb:I_9', color: '#22c55e' },
+        { id: 'wgsm5', fromRef: 'board:7', toRef: 'bb:I_10', color: '#3b82f6' },
+        { id: 'wgsm6', fromRef: 'bb:I_11', toRef: 'bb:BN_11', color: '#1e293b' },
+        { id: 'wgsm7', fromRef: 'board:4', toRef: 'bb:C_16', color: '#eab308' },
+        { id: 'wgsm8', fromRef: 'bb:I_16', toRef: 'bb:BN_16', color: '#1e293b' },
+      ],
+    },
+  },
+  {
+    id: 'esp32_espnow_multi_node',
+    titleMs: 'ESP32 ESP-NOW — Komunikasi Antara Beberapa ESP32',
+    titleEn: 'ESP32 ESP-NOW — Multi-ESP32 Peer Mesh Link',
+    descriptionMs: 'Pertukaran mesej peer-to-peer tanpa Wi-Fi router antara nod ESP32 menggunakan protokol ESP-NOW.',
+    descriptionEn: 'Peer-to-peer ESP-NOW wireless messaging between multiple virtual ESP32 nodes without a router.',
+    boardId: 'esp32',
+    boardIds: ['esp32', 'esp32_wroom_32', 'esp32_s3_devkit', 'esp32_c3_supermini'],
+    family: 'esp32',
+    files: [
+      {
+        name: 'ESP32_ESPNOW_Mesh.ino',
+        content: `// Multi-ESP32 ESP-NOW Peer Communication
+#include <WiFi.h>
+#include <esp_now.h>
+#include <DHT.h>
+
+DHT dht(4, DHT11);
+const int LED_TX = 2;
+int seq = 0;
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LED_TX, OUTPUT);
+  dht.begin();
+  WiFi.mode(WIFI_STA);
+  if (esp_now_init() == ESP_OK) {
+    Serial.println("ESP-NOW Multi-Node Dimulakan!");
+  }
+}
+
+void loop() {
+  seq++;
+  float temp = dht.readTemperature();
+  String msg = "NODE_A|SEQ=" + String(seq) + "|T=" + String(temp);
+  digitalWrite(LED_TX, HIGH);
+  esp_now_send(0, msg);
+  Serial.print("ESP-NOW TX -> ");
+  Serial.println(msg);
+  delay(250);
+  digitalWrite(LED_TX, LOW);
+  delay(750);
+}
+`,
+      },
+    ],
+    circuit: {
+      components: [
+        { instanceId: 'comp_enow_dht', defId: 'dht11', x: 400, y: 414, rotation: 0, params: { temperatureC: 28, humidityPct: 60 }, runtimeState: defaultRuntimeState({ temperatureC: 28, humidityPct: 60 }) },
+        { instanceId: 'comp_enow_led', defId: 'led_blue', x: 510, y: 426, rotation: 0, params: { color: '#3b82f6', forwardVoltage: 3.0 }, runtimeState: defaultRuntimeState({ color: '#3b82f6', forwardVoltage: 3.0 }) },
+      ],
+      wires: [
+        { id: 'wen1', fromRef: 'board:3.3V', toRef: 'bb:BP_3', color: '#ef4444' },
+        { id: 'wen2', fromRef: 'board:GND', toRef: 'bb:BN_2', color: '#1e293b' },
+        { id: 'wen3', fromRef: 'bb:I_9', toRef: 'bb:BP_9', color: '#ef4444' },
+        { id: 'wen4', fromRef: 'board:4', toRef: 'bb:I_10', color: '#0ea5e9' },
+        { id: 'wen5', fromRef: 'bb:I_11', toRef: 'bb:BN_11', color: '#1e293b' },
+        { id: 'wen6', fromRef: 'board:2', toRef: 'bb:I_16', color: '#3b82f6' },
+        { id: 'wen7', fromRef: 'bb:I_17', toRef: 'bb:BN_17', color: '#1e293b' },
+      ],
+    },
+  },
 ];
 
 export function getExamplesForBoard(board: BoardDefinition): BuiltInExample[] {

@@ -74,13 +74,14 @@ export function getSupportSurfaceY(wx: number, wy: number): number {
 export function disposeObject3D(root: THREE.Object3D): void {
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
-    if (mesh.geometry) {
+    if (mesh.geometry && !mesh.geometry.userData?.shared) {
       mesh.geometry.dispose();
     }
     const mat = (mesh as { material?: THREE.Material | THREE.Material[] }).material;
     if (mat) {
       const mats = Array.isArray(mat) ? mat : [mat];
       for (const m of mats) {
+        if (m.userData?.shared) continue;
         const record = m as unknown as Record<string, unknown>;
         for (const k of [
           'map',
@@ -1154,6 +1155,20 @@ export interface Component3DHandle {
   update: (comp: PlacedComponent, def: ComponentDefinition, simRunning: boolean) => void;
 }
 
+const SHARED_LEAD_MAT = new THREE.MeshStandardMaterial({
+  color: 0xdce2ea,
+  metalness: 0.9,
+  roughness: 0.24,
+});
+SHARED_LEAD_MAT.userData = { shared: true };
+
+const SHARED_CARRIER_MAT = new THREE.MeshStandardMaterial({
+  color: 0x111827,
+  roughness: 0.52,
+  metalness: 0.06,
+});
+SHARED_CARRIER_MAT.userData = { shared: true };
+
 function addComponentLeads(
   parent: THREE.Group,
   def: ComponentDefinition,
@@ -1167,11 +1182,7 @@ function addComponentLeads(
     pcbEdgeZ?: number;
   }
 ): void {
-  const leadMat = new THREE.MeshStandardMaterial({
-    color: 0xdce2ea,
-    metalness: 0.9,
-    roughness: 0.24,
-  });
+  const leadMat = SHARED_LEAD_MAT;
   const exitScaleX = options?.exitScaleX ?? 0.65;
   const maxExitAbsZ = options?.maxExitAbsZ ?? 0.28;
 
@@ -1181,11 +1192,7 @@ function addComponentLeads(
     const minLx = Math.min(...lxList);
     const maxLx = Math.max(...lxList);
     const avgLz = lzList.reduce((a, b) => a + b, 0) / lzList.length;
-    const carrierMat = new THREE.MeshStandardMaterial({
-      color: 0x111827,
-      roughness: 0.52,
-      metalness: 0.06,
-    });
+    const carrierMat = SHARED_CARRIER_MAT;
     const carrierW = Math.max(0.45, maxLx - minLx + 0.34);
     const carrier = new THREE.Mesh(
       new RoundedBoxGeometry(carrierW, 0.14, 0.24, 1, 0.02),
@@ -2842,6 +2849,88 @@ export function buildComponent3D(
       break;
     }
 
+    case 'battery_lipo': {
+      const p0 = def.pins[0];
+      const p1 = def.pins[1] || def.pins[0];
+      const lx0 = (p0.x - def.width / 2) * SCALE_3D;
+      const lz0 = (p0.y - def.height / 2) * SCALE_3D;
+      const lx1 = (p1.x - def.width / 2) * SCALE_3D;
+      const lz1 = (p1.y - def.height / 2) * SCALE_3D;
+      const sinkY = baseY > 0 ? -0.05 : 0.0;
+
+      // Red (+) and Black (-) JST insulated wire leads
+      const redWire = new THREE.Mesh(
+        new THREE.TubeGeometry(
+          new THREE.CatmullRomCurve3([
+            new THREE.Vector3(lx0, sinkY, lz0),
+            new THREE.Vector3(lx0, 0.34, lz0),
+            new THREE.Vector3(-0.36, 0.52, d3 * 0.35),
+          ]),
+          16,
+          0.036,
+          8,
+          false
+        ),
+        new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.42 })
+      );
+      const blkWire = new THREE.Mesh(
+        new THREE.TubeGeometry(
+          new THREE.CatmullRomCurve3([
+            new THREE.Vector3(lx1, sinkY, lz1),
+            new THREE.Vector3(lx1, 0.34, lz1),
+            new THREE.Vector3(0.36, 0.52, d3 * 0.35),
+          ]),
+          16,
+          0.036,
+          8,
+          false
+        ),
+        blackPlasticMat
+      );
+      group.add(redWire, blkWire);
+
+      // Metallic foil Li-Po pouch body
+      const pouchMat = new THREE.MeshStandardMaterial({
+        color: 0xcbd5e1,
+        metalness: 0.72,
+        roughness: 0.28,
+      });
+      const labelMat = new THREE.MeshStandardMaterial({
+        map: createIcPackageTexture('3.7V Li-Po', '1200mAh PCM', maxAniso),
+        metalness: 0.25,
+        roughness: 0.35,
+      });
+      const pouch = new THREE.Mesh(
+        new RoundedBoxGeometry(w3 * 0.92, 0.62, d3 * 0.72, 2, 0.09),
+        [pouchMat, pouchMat, labelMat, pouchMat, pouchMat, pouchMat]
+      );
+      pouch.position.set(0, 0.46, -0.14);
+      pouch.castShadow = true;
+
+      // Amber Kapton protection tape & PCM protection board strip
+      const kaptonStrip = new THREE.Mesh(
+        new RoundedBoxGeometry(w3 * 0.94, 0.44, 0.32, 1, 0.03),
+        new THREE.MeshPhysicalMaterial({
+          color: 0xd97706,
+          roughness: 0.22,
+          clearcoat: 0.85,
+          transparent: true,
+          opacity: 0.86,
+        })
+      );
+      kaptonStrip.position.set(0, 0.48, d3 * 0.24);
+
+      const jstHeader = new THREE.Mesh(
+        new RoundedBoxGeometry(0.55, 0.24, 0.28, 1, 0.02),
+        new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 })
+      );
+      jstHeader.position.set(0, 0.48, d3 * 0.38);
+
+      group.add(pouch, kaptonStrip, jstHeader);
+      tagInteractive(group, 'select');
+      break;
+    }
+
     case 'power_supply': {
       addComponentLeads(group, def, 0.30, 0.032, pinSink, {
         exitScaleX: 1,
@@ -3708,6 +3797,146 @@ export function buildComponent3D(
       break;
     }
 
+    case 'gsm_sim800l': {
+      addComponentLeads(group, def, 0.32, 0.032, pinSink, {
+        exitScaleX: 0.92,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.34,
+      });
+      const redPcb = new THREE.Mesh(
+        new RoundedBoxGeometry(w3 * 0.92, 0.16, d3 * 0.82, 2, 0.03),
+        new THREE.MeshStandardMaterial({
+          color: 0xb91c1c,
+          roughness: 0.36,
+          metalness: 0.12,
+          normalMap: plasticBump,
+          normalScale: new THREE.Vector2(0.75, 0.75),
+        })
+      );
+      redPcb.position.y = 0.38;
+      redPcb.castShadow = true;
+
+      const shieldTex = createRfShieldTexture('SIM800L', 'GSM/GPRS', maxAniso);
+      const rfShield = new THREE.Mesh(
+        new RoundedBoxGeometry(w3 * 0.56, 0.2, d3 * 0.52, 1, 0.02),
+        [
+          silverMetalMat,
+          silverMetalMat,
+          new THREE.MeshStandardMaterial({ map: shieldTex, metalness: 0.68, roughness: 0.26 }),
+          silverMetalMat,
+          silverMetalMat,
+          silverMetalMat,
+        ]
+      );
+      rfShield.position.set(-0.08, 0.54, -0.05);
+      rfShield.castShadow = true;
+
+      // Brass IPEX connector + helical copper coil spring antenna
+      const ipex = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.12, 12), brassMat);
+      ipex.position.set(w3 * 0.34, 0.50, -d3 * 0.28);
+      const helixPts: THREE.Vector3[] = [];
+      const turns = 5.5;
+      const steps = lowQuality ? 26 : 44;
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const ang = t * Math.PI * 2 * turns;
+        helixPts.push(
+          new THREE.Vector3(
+            w3 * 0.34 + Math.cos(ang) * 0.15,
+            0.56 + t * 0.92,
+            -d3 * 0.28 + Math.sin(ang) * 0.15
+          )
+        );
+      }
+      const coilAnt = new THREE.Mesh(
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3(helixPts), steps, 0.024, 6, false),
+        brassMat
+      );
+
+      // Nano-SIM metal cage peeking on left edge
+      const simCage = new THREE.Mesh(
+        new RoundedBoxGeometry(w3 * 0.44, 0.07, d3 * 0.46, 1, 0.01),
+        silverMetalMat
+      );
+      simCage.position.set(-0.08, 0.27, -0.06);
+
+      const netMat = new THREE.MeshStandardMaterial({
+        color: 0x22c55e,
+        emissive: new THREE.Color(0x22c55e),
+        emissiveIntensity: 0.2,
+      });
+      const netLed = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.14), netMat);
+      netLed.position.set(w3 * 0.32, 0.48, d3 * 0.14);
+
+      group.add(redPcb, rfShield, ipex, coilAnt, simCage, netLed);
+      tagInteractive(group, 'select');
+      updateFn = (nextComp) => {
+        const active = nextComp.runtimeState.gsmActiveTx;
+        const reg = nextComp.runtimeState.gsmRegistered;
+        netMat.color.setHex(active ? 0x38bdf8 : reg ? 0x22c55e : 0xf59e0b);
+        netMat.emissive.setHex(active ? 0x38bdf8 : reg ? 0x22c55e : 0xf59e0b);
+        netMat.emissiveIntensity = active ? 2.8 : reg ? 1.2 : 0.4;
+      };
+      break;
+    }
+
+    case 'lora_sx1278': {
+      addComponentLeads(group, def, 0.32, 0.032, pinSink, {
+        exitScaleX: 0.92,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.34,
+      });
+      const bluePcb = new THREE.Mesh(
+        new RoundedBoxGeometry(w3 * 0.94, 0.16, d3 * 0.82, 2, 0.03),
+        new THREE.MeshStandardMaterial({
+          color: 0x1e3a8a,
+          roughness: 0.36,
+          metalness: 0.14,
+          normalMap: plasticBump,
+          normalScale: new THREE.Vector2(0.75, 0.75),
+        })
+      );
+      bluePcb.position.y = 0.38;
+      bluePcb.castShadow = true;
+
+      const shieldTex = createRfShieldTexture('Ra-02', 'SX1278 LoRa', maxAniso);
+      const rfShield = new THREE.Mesh(
+        new RoundedBoxGeometry(w3 * 0.56, 0.2, d3 * 0.56, 1, 0.02),
+        [
+          silverMetalMat,
+          silverMetalMat,
+          new THREE.MeshStandardMaterial({ map: shieldTex, metalness: 0.7, roughness: 0.25 }),
+          silverMetalMat,
+          silverMetalMat,
+          silverMetalMat,
+        ]
+      );
+      rfShield.position.set(-0.08, 0.54, 0);
+      rfShield.castShadow = true;
+
+      // Gold SMA/IPEX collar + vertical dipole RF whip mast
+      const smaBase = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.16, 12), goldMat);
+      smaBase.position.set(w3 * 0.34, 0.50, -d3 * 0.26);
+      const rfMast = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.095, 1.65, 12), blackPlasticMat);
+      rfMast.position.set(w3 * 0.34, 1.38, -d3 * 0.26);
+      rfMast.castShadow = true;
+
+      const txMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: new THREE.Color(0x38bdf8),
+        emissiveIntensity: 0.15,
+      });
+      const txLed = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.14), txMat);
+      txLed.position.set(w3 * 0.32, 0.48, d3 * 0.18);
+
+      group.add(bluePcb, rfShield, smaBase, rfMast, txLed);
+      tagInteractive(group, 'select');
+      updateFn = (nextComp) => {
+        txMat.emissiveIntensity = nextComp.runtimeState.loraActiveTx ? 3.0 : 0.25;
+      };
+      break;
+    }
+
     case 'bluetooth_hc05':
     case 'wifi_esp01':
     case 'ir_receiver':
@@ -3771,13 +4000,49 @@ export function buildComponent3D(
     }
   }
 
+  // Thermal overheat / permanent burnout 3D indicator halo at component footprint
+  const thermalGeo = new THREE.RingGeometry(
+    Math.max(w3, d3) * 0.38,
+    Math.max(w3, d3) * 0.47,
+    lowQuality ? 16 : 24
+  );
+  thermalGeo.rotateX(-Math.PI / 2);
+  const thermalMat = new THREE.MeshBasicMaterial({
+    color: 0xf97316,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+  });
+  const thermalRing = new THREE.Mesh(thermalGeo, thermalMat);
+  thermalRing.position.y = 0.035;
+  thermalRing.visible = false;
+  group.add(thermalRing);
+
+  const baseUpdateFn = updateFn;
+  const wrappedUpdateFn: Component3DHandle['update'] = (nextComp, nextDef, simRunning) => {
+    baseUpdateFn(nextComp, nextDef, simRunning);
+    const rt = nextComp.runtimeState;
+    if (rt.damaged) {
+      thermalRing.visible = true;
+      thermalMat.color.setHex(0xef4444);
+      thermalMat.opacity = 0.92;
+    } else if (rt.overheated || (rt.temperatureC ?? 25) >= 65) {
+      thermalRing.visible = true;
+      thermalMat.color.setHex(0xf97316);
+      thermalMat.opacity = 0.78;
+    } else {
+      thermalRing.visible = false;
+    }
+  };
+
   return {
     instanceId: comp.instanceId,
     defId: comp.defId,
     model: def.model,
     group,
     selectionRing,
-    update: updateFn,
+    update: wrappedUpdateFn,
   };
 }
 

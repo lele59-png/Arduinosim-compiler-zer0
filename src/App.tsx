@@ -4,6 +4,7 @@ import { CodeEditorPane } from './components/CodeEditorPane';
 import { HardwareUploadDialog } from './components/HardwareUploadDialog';
 import { HexInspectorModal } from './components/HexInspectorModal';
 import { ExportConfigModal } from './components/ExportConfigModal';
+import { BluetoothRemoteModal } from './components/BluetoothRemoteModal';
 import { IdeTopBar } from './components/IdeTopBar';
 import { MainMenuScreen } from './components/MainMenuScreen';
 import { ManagersSheet } from './components/ManagersSheet';
@@ -373,6 +374,7 @@ export const App: React.FC = () => {
       <HardwareUploadDialog />
       <HexInspectorModal />
       <ExportConfigModal />
+      <BluetoothRemoteModal />
       {isElectronExe && <OllamaAssistantModal />}
 
       {/* Unsaved Changes Prompt */}

@@ -62,6 +62,9 @@ const MODEL_PREFIX_MAP: Record<string, string> = {
   voltage_reg_7805: 'REG',
   ic_74hc595: 'IC',
   sd_card_module: 'SD',
+  gsm_sim800l: 'GSM',
+  lora_sx1278: 'LORA',
+  battery_lipo: 'LIPO',
 };
 
 export function getComponentLabelPrefix(def?: ComponentDefinition | null): string {

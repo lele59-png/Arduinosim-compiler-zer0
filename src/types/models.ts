@@ -146,6 +146,8 @@ export type SerialTab =
   | 'BUS_SNIFFER'
   | 'I2C_TELEMETRY'
   | 'WIRELESS'
+  | 'GPIO'
+  | 'DEBUG'
   | 'STATS';
 export type FirmwareSource = 'BRIDGE' | 'BRIDGE_DIRECT' | 'FILE';
 
@@ -317,6 +319,12 @@ export interface ComponentParams {
   rtcMinute?: number | null;
   rtcSecond?: number | null;
   outputVoltage?: number | null;
+  capacityMah?: number | null;
+  internalResistanceOhm?: number | null;
+  maxTempC?: number | null;
+  thermalResistanceCPerW?: number | null;
+  loraFreqMhz?: number | null;
+  gsmOperator?: string | null;
   [key: string]: unknown;
 }
 
@@ -435,6 +443,25 @@ export interface ComponentRuntimeState {
   sdActive?: boolean;
   laserOn?: boolean;
   regulatedVolts?: number;
+  overheated?: boolean;
+  damaged?: boolean;
+  faultReason?: string | null;
+  powerMw?: number;
+  batteryPct?: number;
+  capacityMah?: number;
+  gsmRegistered?: boolean;
+  gsmOperator?: string;
+  gsmSignalRssi?: number;
+  gsmLastSms?: string;
+  gsmPhoneNumber?: string;
+  gsmModemReady?: boolean;
+  gsmActiveTx?: boolean;
+  loraFreqMhz?: number;
+  loraRssi?: number;
+  loraLastPacket?: string;
+  loraTxCount?: number;
+  loraRxCount?: number;
+  loraActiveTx?: boolean;
 }
 
 export type StickyNoteColor = 'AMBER' | 'SKY' | 'EMERALD' | 'ROSE' | 'SLATE';
@@ -652,10 +679,95 @@ export interface BusTrafficFrame {
 export interface WirelessPacket {
   id: string;
   timestampMs: number;
-  protocol: 'WIFI' | 'HTTP' | 'MQTT' | 'WS' | 'BLE' | 'BT_CLASSIC';
+  protocol: 'WIFI' | 'HTTP' | 'MQTT' | 'WS' | 'BLE' | 'BT_CLASSIC' | 'ESPNOW' | 'LORA' | 'GSM' | 'TCP' | 'UDP';
   direction: 'TX' | 'RX' | 'SYS';
   topicOrPeer: string;
   payload: string;
+}
+
+export interface MultiEspPeerNode {
+  id: string;
+  name: string;
+  macAddress: string;
+  protocol: 'ESPNOW' | 'MQTT' | 'HTTP' | 'LORA';
+  online: boolean;
+  autoReply: boolean;
+  lastPacket: string;
+  lastSeenMs: number;
+}
+
+export interface DebugWatchVar {
+  name: string;
+  type: string;
+  value: string;
+  scope: 'global' | 'local';
+}
+
+export type BtRemoteMode = 'REMOTE_CONTROL' | 'REMOTE_SENSOR' | 'FULL_LAB';
+
+export type BtRemotePacketType =
+  | 'PAIR_REQ'
+  | 'PAIR_ACK'
+  | 'PING'
+  | 'PONG'
+  | 'SET_MODE'
+  | 'INPUT_STATE'
+  | 'SENSOR_FRAME'
+  | 'HOST_TELEMETRY';
+
+export interface BtRemoteProtocolPacket<T = unknown> {
+  v: 1;
+  type: BtRemotePacketType;
+  seq: number;
+  ts: number;
+  deviceId: string;
+  mode?: BtRemoteMode;
+  payload: T;
+}
+
+export interface BtRemoteClientInfo {
+  clientId: string;
+  name: string;
+  address: string;
+  transport: 'RFCOMM' | 'BLE' | 'COM';
+  mode: BtRemoteMode;
+  connectedAt: number;
+  lastHeartbeatAt: number;
+  latencyMs: number;
+  rxPackets: number;
+  txPackets: number;
+}
+
+export interface BtRemoteInputState {
+  switches: Record<string, boolean>;
+  buttons: Record<string, boolean>;
+  sliders: Record<string, number>;
+  potPct?: number;
+  joystick?: { x: number; y: number; pressed: boolean };
+  digitalPins?: Record<string, number>;
+  analogPins?: Record<string, number>;
+}
+
+export interface BtRemoteSensorPayload {
+  accelX: number;
+  accelY: number;
+  accelZ: number;
+  gyroX: number;
+  gyroY: number;
+  gyroZ: number;
+  micRmsPct: number;
+}
+
+export interface BtRemoteTelemetrySnapshot {
+  ts: number;
+  simRunning: boolean;
+  simTimeMs: number;
+  boardId: string;
+  gpio: Record<string, { val: number; pwm: number; mode: string }>;
+  serialTail: string[];
+  faultCount: number;
+  totalCurrentMa: number;
+  maxTempC: number;
 }
 
 export interface WirelessSimState {
@@ -671,6 +783,11 @@ export interface WirelessSimState {
   bleDeviceName: string;
   btClassicConnected: boolean;
   btPairedPeer: string;
+  espNowEnabled?: boolean;
+  espNowMac?: string;
+  espNowPeers?: MultiEspPeerNode[];
+  httpServerPort?: number;
+  httpRoutes?: string[];
   packets: WirelessPacket[];
 }
 
@@ -843,6 +960,23 @@ export function defaultRuntimeState(params?: ComponentParams): ComponentRuntimeS
     sdActive: false,
     laserOn: false,
     regulatedVolts: 0,
+    overheated: false,
+    damaged: false,
+    faultReason: null,
+    powerMw: 0,
+    batteryPct: 100,
+    capacityMah: Number(params?.capacityMah ?? 1200),
+    gsmRegistered: true,
+    gsmOperator: String(params?.gsmOperator ?? 'SimNet-4G'),
+    gsmSignalRssi: 24,
+    gsmLastSms: '',
+    gsmPhoneNumber: '+60123456789',
+    gsmModemReady: false,
+    loraFreqMhz: Number(params?.loraFreqMhz ?? 433),
+    loraRssi: -58,
+    loraLastPacket: '',
+    loraTxCount: 0,
+    loraRxCount: 0,
   };
 }
 

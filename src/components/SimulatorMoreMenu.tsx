@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
+  Bluetooth,
   BookOpen,
   Camera,
   Check,
@@ -51,6 +52,7 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({
     setShowKeyboardShortcuts,
     setShowThemeCustomizer,
     setShowExportConfig,
+    setShowBluetoothRemote,
     setBreadboardColor,
     toggleComponentLabels,
     clearNotes,
@@ -372,6 +374,18 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({
           >
             <Palette className="w-4 h-4 shrink-0 text-pink-500" />
             <span>{isMs ? 'Penyesuai Tema Warna' : 'Color Theme Customizer'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              setShowBluetoothRemote(true);
+            }}
+            className="w-full px-3 py-2 flex items-center gap-2.5 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 text-left cursor-pointer font-medium"
+          >
+            <Bluetooth className="w-4 h-4 shrink-0 text-sky-400" />
+            <span>{isMs ? 'Bluetooth Remote (APK ↔ EXE)' : 'Bluetooth Remote (APK ↔ EXE)'}</span>
           </button>
 
           <button

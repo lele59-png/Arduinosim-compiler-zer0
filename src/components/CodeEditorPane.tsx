@@ -681,6 +681,7 @@ export const CodeEditorPane: React.FC = () => {
     deleteSketchFile,
     updateFileCode,
     jumpToCodeLine,
+    toggleBreakpoint,
     applyDetectedHardware,
     setPaneView,
     verifyCode,
@@ -836,6 +837,10 @@ export const CodeEditorPane: React.FC = () => {
 
   const lines = useMemo(() => code.split('\n'), [code]);
   linesRef.current = lines;
+  const fileBreakpointsSet = useMemo(
+    () => new Set(state.breakpointsByFile[activeFile?.name ?? ''] ?? []),
+    [state.breakpointsByFile, activeFile?.name]
+  );
   const lineStartOffsets = useMemo(() => {
     const out: number[] = [];
     let pos = 0;
@@ -3349,6 +3354,8 @@ export const CodeEditorPane: React.FC = () => {
               const ln = idx + 1;
               const isHiddenBody = hiddenLinesSet.has(ln);
               const isSim = state.activeSimLine === ln;
+              const isPausedBp = state.pausedAtBreakpointLine === ln;
+              const hasBreakpoint = fileBreakpointsSet.has(ln);
               const isErr = errorLineSet.has(ln);
               const isWarn = !isErr && warningLineSet.has(ln);
               const lineDiags = lineDiagnosticsMap.get(ln);
@@ -3376,7 +3383,9 @@ export const CodeEditorPane: React.FC = () => {
                   style={{ height: `${lineHeightPx}px` }}
                   title={diagTooltip}
                   className={`px-1 flex items-center justify-between gap-0.5 ${
-                    isSim
+                    isPausedBp
+                      ? 'bg-rose-500/30 text-rose-300 font-bold'
+                      : isSim
                       ? 'bg-[#00979D]/25 text-[#00979D] font-bold'
                       : isErr
                       ? 'bg-rose-500/20 text-rose-500 font-bold'
@@ -3412,9 +3421,31 @@ export const CodeEditorPane: React.FC = () => {
                   ) : isWarn ? (
                     <AlertTriangle className="w-3 h-3 shrink-0 text-amber-500" />
                   ) : (
-                    <span className="w-4 shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => activeFile && toggleBreakpoint(activeFile.name, ln)}
+                      title={isMs ? `Togol breakpoint baris ${ln}` : `Toggle breakpoint at line ${ln}`}
+                      className="w-4 h-4 flex items-center justify-center shrink-0 cursor-pointer group"
+                    >
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full transition-all ${
+                          hasBreakpoint
+                            ? isPausedBp
+                              ? 'bg-amber-400 ring-2 ring-rose-500'
+                              : 'bg-rose-500'
+                            : 'bg-transparent group-hover:bg-rose-500/40'
+                        }`}
+                      />
+                    </button>
                   )}
-                  <span className="w-5 text-right">{ln}</span>
+                  <button
+                    type="button"
+                    onClick={() => activeFile && toggleBreakpoint(activeFile.name, ln)}
+                    title={isMs ? `Klik untuk togol breakpoint baris ${ln}` : `Click to toggle breakpoint line ${ln}`}
+                    className="w-5 text-right cursor-pointer hover:text-rose-400"
+                  >
+                    {ln}
+                  </button>
                   {hasFold ? (
                     <button
                       type="button"

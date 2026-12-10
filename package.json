@@ -46,6 +46,10 @@
     "icon": "build/icon.ico",
     "compression": "normal",
     "asar": true,
+    "electronLanguages": [
+      "en-US",
+      "ms"
+    ],
     "directories": {
       "output": "release"
     },

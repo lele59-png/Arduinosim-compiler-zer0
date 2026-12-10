@@ -178,6 +178,9 @@ jobs:
       - name: Sync web assets ke Android
         run: bunx cap sync android
 
+      - name: Pasang bridge Kotlin Bluetooth native ke Android
+        run: node scripts/sync-android-native.mjs
+
       - name: Pasang ikon & splash APK
         run: |
           if [ -d assets/android-res ] && [ -d android/app/src/main/res ]; then
@@ -367,8 +370,9 @@ jobs:
           ./build/bin/arduino-cli.exe core list
           ./build/bin/arduino-cli.exe core list | grep -q "arduino:avr"
 
-          # Buang fail arkib muat turun sementara supaya saiz .exe kekal optimum & selamat untuk NSIS
+          # Buang fail arkib muat turun sementara & dokumentasi AVR (share/doc/man/info, examples) supaya saiz .exe kekal optimum & selamat untuk NSIS
           rm -rf build/tmp-arduino-downloads build/tmp-arduino-user build/bin/arduino-data/staging build/bin/arduino-data/tmp
+          find build/bin/arduino-data -type d \( -iname "doc" -o -iname "docs" -o -iname "man" -o -iname "info" -o -iname "examples" -o -iname "share" \) -exec rm -rf {} + 2>/dev/null || true
           du -sh build/bin/arduino-data
 
       - name: Pasang sedia semua library Arduino dalam installer Windows (.exe)
@@ -450,10 +454,10 @@ jobs:
             cp -rf build/tmp-arduino-lib-user/libraries/* build/bin/bundled-libraries/
           fi
 
-          # Buang folder lama 'arch' pada akar library (depth 2 sahaja — jangan buang src/arch) & folder dokumentasi/ujian supaya saiz installer kekal ringan
+          # Buang folder lama 'arch' pada akar library & folder dokumentasi/contoh/ujian supaya saiz installer kekal ringan (<1400 MB unpacked)
           rm -rf build/bin/bundled-libraries/arch build/bin/bundled-libraries/ARCH
           find build/bin/bundled-libraries -mindepth 2 -maxdepth 2 -type d -iname "arch" -exec rm -rf {} + 2>/dev/null || true
-          find build/bin/bundled-libraries -mindepth 2 -maxdepth 3 -type d \( -iname ".git" -o -iname ".github" -o -iname "docs" -o -iname "doc" -o -iname "test" -o -iname "tests" -o -iname "extras" \) -exec rm -rf {} + 2>/dev/null || true
+          find build/bin/bundled-libraries -mindepth 2 -maxdepth 3 -type d \( -iname ".git" -o -iname ".github" -o -iname "docs" -o -iname "doc" -o -iname "test" -o -iname "tests" -o -iname "extras" -o -iname "examples" -o -iname "example" \) -exec rm -rf {} + 2>/dev/null || true
 
           LIB_COUNT=$(find build/bin/bundled-libraries -mindepth 1 -maxdepth 1 -type d | wc -l)
           echo "Jumlah library terbina dalam .exe: $LIB_COUNT"
@@ -484,9 +488,9 @@ jobs:
           powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath 'ollama-win.zip' -DestinationPath 'build/bin' -Force"
           rm -f ollama-win.zip "build/bin/ollama app.exe" build/bin/LICENSE* build/bin/README* 2>/dev/null || true
 
-          # Buang pustaka GPU besar (CUDA/ROCm/HIP/Vulkan/SYCL) supaya kekal selamat bawah had 2 GB NSIS dan serasi semua PC Windows CPU
+          # Buang semua pustaka GPU besar (CUDA/ROCm/HIP/Vulkan/SYCL) di mana-mana kedalaman supaya kekal selamat bawah had 2 GB NSIS dan serasi semua PC Windows CPU
           if [ -d build/bin/lib/ollama ]; then
-            find build/bin/lib/ollama -maxdepth 3 \( -iname "*cuda*" -o -iname "*cublas*" -o -iname "*cudnn*" -o -iname "*roc*" -o -iname "*hip*" -o -iname "*vulkan*" -o -iname "*mlx*" -o -iname "*sycl*" -o -iname "*oneapi*" \) -exec rm -rf {} + 2>/dev/null || true
+            find build/bin/lib/ollama \( -iname "*cuda*" -o -iname "*cublas*" -o -iname "*cudnn*" -o -iname "*roc*" -o -iname "*hip*" -o -iname "*vulkan*" -o -iname "*mlx*" -o -iname "*sycl*" -o -iname "*oneapi*" -o -iname "*.pdb" \) -exec rm -rf {} + 2>/dev/null || true
             ls -lh build/bin/lib/ollama || true
           fi
           ls -lh build/bin/ollama.exe
@@ -509,11 +513,9 @@ jobs:
           done
           [ "$READY" = "1" ] || { cat build/ollama-ci.log || true; echo "GAGAL memulakan pelayan Ollama CI."; exit 1; }
 
-          # Nota: NSIS 32-bit (makensis.exe) menghadapi ralat "Installer integrity check has failed" jika saiz win-unpacked melebihi ~1.35 GB
-          # atau fail .exe terlalu besar. Pilih qwen2.5-coder:1.5b hanya jika build/bin <=980 MB; jika tidak, turun ke qwen2.5-coder:0.5b (~398 MB).
-          PRIMARY_MODEL="qwen2.5-coder:1.5b"
-          FALLBACK_MODEL="qwen2.5-coder:0.5b"
-          CHOSEN_MODEL="$PRIMARY_MODEL"
+          # Gunakan model ringan qwen2.5-coder:0.5b (~398 MB) supaya jumlah release/win-unpacked kekal jauh di bawah had NSIS 1400 MB (<1200 MB selamat).
+          # Pengguna boleh tambah qwen2.5-coder:1.5b / 7b secara auto dari tetapan aplikasi jika mahu.
+          CHOSEN_MODEL="qwen2.5-coder:0.5b"
 
           pull_and_verify_model() {
             local MODEL="$1"
@@ -535,18 +537,6 @@ jobs:
 
           pull_and_verify_model "$CHOSEN_MODEL" || { echo "GAGAL memuat turun model offline $CHOSEN_MODEL untuk .exe."; exit 1; }
 
-          BIN_MB=$(du -sm build/bin | awk '{print $1}')
-          echo "Saiz unpacked build/bin dengan $CHOSEN_MODEL: ${BIN_MB} MB"
-          if [ "${BIN_MB:-0}" -gt 980 ]; then
-            echo "AMARAN: build/bin (${BIN_MB} MB) melebihi ambang selamat NSIS 980 MB (campur Electron akan melebihi ~1.25 GB). Bertukar ke $FALLBACK_MODEL untuk elak NSIS integrity error..."
-            rm -rf build/bin/ollama-models/*
-            mkdir -p build/bin/ollama-models
-            CHOSEN_MODEL="$FALLBACK_MODEL"
-            pull_and_verify_model "$CHOSEN_MODEL" || { echo "GAGAL memuat turun model fallback $CHOSEN_MODEL."; exit 1; }
-            BIN_MB=$(du -sm build/bin | awk '{print $1}')
-            echo "Saiz unpacked build/bin dengan $CHOSEN_MODEL: ${BIN_MB} MB"
-          fi
-
           find build/bin/ollama-models/blobs -type f -size +100M | grep -q .
 
           # Ujian inferens CPU sebenar secara offline untuk sahkan model terpasang berjalan tanpa ralat DLL
@@ -560,11 +550,11 @@ jobs:
           wait "$OLLAMA_PID" 2>/dev/null || true
           rm -f build/ollama-ci.log
           trap - EXIT
-          du -sh build/bin/ollama-models build/bin
+          du -sm build/bin/* 2>/dev/null || true
           BIN_MB=$(du -sm build/bin | awk '{print $1}')
           echo "Saiz akhir unpacked build/bin: ${BIN_MB} MB"
-          if [ "${BIN_MB:-0}" -gt 1050 ]; then
-            echo "GAGAL: build/bin (${BIN_MB} MB) terlalu besar untuk NSIS selamat!"
+          if [ "${BIN_MB:-0}" -gt 920 ]; then
+            echo "GAGAL: build/bin (${BIN_MB} MB) berisiko melebihi had NSIS!"
             exit 1
           fi
 
@@ -576,6 +566,7 @@ jobs:
       - name: Namakan semula installer & semak integriti
         run: |
           if [ -d release/win-unpacked ]; then
+            du -sm release/win-unpacked/* 2>/dev/null || true
             UNPACKED_MB=$(du -sm release/win-unpacked | awk '{print $1}')
             echo "Saiz release/win-unpacked: ${UNPACKED_MB} MB"
             if [ "${UNPACKED_MB:-0}" -gt 1400 ]; then

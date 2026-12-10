@@ -602,6 +602,46 @@ function buildPlan(
     [ss, rst, board.spi.sck, board.spi.mosi, board.spi.miso].forEach((p) => assignedPins.add(p));
   }
 
+  if (src.includes('LoRa.h') || /\bLoRa\.(?:begin|setPins|beginPacket)\b/.test(src)) {
+    const pinsMatch = src.match(/LoRa\.setPins\s*\(\s*([^,\s)]+)\s*,\s*([^,\s)]+)/);
+    const nss = (pinsMatch && resolveToken(pinsMatch[1], aliases, board)?.[0]) || board.spi.ss;
+    const rst = (pinsMatch && resolveToken(pinsMatch[2], aliases, board)?.[0]) || '9';
+    parts.push({
+      key: 'lora_sx1278',
+      defId: 'lora_sx1278',
+      pinBindings: [
+        ['3.3V', '3.3V'],
+        ['GND', 'GND'],
+        ['NSS', nss],
+        ['MOSI', board.spi.mosi],
+        ['MISO', board.spi.miso],
+        ['SCK', board.spi.sck],
+        ['RST', rst],
+      ],
+      hintNames: ['lora', 'sx1278', 'ra02'],
+    });
+    [nss, rst, board.spi.sck, board.spi.mosi, board.spi.miso].forEach((p) => assignedPins.add(p));
+  }
+
+  if (/\bsim800|gsm\b|AT\+CMGS|AT\+CSQ/i.test(src)) {
+    const swMatch = src.match(/SoftwareSerial\s+([A-Za-z_]\w*)\s*\(\s*([^,\s)]+)\s*,\s*([^,\s)]+)/);
+    const rxPin = (swMatch && resolveToken(swMatch[2], aliases, board)?.[0]) || '7';
+    const txPin = (swMatch && resolveToken(swMatch[3], aliases, board)?.[0]) || '8';
+    parts.push({
+      key: 'gsm_sim800l',
+      defId: 'gsm_sim800l',
+      pinBindings: [
+        ['VCC', '5V'],
+        ['GND', 'GND'],
+        ['TXD', rxPin],
+        ['RXD', txPin],
+      ],
+      hintNames: uniqueHints([swMatch?.[1], 'sim800', 'sim800l', 'gsm']),
+    });
+    assignedPins.add(rxPin);
+    assignedPins.add(txPin);
+  }
+
   for (const dhtMatch of src.matchAll(/\bDHT\w*\s+([A-Za-z_]\w*)\s*\(\s*([^,\s)]+)(?:\s*,\s*([^,\s)]+))?/g)) {
     const dhtVar = dhtMatch[1];
     const resolved = resolveToken(dhtMatch[2], aliases, board);

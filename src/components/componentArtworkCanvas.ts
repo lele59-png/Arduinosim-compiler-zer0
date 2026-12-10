@@ -899,6 +899,31 @@ export function drawPlacedComponent(
     drawComponentBody(ctx, comp, def, rt);
   }
 
+  // Advanced thermal & electrical damage indicators on the part body
+  if (rt.damaged) {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
+    roundRect(ctx, 1, 1, def.width - 2, def.height - 2, 5);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(244, 63, 94, 0.9)';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.fillStyle = '#f43f5e';
+    ctx.font = 'bold 8px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('BURNT', def.width / 2, Math.min(def.height - 8, 12));
+  } else if (rt.overheated || (rt.temperatureC ?? 25) >= 75) {
+    ctx.strokeStyle = 'rgba(249, 115, 22, 0.85)';
+    ctx.lineWidth = 1.8;
+    roundRect(ctx, 0, 0, def.width, def.height, 6);
+    ctx.stroke();
+    ctx.fillStyle = '#fb923c';
+    ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${Math.round(rt.temperatureC ?? 75)}°C`, def.width / 2, 9);
+  }
+
   ctx.restore();
 
   // Draw pins in unrotated world coords so labels stay legible & click-accurate
@@ -2251,6 +2276,94 @@ function drawComponentBody(
     ctx.fillStyle = rt.sdActive ? '#34d399' : '#334155';
     ctx.beginPath();
     ctx.arc(10, 14, 3, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (model === 'gsm_sim800l') {
+    drawBottomLeads(h - 10, 2.4);
+    // Red SIM800L breakout PCB
+    ctx.fillStyle = '#b91c1c';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 5);
+    ctx.fill();
+    ctx.strokeStyle = '#fca5a5';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // Silver GSM RF shield
+    ctx.fillStyle = '#cbd5e1';
+    roundRect(ctx, 14, 10, w - 34, h - 32, 3);
+    ctx.fill();
+    ctx.fillStyle = '#334155';
+    ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SIM800L', (w - 6) / 2, (h - 12) / 2);
+    // Brass IPEX antenna & spring coil
+    ctx.fillStyle = '#eab308';
+    ctx.beginPath();
+    ctx.arc(w - 11, 14, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#d97706';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(w - 11, 10);
+    ctx.lineTo(w - 11, 2);
+    ctx.stroke();
+    // Network status LED
+    ctx.fillStyle = rt.gsmRegistered ? '#22c55e' : '#ef4444';
+    ctx.beginPath();
+    ctx.arc(10, 12, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (model === 'lora_sx1278') {
+    drawBottomLeads(h - 10, 2.4);
+    // Deep blue Ra-02 / SX1278 LoRa module PCB
+    ctx.fillStyle = '#1e3a8a';
+    roundRect(ctx, 2, 2, w - 4, h - 12, 5);
+    ctx.fill();
+    ctx.strokeStyle = '#93c5fd';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // Aluminum RF shield can
+    ctx.fillStyle = '#e2e8f0';
+    roundRect(ctx, 12, 10, w - 32, h - 30, 3);
+    ctx.fill();
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SX1278', (w - 8) / 2, (h - 14) / 2);
+    // IPEX antenna port
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.arc(w - 10, 13, 3.8, 0, Math.PI * 2);
+    ctx.fill();
+    // TX activity LED
+    ctx.fillStyle = (rt.loraTxCount ?? 0) > 0 ? '#38bdf8' : '#334155';
+    ctx.beginPath();
+    ctx.arc(9, 12, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (model === 'battery_lipo') {
+    drawBottomLeads(h - 10, 2.4);
+    // Metallic silver-grey Li-Po pouch cell
+    ctx.fillStyle = '#cbd5e1';
+    roundRect(ctx, 4, 4, w - 8, h - 16, 6);
+    ctx.fill();
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    // Yellow Kapton protection tape strip at top
+    ctx.fillStyle = '#d97706';
+    roundRect(ctx, 5, 4, w - 10, 12, 3);
+    ctx.fill();
+    const pct = Math.max(0, Math.min(100, Number(rt.batteryPct ?? comp.params.batteryPct ?? 100)));
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 8px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${Number(comp.params.voltage ?? 3.7).toFixed(1)}V ${Math.round(pct)}%`, w / 2, (h - 6) / 2);
+    // Charge bar
+    ctx.fillStyle = '#334155';
+    roundRect(ctx, 10, h - 22, w - 20, 4, 2);
+    ctx.fill();
+    ctx.fillStyle = pct > 35 ? '#10b981' : pct > 15 ? '#f59e0b' : '#ef4444';
+    roundRect(ctx, 10, h - 22, ((w - 20) * pct) / 100, 4, 2);
     ctx.fill();
   } else {
     drawBottomLeads(h - 10, 2.2);

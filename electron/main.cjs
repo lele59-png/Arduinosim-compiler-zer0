@@ -3116,6 +3116,389 @@ function registerSerialMonitorIpcHandlers() {
 }
 
 // ============================================================================
+// OFFLINE BLUETOOTH REMOTE RECEIVER & MULTI-DEVICE HOST (.EXE)
+// ============================================================================
+let activeBtHost = null;
+const btConnectedClients = new Map();
+const btComMonitors = new Map();
+
+function broadcastBtRemoteEvent(payload) {
+  try {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send('bt:event', payload);
+      }
+    }
+  } catch {
+    // ignore destroyed window
+  }
+}
+
+function writeBtHostCommand(cmdLine) {
+  try {
+    if (activeBtHost?.proc?.stdin && !activeBtHost.proc.stdin.destroyed) {
+      activeBtHost.proc.stdin.write(`${cmdLine}\n`);
+      return true;
+    }
+  } catch {
+    // ignore write failure
+  }
+  return false;
+}
+
+function stopBtHostProcess() {
+  if (activeBtHost) {
+    try {
+      writeBtHostCommand('STOP');
+      setTimeout(() => {
+        try {
+          activeBtHost?.proc?.kill();
+        } catch {
+          // ignore
+        }
+      }, 150);
+    } catch {
+      // ignore
+    }
+    activeBtHost = null;
+  }
+  for (const [, entry] of btComMonitors.entries()) {
+    try {
+      entry.proc?.stdin?.write('CLOSE\n');
+      entry.proc?.kill();
+    } catch {
+      // ignore
+    }
+  }
+  btComMonitors.clear();
+  btConnectedClients.clear();
+  broadcastBtRemoteEvent({ type: 'hostStatus', running: false, clients: [] });
+}
+
+function startWindowsWinRtRfcommHost(serviceName = 'ArduinoSim Droid Lab') {
+  if (process.platform !== 'win32') {
+    return {
+      ok: false,
+      running: false,
+      error: 'Hos RFCOMM Windows natif hanya disokong dalam versi Windows .exe.',
+    };
+  }
+  if (activeBtHost?.running) {
+    return {
+      ok: true,
+      running: true,
+      serviceName: activeBtHost.serviceName,
+      clients: Array.from(btConnectedClients.values()),
+    };
+  }
+
+  const psHostScript = [
+    '$ErrorActionPreference = "Stop"',
+    'Add-Type -AssemblyName System.Runtime.WindowsRuntime',
+    '$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncOperation`1" })[0]',
+    '$asTaskAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq "AsTask" -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq "IAsyncAction" })[0]',
+    'function Await($op, $type) { $m = $asTaskGeneric.MakeGenericMethod($type); $t = $m.Invoke($null, @($op)); $t.Wait(); return $t.Result }',
+    'function AwaitAction($op) { $t = $asTaskAction.Invoke($null, @($op)); $t.Wait() }',
+    '$null = [Windows.Devices.Bluetooth.Rfcomm.RfcommServiceProvider, Windows.Devices.Bluetooth, ContentType=WindowsRuntime]',
+    '$null = [Windows.Networking.Sockets.StreamSocketListener, Windows.Networking.Sockets, ContentType=WindowsRuntime]',
+    '$null = [Windows.Storage.Streams.DataWriter, Windows.Storage.Streams, ContentType=WindowsRuntime]',
+    '$null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType=WindowsRuntime]',
+    '$sppId = [Windows.Devices.Bluetooth.Rfcomm.RfcommServiceId]::SerialPort',
+    '$provider = Await ([Windows.Devices.Bluetooth.Rfcomm.RfcommServiceProvider]::CreateAsync($sppId)) ([Windows.Devices.Bluetooth.Rfcomm.RfcommServiceProvider])',
+    '$listener = New-Object Windows.Networking.Sockets.StreamSocketListener',
+    '$clients = [System.Collections.Concurrent.ConcurrentDictionary[string, object]]::new()',
+    '$emitLock = New-Object object',
+    'function Emit($ht) { $json = ($ht | ConvertTo-Json -Compress -Depth 4); [System.Threading.Monitor]::Enter($emitLock); try { [Console]::Out.WriteLine("@EVT|$json"); [Console]::Out.Flush() } finally { [System.Threading.Monitor]::Exit($emitLock) } }',
+    '$script:seq = 0',
+    '$onConn = Register-ObjectEvent -InputObject $listener -EventName ConnectionReceived -Action {',
+    '  $sock = $EventArgs.Socket',
+    '  $idNum = [System.Threading.Interlocked]::Increment([ref]$script:seq)',
+    '  $cid = "winrt_$idNum"',
+    '  $remoteName = try { $sock.Information.RemoteAddress.DisplayName } catch { "Android Phone #$idNum" }',
+    '  $writer = New-Object Windows.Storage.Streams.DataWriter($sock.OutputStream)',
+    '  $writer.UnicodeEncoding = [Windows.Storage.Streams.UnicodeEncoding]::Utf8',
+    '  $entry = [PSCustomObject]@{ Id = $cid; Socket = $sock; Writer = $writer; Name = $remoteName; Active = $true }',
+    '  $clients[$cid] = $entry',
+    '  Emit @{ type = "clientConnected"; clientId = $cid; name = $remoteName; transport = "RFCOMM" }',
+    '  [System.Threading.Tasks.Task]::Run([Action]{',
+    '    try {',
+    '      $stream = $sock.InputStream.AsStreamForRead()',
+    '      $sr = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)',
+    '      while ($entry.Active) {',
+    '        $ln = $sr.ReadLine()',
+    '        if ($null -eq $ln) { break }',
+    '        if ($ln.Length -gt 0) { Emit @{ type = "packet"; clientId = $cid; line = ($ln + "`n"); transport = "RFCOMM" } }',
+    '      }',
+    '    } catch {} finally {',
+    '      $entry.Active = $false',
+    '      $rem = $null; [void]$clients.TryRemove($cid, [ref]$rem)',
+    '      try { $sock.Dispose() } catch {}',
+    '      Emit @{ type = "clientDisconnected"; clientId = $cid; name = $remoteName }',
+    '    }',
+    '  }) | Out-Null',
+    '}',
+    'AwaitAction ($listener.BindServiceNameAsync($provider.ServiceId.AsString(), [Windows.Networking.Sockets.SocketProtectionLevel]::BluetoothEncryptionAllowNullAuthentication))',
+    '$provider.StartAdvertising($listener, $true)',
+    'Emit @{ type = "hostReady"; running = $true; serviceName = $provider.ServiceId.AsString() }',
+    'while ($true) {',
+    '  $cmd = [Console]::In.ReadLine()',
+    '  if ($null -eq $cmd -or $cmd -eq "STOP") { break }',
+    '  if ($cmd.StartsWith("BCAST|")) {',
+    '    $b64 = $cmd.Substring(6)',
+    '    $txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($b64))',
+    '    foreach ($kv in $clients.ToArray()) {',
+    '      try { $w = $kv.Value.Writer; [void]$w.WriteString($txt); $null = Await ($w.StoreAsync()) ([UInt32]) } catch {}',
+    '    }',
+    '  } elseif ($cmd.StartsWith("SEND|")) {',
+    '    $parts = $cmd.Split("|", 3)',
+    '    if ($parts.Length -eq 3 -and $clients.ContainsKey($parts[1])) {',
+    '      $txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($parts[2]))',
+    '      try { $w = $clients[$parts[1]].Writer; [void]$w.WriteString($txt); $null = Await ($w.StoreAsync()) ([UInt32]) } catch {}',
+    '    }',
+    '  } elseif ($cmd.StartsWith("DISC|")) {',
+    '    $cid = $cmd.Substring(5)',
+    '    if ($clients.ContainsKey($cid)) { try { $clients[$cid].Active = $false; $clients[$cid].Socket.Dispose() } catch {} }',
+    '  }',
+    '}',
+    'try { $provider.StopAdvertising() } catch {}',
+    'try { $listener.Dispose() } catch {}',
+    'Unregister-Event -SourceIdentifier $onConn.Name -ErrorAction SilentlyContinue',
+  ].join('\n');
+
+  const proc = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psHostScript],
+    { windowsHide: true }
+  );
+
+  activeBtHost = {
+    proc,
+    running: true,
+    serviceName,
+    lastError: '',
+  };
+
+  let outBuf = '';
+  proc.stdout?.on('data', (chunk) => {
+    outBuf += chunk.toString('utf8');
+    const lines = outBuf.split(/\r?\n/);
+    outBuf = lines.pop() ?? '';
+    for (const ln of lines) {
+      if (!ln.startsWith('@EVT|')) continue;
+      try {
+        const evt = JSON.parse(ln.slice(5));
+        if (evt.type === 'clientConnected') {
+          btConnectedClients.set(evt.clientId, {
+            clientId: evt.clientId,
+            name: evt.name || evt.clientId,
+            transport: evt.transport || 'RFCOMM',
+            connectedAt: Date.now(),
+          });
+        } else if (evt.type === 'clientDisconnected') {
+          btConnectedClients.delete(evt.clientId);
+        }
+        broadcastBtRemoteEvent(evt);
+      } catch {
+        // ignore malformed host event
+      }
+    }
+  });
+
+  proc.stderr?.on('data', (chunk) => {
+    const errTxt = chunk.toString('utf8').trim();
+    if (errTxt && activeBtHost) {
+      activeBtHost.lastError = errTxt.slice(0, 400);
+      broadcastBtRemoteEvent({ type: 'hostError', error: activeBtHost.lastError });
+    }
+  });
+
+  proc.on('close', () => {
+    if (activeBtHost?.proc === proc) {
+      activeBtHost.running = false;
+      activeBtHost = null;
+      btConnectedClients.clear();
+      broadcastBtRemoteEvent({ type: 'hostStatus', running: false, clients: [] });
+    }
+  });
+
+  broadcastBtRemoteEvent({
+    type: 'hostStatus',
+    running: true,
+    serviceName,
+    clients: Array.from(btConnectedClients.values()),
+  });
+  return {
+    ok: true,
+    running: true,
+    serviceName,
+    clients: Array.from(btConnectedClients.values()),
+  };
+}
+
+function connectBluetoothComClient(comPort, baudRate = 115200) {
+  if (process.platform !== 'win32') {
+    return { ok: false, error: 'Port COM Bluetooth hanya tersedia pada Windows.' };
+  }
+  const cleanPort = String(comPort || '').trim().toUpperCase();
+  if (!/^COM\d+$/.test(cleanPort)) {
+    return { ok: false, error: 'Nama port COM tidak sah.' };
+  }
+  const clientId = `com_${cleanPort}`;
+  if (btComMonitors.has(clientId)) {
+    return { ok: true, clientId };
+  }
+
+  const psCom = [
+    '$ErrorActionPreference="Stop"',
+    `$sp = New-Object System.IO.Ports.SerialPort("${cleanPort}", ${Number(baudRate) || 115200}, [System.IO.Ports.Parity]::None, 8, [System.IO.Ports.StopBits]::One)`,
+    '$sp.Encoding = [System.Text.Encoding]::UTF8',
+    '$sp.ReadTimeout = 200',
+    '$sp.Open()',
+    '[Console]::Out.WriteLine("@OPEN")',
+    '[Console]::Out.Flush()',
+    'try {',
+    '  while ($sp.IsOpen) {',
+    '    try { $ln = $sp.ReadLine(); if ($ln) { [Console]::Out.WriteLine("@LINE|" + $ln); [Console]::Out.Flush() } } catch [System.TimeoutException] {}',
+    '    if ([Console]::In.Peek() -ge 0) {',
+    '      $cmd = [Console]::In.ReadLine()',
+    '      if ($null -eq $cmd -or $cmd -eq "CLOSE") { break }',
+    '      if ($cmd.StartsWith("TX|")) {',
+    '        $txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($cmd.Substring(3)))',
+    '        $sp.Write($txt)',
+    '      }',
+    '    }',
+    '  }',
+    '} finally { try { $sp.Close(); $sp.Dispose() } catch {} }',
+  ].join('\n');
+
+  const proc = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psCom],
+    { windowsHide: true }
+  );
+
+  btComMonitors.set(clientId, { proc, port: cleanPort });
+  btConnectedClients.set(clientId, {
+    clientId,
+    name: `Bluetooth ${cleanPort}`,
+    transport: 'COM_SPP',
+    connectedAt: Date.now(),
+  });
+
+  let buf = '';
+  proc.stdout?.on('data', (d) => {
+    buf += d.toString('utf8');
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop() ?? '';
+    for (const ln of lines) {
+      if (ln === '@OPEN') {
+        broadcastBtRemoteEvent({
+          type: 'clientConnected',
+          clientId,
+          name: `Bluetooth ${cleanPort}`,
+          transport: 'COM_SPP',
+        });
+      } else if (ln.startsWith('@LINE|')) {
+        broadcastBtRemoteEvent({
+          type: 'packet',
+          clientId,
+          line: `${ln.slice(6)}\n`,
+          transport: 'COM_SPP',
+        });
+      }
+    }
+  });
+
+  proc.on('close', () => {
+    btComMonitors.delete(clientId);
+    btConnectedClients.delete(clientId);
+    broadcastBtRemoteEvent({ type: 'clientDisconnected', clientId, name: `Bluetooth ${cleanPort}` });
+  });
+
+  return { ok: true, clientId };
+}
+
+function registerBluetoothRemoteIpcHandlers() {
+  ipcMain.handle('bt:start-host', async (_ev, opts) => {
+    return startWindowsWinRtRfcommHost(String(opts?.serviceName || 'ArduinoSim Droid Lab'));
+  });
+
+  ipcMain.handle('bt:stop-host', async () => {
+    stopBtHostProcess();
+    return { ok: true, running: false, clients: [] };
+  });
+
+  ipcMain.handle('bt:get-status', async () => {
+    return {
+      isElectron: true,
+      platform: process.platform,
+      running: Boolean(activeBtHost?.running),
+      serviceName: activeBtHost?.serviceName || 'ArduinoSim Droid Lab',
+      lastError: activeBtHost?.lastError || '',
+      clients: Array.from(btConnectedClients.values()),
+    };
+  });
+
+  ipcMain.handle('bt:list-ports', async () => {
+    const allPorts = await listNativeSerialPorts();
+    return allPorts.filter((p) => /bluetooth|bthmodem|rfcomm/i.test(`${p.label} ${p.portPath}`));
+  });
+
+  ipcMain.handle('bt:connect-com', async (_ev, payload) => {
+    return connectBluetoothComClient(payload?.port, payload?.baudRate);
+  });
+
+  ipcMain.handle('bt:disconnect-client', async (_ev, clientId) => {
+    const cid = String(clientId || '');
+    if (btComMonitors.has(cid)) {
+      const entry = btComMonitors.get(cid);
+      try {
+        entry.proc?.stdin?.write('CLOSE\n');
+        entry.proc?.kill();
+      } catch {
+        // ignore
+      }
+      btComMonitors.delete(cid);
+      btConnectedClients.delete(cid);
+      broadcastBtRemoteEvent({ type: 'clientDisconnected', clientId: cid });
+      return { ok: true };
+    }
+    writeBtHostCommand(`DISC|${cid}`);
+    btConnectedClients.delete(cid);
+    return { ok: true };
+  });
+
+  ipcMain.handle('bt:send-packet', async (_ev, payload) => {
+    const data = String(payload?.data || '');
+    const clientId = payload?.clientId ? String(payload.clientId) : '';
+    if (!data) return { ok: false };
+    const b64 = Buffer.from(data, 'utf8').toString('base64');
+    if (clientId && btComMonitors.has(clientId)) {
+      const entry = btComMonitors.get(clientId);
+      try {
+        entry.proc?.stdin?.write(`TX|${b64}\n`);
+      } catch {
+        // ignore
+      }
+      return { ok: true };
+    }
+    if (clientId) {
+      writeBtHostCommand(`SEND|${clientId}|${b64}`);
+    } else {
+      writeBtHostCommand(`BCAST|${b64}`);
+      for (const [, entry] of btComMonitors.entries()) {
+        try {
+          entry.proc?.stdin?.write(`TX|${b64}\n`);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return { ok: true };
+  });
+}
+
+// ============================================================================
 // OFFLINE OLLAMA CODING ASSISTANT (.EXE ONLY — PRE-BUNDLED MODEL READY)
 // ============================================================================
 // Dedicated port 11435 avoids colliding with any separate system Ollama on 11434 whose models folder lacks bundled models.
@@ -4139,6 +4522,7 @@ function registerOllamaIpcHandlers() {
 
 app.whenReady().then(() => {
   registerIpcHandlers();
+  registerBluetoothRemoteIpcHandlers();
   createWindow();
   // Seed bundled libraries & sanitize any legacy 'arch' folders immediately on launch
   setTimeout(() => {
@@ -4173,6 +4557,7 @@ app.whenReady().then(() => {
 });
 
 app.on('will-quit', () => {
+  stopBtHostProcess();
   void closeNativeSerialMonitor('quit');
   if (spawnedOllamaProc) {
     const pid = spawnedOllamaProc.pid;

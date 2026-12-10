@@ -7,6 +7,7 @@ import {
   Binary,
   Bluetooth,
   BookOpen,
+  Bug,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -18,11 +19,14 @@ import {
   Maximize2,
   Minimize2,
   PanelBottomOpen,
+  Plus,
   Radio,
   RefreshCw,
   RotateCcw,
   Send,
+  Smartphone,
   Terminal,
+  Trash2,
   Upload,
   Usb,
   Waves,
@@ -30,12 +34,14 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
-import type { WirelessPacket } from '../types/models';
+import type { MultiEspPeerNode, WirelessPacket } from '../types/models';
 import { ProjectStatsTab } from './ProjectStatsTab';
 import { SerialPlotterPane } from './SerialPlotterPane';
 import { OscilloscopeAnalysisPane } from './OscilloscopeAnalysisPane';
 import { BusProtocolSnifferPane } from './BusProtocolSnifferPane';
 import { I2cTelemetryChartPane } from './I2cTelemetryChartPane';
+import { GpioMonitorPane } from './GpioMonitorPane';
+import { DebugCheckerPane } from './DebugCheckerPane';
 
 const BAUD_OPTIONS = [
   300,
@@ -84,6 +90,15 @@ export const SerialConsolePane: React.FC = () => {
     clearWirelessPackets,
     toggleVirtualBle,
     toggleVirtualWifi,
+    injectGsmSms,
+    injectLoraRx,
+    injectHttpTestRequest,
+    addEspPeer,
+    removeEspPeer,
+    toggleEspPeerOnline,
+    toggleEspPeerAutoReply,
+    sendFromEspPeer,
+    setShowBluetoothRemote,
   } = useIde();
 
   const [panelHeight, setPanelHeight] = useState(190);
@@ -98,6 +113,9 @@ export const SerialConsolePane: React.FC = () => {
   const [rxProtocol, setRxProtocol] = useState<WirelessPacket['protocol']>('MQTT');
   const [rxTopic, setRxTopic] = useState('sensors/cmd');
   const [rxPayload, setRxPayload] = useState('{"led":1}');
+  const [newPeerName, setNewPeerName] = useState('ESP32_Node3');
+  const [newPeerProto, setNewPeerProto] = useState<MultiEspPeerNode['protocol']>('ESPNOW');
+  const [peerTxMsg, setPeerTxMsg] = useState('PING_NODE');
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -148,6 +166,9 @@ export const SerialConsolePane: React.FC = () => {
 
   const errCount = state.compileResult?.errors.length ?? 0;
   const diagCount = state.netlist.diagnostics.length;
+  const faultCount =
+    state.netlist.faults.length +
+    state.components.filter((c) => c.runtimeState.damaged || c.runtimeState.overheated).length;
 
   if (state.serialHidden) {
     return (
@@ -294,6 +315,37 @@ export const SerialConsolePane: React.FC = () => {
         >
           <Gauge className="w-3.5 h-3.5" />
           <span>{isMs ? 'Telemetri I2C' : 'I2C Charts'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSerialTab('GPIO')}
+          className={`h-7 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer ${
+            state.serialTab === 'GPIO'
+              ? 'bg-teal-600/20 text-teal-600 dark:text-teal-400 font-semibold'
+              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
+          }`}
+        >
+          <Cpu className="w-3.5 h-3.5" />
+          <span>GPIO</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSerialTab('DEBUG')}
+          className={`h-7 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer ${
+            state.serialTab === 'DEBUG'
+              ? 'bg-teal-600/20 text-teal-600 dark:text-teal-400 font-semibold'
+              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
+          }`}
+        >
+          <Bug className="w-3.5 h-3.5" />
+          <span>{isMs ? 'Debug & Litar' : 'Debug & Check'}</span>
+          {faultCount > 0 && (
+            <span className="px-1 rounded bg-rose-500 text-white text-[10px] font-bold">
+              {faultCount}
+            </span>
+          )}
         </button>
 
         <button
@@ -850,16 +902,30 @@ export const SerialConsolePane: React.FC = () => {
           {/* ================= MULTI-SENSOR I2C REAL-TIME TELEMETRY CHARTS ================= */}
           {state.serialTab === 'I2C_TELEMETRY' && <I2cTelemetryChartPane />}
 
-          {/* ================= VIRTUAL WI-FI, MQTT & BLUETOOTH SIMULATOR ================= */}
+          {/* ================= LIVE GPIO MONITOR ================= */}
+          {state.serialTab === 'GPIO' && <GpioMonitorPane />}
+
+          {/* ================= DEBUGGER, BREAKPOINTS & CIRCUIT FAULT CHECKER ================= */}
+          {state.serialTab === 'DEBUG' && <DebugCheckerPane />}
+
+          {/* ================= VIRTUAL WI-FI, MQTT, MULTI-ESP32, GSM, LORA & BLUETOOTH ================= */}
           {state.serialTab === 'WIRELESS' && (
             <div className="flex-1 overflow-y-auto p-2.5 space-y-2.5 text-xs">
               <div className="px-2.5 py-1.5 rounded-md bg-sky-500/12 border border-sky-500/30 text-sky-600 dark:text-sky-300 text-[11px] flex flex-wrap items-center justify-between gap-2">
                 <span>
                   {isMs
-                    ? 'SIMULASI PROTOKOL MAYA SAHAJA (Bukan pemancar radio RF fizikal): Wi-Fi STA/AP, HTTP, MQTT, Bluetooth Classic & BLE.'
-                    : 'VIRTUAL PROTOCOL SIMULATION ONLY (Not physical RF radio hardware): Wi-Fi STA/AP, HTTP, MQTT, Bluetooth Classic & BLE.'}
+                    ? 'SIMULASI RANGKAIAN & IOT MAYA + SISTEM REMOTE BLUETOOTH OFFLINE (Wi-Fi, MQTT, HTTP, ESP-NOW, LoRa, GSM, BT RFCOMM/BLE).'
+                    : 'VIRTUAL IOT NETWORKING + OFFLINE BLUETOOTH REMOTE SYSTEM (Wi-Fi, MQTT, HTTP, ESP-NOW, LoRa, GSM, BT RFCOMM/BLE).'}
                 </span>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowBluetoothRemote(true)}
+                    className="px-2.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Smartphone className="w-3 h-3" />
+                    <span>{isMs ? 'BT Remote APK ↔ EXE' : 'BT Remote APK ↔ EXE'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={toggleVirtualWifi}
@@ -929,6 +995,9 @@ export const SerialConsolePane: React.FC = () => {
                   className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-[11px]"
                 >
                   <option value="MQTT">MQTT</option>
+                  <option value="ESPNOW">ESP-NOW</option>
+                  <option value="LORA">LoRa</option>
+                  <option value="GSM">GSM SMS</option>
                   <option value="HTTP">HTTP</option>
                   <option value="WS">WS</option>
                   <option value="BLE">BLE</option>
@@ -938,7 +1007,7 @@ export const SerialConsolePane: React.FC = () => {
                   type="text"
                   value={rxTopic}
                   onChange={(e) => setRxTopic(e.target.value)}
-                  placeholder="Topic / Peer"
+                  placeholder="Topic / Peer / Tel"
                   className="w-32 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-[11px]"
                 />
                 <input
@@ -956,6 +1025,27 @@ export const SerialConsolePane: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={() => injectGsmSms('+60123456789', 'STATUS')}
+                  className="h-7 px-2 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[11px] font-semibold cursor-pointer"
+                >
+                  +SMS
+                </button>
+                <button
+                  type="button"
+                  onClick={() => injectLoraRx('NODE2:TEMP=28.4', -61)}
+                  className="h-7 px-2 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 text-[11px] font-semibold cursor-pointer"
+                >
+                  +LoRa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => injectHttpTestRequest('GET', '/status')}
+                  className="h-7 px-2 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold cursor-pointer"
+                >
+                  HTTP GET /
+                </button>
+                <button
+                  type="button"
                   onClick={clearWirelessPackets}
                   className="h-7 px-2 rounded bg-slate-200/70 dark:bg-slate-800/70 text-[11px] cursor-pointer"
                 >
@@ -963,13 +1053,118 @@ export const SerialConsolePane: React.FC = () => {
                 </button>
               </form>
 
+              {/* Multi-ESP32 Peer Nodes Panel */}
+              <div className="rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)]/65 p-2 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-[11px] text-teal-500">
+                    {isMs
+                      ? `Nod Rakan Multi-ESP32 & LoRa (${state.multiEspPeers.filter((p) => p.online).length}/${state.multiEspPeers.length} Aktif)`
+                      : `Multi-ESP32 & LoRa Peer Nodes (${state.multiEspPeers.filter((p) => p.online).length}/${state.multiEspPeers.length} Online)`}
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={newPeerName}
+                      onChange={(e) => setNewPeerName(e.target.value)}
+                      className="w-28 h-6 px-1.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-[10.5px]"
+                    />
+                    <select
+                      value={newPeerProto}
+                      onChange={(e) => setNewPeerProto(e.target.value as MultiEspPeerNode['protocol'])}
+                      className="h-6 px-1.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-[10.5px]"
+                    >
+                      <option value="ESPNOW">ESP-NOW</option>
+                      <option value="MQTT">MQTT</option>
+                      <option value="LORA">LoRa</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => addEspPeer(newPeerName, newPeerProto)}
+                      className="h-6 px-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>{isMs ? 'Nod' : 'Peer'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {state.multiEspPeers.map((peer) => (
+                    <div
+                      key={peer.id}
+                      className="p-1.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] flex items-center justify-between gap-1.5 font-mono-code text-[10.5px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold truncate flex items-center gap-1">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              peer.online ? 'bg-emerald-400' : 'bg-slate-500'
+                            }`}
+                          />
+                          <span>{peer.name}</span>
+                          <span className="text-[9.5px] px-1 rounded bg-sky-500/15 text-sky-400">
+                            {peer.protocol}
+                          </span>
+                        </div>
+                        <div className="text-[9.5px] text-slate-400 truncate">{peer.macAddress}</div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleEspPeerOnline(peer.id)}
+                          className={`px-1.5 py-0.5 rounded text-[9.5px] cursor-pointer ${
+                            peer.online ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-700 text-slate-400'
+                          }`}
+                        >
+                          {peer.online ? 'ON' : 'OFF'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleEspPeerAutoReply(peer.id)}
+                          title={isMs ? 'Balas automatik ACK' : 'Auto-reply ACK'}
+                          className={`px-1.5 py-0.5 rounded text-[9.5px] cursor-pointer ${
+                            peer.autoReply ? 'bg-teal-500/20 text-teal-400' : 'bg-slate-700 text-slate-400'
+                          }`}
+                        >
+                          ACK
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => sendFromEspPeer(peer.id, peerTxMsg || 'HELLO')}
+                          className="px-1.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[9.5px] font-semibold cursor-pointer"
+                        >
+                          TX→MCU
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removeEspPeer(peer.id)}
+                          className="p-0.5 text-slate-400 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1.5 text-[10.5px]">
+                  <span className="text-slate-400">{isMs ? 'Mesej Nod:' : 'Peer TX Msg:'}</span>
+                  <input
+                    type="text"
+                    value={peerTxMsg}
+                    onChange={(e) => setPeerTxMsg(e.target.value)}
+                    className="flex-1 h-6 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-[10.5px]"
+                  />
+                </div>
+              </div>
+
               {/* Packet Log */}
               <div className="rounded-md border border-[var(--ide-border-subtle)] bg-slate-950 text-slate-200 font-mono-code text-[11px] max-h-28 overflow-y-auto p-2 space-y-1">
                 {state.wireless.packets.length === 0 ? (
                   <div className="text-slate-500 text-center py-2">
                     {isMs
-                      ? 'Belum ada paket Wi-Fi / MQTT / BLE. Gunakan WiFi.begin(), PubSubClient, atau BluetoothSerial dalam kod.'
-                      : 'No virtual Wi-Fi / MQTT / BLE packets yet. Call WiFi.begin(), PubSubClient, or BluetoothSerial in sketch.'}
+                      ? 'Belum ada paket Wi-Fi / MQTT / ESP-NOW / LoRa / GSM / BLE.'
+                      : 'No virtual Wi-Fi / MQTT / ESP-NOW / LoRa / GSM / BLE packets yet.'}
                   </div>
                 ) : (
                   state.wireless.packets.map((pkt) => (

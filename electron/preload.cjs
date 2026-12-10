@@ -93,3 +93,22 @@ contextBridge.exposeInMainWorld('electronOllama', {
     return () => ipcRenderer.removeListener('ollama:chat-chunk', listener);
   },
 });
+
+contextBridge.exposeInMainWorld('electronBtRemote', {
+  isElectron: true,
+  startHost: (opts) => ipcRenderer.invoke('bt:start-host', opts),
+  stopHost: () => ipcRenderer.invoke('bt:stop-host'),
+  getStatus: () => ipcRenderer.invoke('bt:get-status'),
+  listBluetoothPorts: () => ipcRenderer.invoke('bt:list-ports'),
+  connectComPort: (payload) => ipcRenderer.invoke('bt:connect-com', payload),
+  disconnectClient: (clientId) => ipcRenderer.invoke('bt:disconnect-client', clientId),
+  sendPacket: (payload) => ipcRenderer.invoke('bt:send-packet', payload),
+  onEvent: (cb) => {
+    const listener = (_ev, data) => {
+      if (typeof cb === 'function') cb(data);
+    };
+    ipcRenderer.on('bt:event', listener);
+    return () => ipcRenderer.removeListener('bt:event', listener);
+  },
+});
+

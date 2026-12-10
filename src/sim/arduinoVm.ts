@@ -2,6 +2,7 @@ import type { ASTNode, ClassDefPayload, CompiledProgramPayload } from '../compil
 import type {
   BoardDefinition,
   BusTrafficFrame,
+  DebugWatchVar,
   DisplayDrawOp,
   DisplayFrameBuffer,
   LogicTransitionEvent,
@@ -24,6 +25,10 @@ export interface WirelessSimEvent {
   bleDeviceName?: string;
   btClassicConnected?: boolean;
   btPairedPeer?: string;
+  espNowEnabled?: boolean;
+  espNowMac?: string;
+  httpServerPort?: number;
+  httpRoutes?: string[];
   packet?: Omit<WirelessPacket, 'id' | 'timestampMs'>;
 }
 
@@ -38,6 +43,15 @@ export interface SimulatorHardwareBridge {
 }
 
 type StringOrStr = string;
+
+interface FunctionRefValue {
+  __isFnRef: true;
+  name: string;
+}
+
+function isFnRef(v: unknown): v is FunctionRefValue {
+  return Boolean(v && typeof v === 'object' && (v as FunctionRefValue).__isFnRef);
+}
 
 interface ArduinoObjectInstance {
   __isArduinoObj: true;
@@ -204,6 +218,66 @@ export class ArduinoVM {
   sdActiveUntilMs = 0;
   private sdFiles: Record<string, { content: string; cursor: number }> = {};
 
+  // Debugger & Breakpoint state
+  breakpoints = new Set<number>();
+  pausedOnBreakpoint = false;
+  stepLineMode = false;
+  onBreakpointHit?: (line: number) => void;
+  private stepStartLine = 0;
+  private lastBreakLine = -1;
+  private lastScopes: Map<string, unknown>[] = [];
+  private builtinGlobalKeys = new Set<string>();
+
+  // Advanced IoT, GSM, LoRa & Multi-ESP32 peer state
+  gsmState = {
+    registered: true,
+    operator: 'Maxis 4G (Virtual)',
+    rssi: 24,
+    lastSms: '',
+    phoneNumber: '+60123456789',
+    modemReady: true,
+    txPulseUntilMs: 0,
+  };
+  private gsmRxBuffer = '';
+  private gsmAwaitingSmsBody = false;
+  private gsmPendingPhone = '';
+
+  loraState = {
+    freqMhz: 433,
+    rssi: -64,
+    lastPacket: '',
+    txCount: 0,
+    rxCount: 0,
+    txPulseUntilMs: 0,
+  };
+  private loraRxQueue: Array<{ payload: string; rssi: number }> = [];
+  private loraActiveRxPacket = '';
+  private loraActiveRxRssi = -64;
+
+  private mqttCallbacks: string[] = [];
+  private mqttSubTopics = new Set<string>();
+  private mqttRxQueue: Array<{ topic: string; payload: string }> = [];
+  private httpRoutes: Record<string, string> = {};
+  private httpRequestQueue: Array<{ method: string; path: string; body?: string }> = [];
+  private currentHttpResponse: { code: number; mime: string; body: string } | null = null;
+  private espNowPeers: string[] = [];
+  private espNowSendCbName = '';
+  private espNowRecvCbName = '';
+  private espNowRxQueue: Array<{ mac: string; payload: string }> = [];
+
+  // Windows EXE <-> Android Offline Bluetooth Remote live pin/sensor overrides
+  btInputOverrides: {
+    digitalPins: Record<string, number>;
+    analogPins: Record<string, number>;
+    micPct?: number;
+    accelX?: number;
+    accelY?: number;
+    accelZ?: number;
+    gyroX?: number;
+    gyroY?: number;
+    gyroZ?: number;
+  } = { digitalPins: {}, analogPins: {} };
+
   private ast: Extract<ASTNode, { kind: 'Program' }>;
   private defines: Record<string, string>;
   private language: 'cpp' | 'micropython';
@@ -305,6 +379,43 @@ export class ArduinoVM {
     this.shiftRegByDataPin = {};
     this.sdActiveUntilMs = 0;
     this.sdFiles = {};
+    this.pausedOnBreakpoint = false;
+    this.stepLineMode = false;
+    this.lastBreakLine = -1;
+    this.lastScopes = [];
+    this.gsmState = {
+      registered: true,
+      operator: 'Maxis 4G (Virtual)',
+      rssi: 24,
+      lastSms: '',
+      phoneNumber: '+60123456789',
+      modemReady: true,
+      txPulseUntilMs: 0,
+    };
+    this.gsmRxBuffer = '';
+    this.gsmAwaitingSmsBody = false;
+    this.gsmPendingPhone = '';
+    this.loraState = {
+      freqMhz: 433,
+      rssi: -64,
+      lastPacket: '',
+      txCount: 0,
+      rxCount: 0,
+      txPulseUntilMs: 0,
+    };
+    this.loraRxQueue = [];
+    this.loraActiveRxPacket = '';
+    this.loraActiveRxRssi = -64;
+    this.mqttCallbacks = [];
+    this.mqttSubTopics.clear();
+    this.mqttRxQueue = [];
+    this.httpRoutes = {};
+    this.httpRequestQueue = [];
+    this.currentHttpResponse = null;
+    this.espNowPeers = [];
+    this.espNowSendCbName = '';
+    this.espNowRecvCbName = '';
+    this.espNowRxQueue = [];
     this.globalEnv.clear();
     this.functions.clear();
 
@@ -334,6 +445,10 @@ export class ArduinoVM {
     this.globalEnv.set('WIFI_STA', 1);
     this.globalEnv.set('WIFI_AP', 2);
     this.globalEnv.set('WIFI_AP_STA', 3);
+    this.globalEnv.set('ESP_OK', 0);
+    this.globalEnv.set('ESP_NOW_SEND_SUCCESS', 0);
+    this.globalEnv.set('HTTP_GET', 1);
+    this.globalEnv.set('HTTP_POST', 2);
 
     for (const [k, v] of Object.entries(ARDUINO_COLOR_CONSTANTS)) {
       this.globalEnv.set(k, v);
@@ -345,10 +460,13 @@ export class ArduinoVM {
     // Built-in virtual library objects usable without explicit var decls
     this.globalEnv.set('WiFi', this.makeObj('WiFiClass', []));
     this.globalEnv.set('BLEDevice', this.makeObj('BLEDeviceClass', []));
+    this.globalEnv.set('LoRa', this.makeObj('LoRaClass', []));
     this.globalEnv.set('Wire', this.makeObj('TwoWire', []));
     this.globalEnv.set('Wire1', this.makeObj('TwoWire', []));
     this.globalEnv.set('SPI', this.makeObj('SPIClass', []));
     this.globalEnv.set('SD', this.makeObj('SDClass', []));
+    this.globalEnv.set('Serial1', this.makeObj('HardwareSerial', ['1']));
+    this.globalEnv.set('Serial2', this.makeObj('HardwareSerial', ['2']));
     this.globalEnv.set('FILE_WRITE', 1);
     this.globalEnv.set('FILE_READ', 0);
     this.globalEnv.set('MSBFIRST', 1);
@@ -372,6 +490,9 @@ export class ArduinoVM {
         this.globalEnv.set(dPin, dPin);
       }
     }
+    // Track built-in globals so debugger Watch Variables only display user variables
+    this.builtinGlobalKeys = new Set(this.globalEnv.keys());
+
     // Multi-pass #define resolution so chained aliases (e.g. #define LED LED_BUILTIN) resolve cleanly
     const pendingDefines = Object.entries(this.defines);
     for (let pass = 0; pass < 3; pass++) {
@@ -399,6 +520,195 @@ export class ArduinoVM {
     }
 
     this.activeIter = this.mainCoroutine();
+  }
+
+  setBreakpoints(lines: number[]): void {
+    this.breakpoints = new Set(lines.filter((n) => Number.isFinite(n) && n > 0));
+  }
+
+  continueFromBreakpoint(): void {
+    this.lastBreakLine = this.currentLine;
+    this.pausedOnBreakpoint = false;
+    this.stepLineMode = false;
+    this.paused = false;
+    this.running = true;
+  }
+
+  stepLine(): void {
+    if (!this.activeIter) return;
+    this.pausedOnBreakpoint = false;
+    this.stepLineMode = true;
+    this.stepStartLine = this.currentLine;
+    this.lastBreakLine = this.currentLine;
+    this.paused = false;
+    if (this.waitUntilMs > this.simTimeMs) {
+      this.simTimeMs = this.waitUntilMs;
+    }
+    for (let i = 0; i < 400; i++) {
+      const res = this.activeIter.next();
+      if (res.done) {
+        this.running = false;
+        break;
+      }
+      if (this.currentLine !== this.stepStartLine || this.waitUntilMs > this.simTimeMs) {
+        break;
+      }
+    }
+    this.stepLineMode = false;
+    this.paused = true;
+  }
+
+  getWatchVariables(): DebugWatchVar[] {
+    const out: DebugWatchVar[] = [];
+    const formatVal = (v: unknown): { value: string; type: string } => {
+      if (v === null || v === undefined) return { value: 'null', type: 'void' };
+      if (typeof v === 'boolean') return { value: v ? 'true' : 'false', type: 'bool' };
+      if (typeof v === 'number') {
+        return {
+          value: Number.isInteger(v) ? String(v) : v.toFixed(3),
+          type: Number.isInteger(v) ? 'int' : 'float',
+        };
+      }
+      if (typeof v === 'string') return { value: `"${v.slice(0, 40)}"`, type: 'String' };
+      if (Array.isArray(v)) {
+        return {
+          value: `[${v.slice(0, 6).map((x) => String(x)).join(', ')}${v.length > 6 ? ', …' : ''}]`,
+          type: `array[${v.length}]`,
+        };
+      }
+      if (isArduinoObject(v)) return { value: `<${v.className}>`, type: v.className };
+      return { value: String(v).slice(0, 32), type: typeof v };
+    };
+
+    for (const [k, v] of this.globalEnv.entries()) {
+      if (this.builtinGlobalKeys.has(k) || isArduinoObject(v) || isFnRef(v)) continue;
+      if (k in this.defines) continue;
+      const fmt = formatVal(v);
+      out.push({ name: k, value: fmt.value, type: fmt.type, scope: 'global' });
+      if (out.length >= 28) break;
+    }
+
+    for (let i = this.lastScopes.length - 1; i >= 1 && out.length < 44; i--) {
+      const sc = this.lastScopes[i];
+      if (!sc || sc === this.globalEnv) continue;
+      for (const [k, v] of sc.entries()) {
+        if (k === 'this' || isArduinoObject(v) || isFnRef(v)) continue;
+        const fmt = formatVal(v);
+        out.push({ name: k, value: fmt.value, type: fmt.type, scope: 'local' });
+        if (out.length >= 44) break;
+      }
+    }
+    return out;
+  }
+
+  setBtRemoteOverrides(patch: {
+    digitalPins?: Record<string, number>;
+    analogPins?: Record<string, number>;
+    micPct?: number;
+    accelX?: number;
+    accelY?: number;
+    accelZ?: number;
+    gyroX?: number;
+    gyroY?: number;
+    gyroZ?: number;
+  }): void {
+    this.btInputOverrides = {
+      ...this.btInputOverrides,
+      ...patch,
+      digitalPins: patch.digitalPins ?? this.btInputOverrides.digitalPins,
+      analogPins: patch.analogPins ?? this.btInputOverrides.analogPins,
+    };
+  }
+
+  injectGsmIncomingSms(sender: string, body: string): void {
+    const line = `\r\n+CMT: "${sender}","","26/12/10,10:00:00+32"\r\n${body}\r\n`;
+    this.gsmRxBuffer += line;
+    this.gsmState.lastSms = `${sender}: ${body}`;
+    this.gsmState.phoneNumber = sender;
+    this.gsmState.txPulseUntilMs = this.simTimeMs + 900;
+    this.bridge.onWirelessEvent?.({
+      packet: {
+        protocol: 'GSM',
+        direction: 'RX',
+        topicOrPeer: sender,
+        payload: body,
+      },
+    });
+  }
+
+  injectLoraPacket(payload: string, rssi = -62): void {
+    this.loraRxQueue.push({ payload, rssi });
+    this.loraState.rxCount += 1;
+    this.loraState.rssi = rssi;
+    this.loraState.lastPacket = payload;
+    this.loraState.txPulseUntilMs = this.simTimeMs + 600;
+    this.bridge.onWirelessEvent?.({
+      packet: {
+        protocol: 'LORA',
+        direction: 'RX',
+        topicOrPeer: `${this.loraState.freqMhz}MHz (${rssi}dBm)`,
+        payload,
+      },
+    });
+  }
+
+  injectMqttMessage(topic: string, payload: string): void {
+    this.mqttRxQueue.push({ topic, payload });
+    this.bridge.onWirelessEvent?.({
+      packet: {
+        protocol: 'MQTT',
+        direction: 'RX',
+        topicOrPeer: topic,
+        payload,
+      },
+    });
+  }
+
+  injectHttpRequest(method: string, path: string, body = ''): void {
+    this.httpRequestQueue.push({ method: method.toUpperCase(), path, body });
+    this.bridge.onWirelessEvent?.({
+      packet: {
+        protocol: 'HTTP',
+        direction: 'RX',
+        topicOrPeer: path,
+        payload: `${method.toUpperCase()} ${path}${body ? ` | ${body}` : ''}`,
+      },
+    });
+  }
+
+  injectEspNowPacket(mac: string, payload: string): void {
+    this.espNowRxQueue.push({ mac, payload });
+    this.bridge.onWirelessEvent?.({
+      packet: {
+        protocol: 'ESPNOW',
+        direction: 'RX',
+        topicOrPeer: mac,
+        payload,
+      },
+    });
+  }
+
+  getGsmRuntimeState() {
+    return {
+      gsmRegistered: this.gsmState.registered,
+      gsmOperator: this.gsmState.operator,
+      gsmSignalRssi: this.gsmState.rssi,
+      gsmLastSms: this.gsmState.lastSms,
+      gsmPhoneNumber: this.gsmState.phoneNumber,
+      gsmModemReady: this.gsmState.modemReady || this.simTimeMs < this.gsmState.txPulseUntilMs,
+      gsmActiveTx: this.simTimeMs < this.gsmState.txPulseUntilMs,
+    };
+  }
+
+  getLoraRuntimeState() {
+    return {
+      loraFreqMhz: this.loraState.freqMhz,
+      loraRssi: this.loraState.rssi,
+      loraLastPacket: this.loraState.lastPacket,
+      loraTxCount: this.loraState.txCount,
+      loraRxCount: this.loraState.rxCount,
+      loraActiveTx: this.simTimeMs < this.loraState.txPulseUntilMs,
+    };
   }
 
   private makeObj(className: string, pins: string[], cols = 16, rows = 2): ArduinoObjectInstance {
@@ -546,13 +856,31 @@ export class ArduinoVM {
         return out;
       }
       const tempC = Number(mpu?.runtimeState.temperatureC ?? mpu?.params.temperatureC ?? 28.4);
-      const ax = Math.round(Math.sin(this.simTimeMs / 650) * 2400);
-      const ay = Math.round(Math.cos(this.simTimeMs / 750) * 1800);
-      const az = 16384;
+      const ax =
+        this.btInputOverrides.accelX !== undefined
+          ? Math.round(this.btInputOverrides.accelX * 16384)
+          : Math.round(Math.sin(this.simTimeMs / 650) * 2400);
+      const ay =
+        this.btInputOverrides.accelY !== undefined
+          ? Math.round(this.btInputOverrides.accelY * 16384)
+          : Math.round(Math.cos(this.simTimeMs / 750) * 1800);
+      const az =
+        this.btInputOverrides.accelZ !== undefined
+          ? Math.round(this.btInputOverrides.accelZ * 16384)
+          : 16384;
       const rawT = Math.round((tempC - 36.53) * 340);
-      const gx = Math.round(Math.cos(this.simTimeMs / 500) * 420);
-      const gy = Math.round(Math.sin(this.simTimeMs / 550) * 310);
-      const gz = Math.round(Math.sin(this.simTimeMs / 900) * 140);
+      const gx =
+        this.btInputOverrides.gyroX !== undefined
+          ? Math.round(this.btInputOverrides.gyroX * 131)
+          : Math.round(Math.cos(this.simTimeMs / 500) * 420);
+      const gy =
+        this.btInputOverrides.gyroY !== undefined
+          ? Math.round(this.btInputOverrides.gyroY * 131)
+          : Math.round(Math.sin(this.simTimeMs / 550) * 310);
+      const gz =
+        this.btInputOverrides.gyroZ !== undefined
+          ? Math.round(this.btInputOverrides.gyroZ * 131)
+          : Math.round(Math.sin(this.simTimeMs / 900) * 140);
       const regs16: Record<number, number> = {
         0x3b: ax,
         0x3d: ay,
@@ -888,6 +1216,13 @@ export class ArduinoVM {
         'File',
         'TinyGPSPlus',
         'Encoder',
+        'SoftwareSerial',
+        'HardwareSerial',
+        'LoRaClass',
+        'WiFiServer',
+        'WiFiUDP',
+        'WebServer',
+        'ESP8266WebServer',
       ].includes(baseType)
     ) {
       const obj = this.makeObj(baseType, []);
@@ -905,6 +1240,22 @@ export class ArduinoVM {
 
   private *execStmt(node: ASTNode, scopes: Map<string, unknown>[]): Generator<void, void, unknown> {
     this.currentLine = node.line;
+    this.lastScopes = scopes;
+    if (this.lastBreakLine !== -1 && node.line !== this.lastBreakLine) {
+      this.lastBreakLine = -1;
+    }
+    if (
+      !this.stepLineMode &&
+      node.kind !== 'Block' &&
+      this.breakpoints.has(node.line) &&
+      this.lastBreakLine !== node.line
+    ) {
+      this.pausedOnBreakpoint = true;
+      this.paused = true;
+      this.lastBreakLine = node.line;
+      this.onBreakpointHit?.(node.line);
+      yield;
+    }
     switch (node.kind) {
       case 'Block':
         yield* this.execBlock(node.statements, scopes);
@@ -1023,7 +1374,12 @@ export class ArduinoVM {
       }
       case 'Identifier': {
         const found = this.lookup(node.name, scopes);
-        return found === undefined ? 0 : found;
+        if (found !== undefined) return found;
+        if (this.functions.has(node.name)) {
+          const fnRef: FunctionRefValue = { __isFnRef: true, name: node.name };
+          return fnRef;
+        }
+        return 0;
       }
       case 'Index': {
         const target = yield* this.evalExpr(node.obj, scopes);
@@ -1326,7 +1682,7 @@ export class ArduinoVM {
           }
           return 0;
         }
-        return this.handleLibraryMethod(rawObj, method, args);
+        return yield* this.handleLibraryMethod(rawObj, method, args);
       }
       return 0;
     }
@@ -1396,6 +1752,9 @@ export class ArduinoVM {
         }
         case 'digitalRead': {
           const pin = this.asPinString(args[0]);
+          if (pin in this.btInputOverrides.digitalPins) {
+            return this.btInputOverrides.digitalPins[pin] ? 1 : 0;
+          }
           const net = this.bridge.getNetlist();
           const v = net.getBoardPinInputVoltage(pin);
           const st = this.pinStates[pin];
@@ -1405,6 +1764,9 @@ export class ArduinoVM {
         }
         case 'analogRead': {
           const pin = this.asPinString(args[0]);
+          if (pin in this.btInputOverrides.analogPins) {
+            return Math.min(1023, Math.max(0, Math.round(this.btInputOverrides.analogPins[pin])));
+          }
           const net = this.bridge.getNetlist();
           const v = net.getBoardPinInputVoltage(pin);
           if (v === null) return 0;
@@ -1656,6 +2018,85 @@ export class ArduinoVM {
             this.assignVar(node.args[0].name, formatted, scopes);
           }
           return formatted.length;
+        }
+        case 'esp_now_init': {
+          const mac = `EC:62:60:${Math.floor(10 + Math.random() * 80).toString(16).toUpperCase()}:A1:01`;
+          this.bridge.onWirelessEvent?.({
+            espNowEnabled: true,
+            espNowMac: mac,
+            packet: {
+              protocol: 'ESPNOW',
+              direction: 'SYS',
+              topicOrPeer: mac,
+              payload: 'ESP-NOW stack initialized',
+            },
+          });
+          return 0; // ESP_OK
+        }
+        case 'esp_now_add_peer': {
+          const peerMac = this.asArduinoString(args[0]) || 'FF:FF:FF:FF:FF:FF';
+          if (!this.espNowPeers.includes(peerMac)) this.espNowPeers.push(peerMac);
+          this.bridge.onWirelessEvent?.({
+            espNowEnabled: true,
+            packet: {
+              protocol: 'ESPNOW',
+              direction: 'SYS',
+              topicOrPeer: peerMac,
+              payload: `Added ESP-NOW peer ${peerMac}`,
+            },
+          });
+          return 0;
+        }
+        case 'esp_now_register_send_cb': {
+          this.espNowSendCbName = isFnRef(args[0]) ? args[0].name : this.asArduinoString(args[0]);
+          return 0;
+        }
+        case 'esp_now_register_recv_cb': {
+          this.espNowRecvCbName = isFnRef(args[0]) ? args[0].name : this.asArduinoString(args[0]);
+          return 0;
+        }
+        case 'esp_now_send': {
+          const peerMac = this.asArduinoString(args[0]) || this.espNowPeers[0] || 'FF:FF:FF:FF:FF:FF';
+          const payloadStr = Array.isArray(args[1])
+            ? args[1].map((n) => String.fromCharCode(Math.trunc(this.asNumber(n)) & 0xff)).join('')
+            : this.asArduinoString(args[1]);
+          this.bridge.onWirelessEvent?.({
+            espNowEnabled: true,
+            packet: {
+              protocol: 'ESPNOW',
+              direction: 'TX',
+              topicOrPeer: peerMac,
+              payload: payloadStr,
+            },
+          });
+          const sendFn = this.espNowSendCbName ? this.functions.get(this.espNowSendCbName) : undefined;
+          if (sendFn) {
+            const sc = new Map<string, unknown>();
+            if (sendFn.params[0]) sc.set(sendFn.params[0].name, peerMac);
+            if (sendFn.params[1]) sc.set(sendFn.params[1].name, 0);
+            try {
+              yield* this.execBlock(sendFn.body, [this.globalEnv, sc]);
+            } catch (sig) {
+              if (!(sig instanceof ReturnSignal)) throw sig;
+            }
+          }
+          // Process any pending incoming ESP-NOW frames right after TX
+          while (this.espNowRxQueue.length > 0 && this.espNowRecvCbName) {
+            const pkt = this.espNowRxQueue.shift()!;
+            const recvFn = this.functions.get(this.espNowRecvCbName);
+            if (recvFn) {
+              const sc = new Map<string, unknown>();
+              if (recvFn.params[0]) sc.set(recvFn.params[0].name, pkt.mac);
+              if (recvFn.params[1]) sc.set(recvFn.params[1].name, pkt.payload);
+              if (recvFn.params[2]) sc.set(recvFn.params[2].name, pkt.payload.length);
+              try {
+                yield* this.execBlock(recvFn.body, [this.globalEnv, sc]);
+              } catch (sig) {
+                if (!(sig instanceof ReturnSignal)) throw sig;
+              }
+            }
+          }
+          return 0;
         }
         default: {
           const activeCtx = this.activeInstanceStack[this.activeInstanceStack.length - 1];
@@ -1923,7 +2364,11 @@ export class ArduinoVM {
     }
   }
 
-  private handleLibraryMethod(inst: ArduinoObjectInstance, method: string, args: unknown[]): unknown {
+  private *handleLibraryMethod(
+    inst: ArduinoObjectInstance,
+    method: string,
+    args: unknown[]
+  ): Generator<void, unknown, unknown> {
     switch (inst.className) {
       case 'MicroPythonPin': {
         const pin = inst.pin ?? '0';
@@ -3541,6 +3986,14 @@ export class ArduinoVM {
           this.bridge.onWirelessEvent?.({ mqttBroker: broker });
           return 0;
         }
+        if (method === 'setCallback') {
+          const cbName = isFnRef(args[0]) ? args[0].name : this.asArduinoString(args[0]);
+          if (cbName && !this.mqttCallbacks.includes(cbName)) {
+            this.mqttCallbacks.push(cbName);
+          }
+          inst.meta.cbName = cbName;
+          return 0;
+        }
         if (method === 'connect') {
           const cid = this.asArduinoString(args[0]) || 'esp32-sim';
           inst.meta.connected = true;
@@ -3557,17 +4010,42 @@ export class ArduinoVM {
           this.bridge.onWirelessEvent?.({
             packet: { protocol: 'MQTT', direction: 'TX', topicOrPeer: topic, payload },
           });
+          if (this.mqttSubTopics.has(topic) || this.mqttSubTopics.has('#')) {
+            this.mqttRxQueue.push({ topic, payload });
+          }
           return true;
         }
         if (method === 'subscribe') {
           const topic = this.asArduinoString(args[0]);
+          this.mqttSubTopics.add(topic);
           this.bridge.onWirelessEvent?.({
             mqttSubscribe: topic,
             packet: { protocol: 'MQTT', direction: 'SYS', topicOrPeer: topic, payload: `SUBSCRIBE ${topic}` },
           });
           return true;
         }
-        if (method === 'loop') return true;
+        if (method === 'loop') {
+          const cbName = String(inst.meta.cbName ?? this.mqttCallbacks[0] ?? '');
+          const cbFn = cbName ? this.functions.get(cbName) : undefined;
+          while (this.mqttRxQueue.length > 0 && cbFn) {
+            const msg = this.mqttRxQueue.shift()!;
+            const fnScope = new Map<string, unknown>();
+            if (cbFn.params[0]) fnScope.set(cbFn.params[0].name, msg.topic);
+            if (cbFn.params[1]) {
+              fnScope.set(
+                cbFn.params[1].name,
+                Array.from(msg.payload).map((ch) => ch.charCodeAt(0) & 0xff)
+              );
+            }
+            if (cbFn.params[2]) fnScope.set(cbFn.params[2].name, msg.payload.length);
+            try {
+              yield* this.execBlock(cbFn.body, [this.globalEnv, fnScope]);
+            } catch (sig) {
+              if (!(sig instanceof ReturnSignal)) throw sig;
+            }
+          }
+          return true;
+        }
         return 0;
       }
       case 'HTTPClient': {
@@ -3584,6 +4062,305 @@ export class ArduinoVM {
           return 200;
         }
         if (method === 'getString') return '{"status":"ok","simulated":true}';
+        return 0;
+      }
+      case 'WebServer':
+      case 'ESP8266WebServer': {
+        if (method === 'begin') {
+          const port = Math.trunc(this.asNumber(args[0] ?? 80)) || 80;
+          inst.meta.port = port;
+          this.bridge.onWirelessEvent?.({
+            httpServerPort: port,
+            httpRoutes: Object.keys(this.httpRoutes),
+            packet: { protocol: 'HTTP', direction: 'SYS', topicOrPeer: `:${port}`, payload: `HTTP WebServer listening on port ${port}` },
+          });
+          return 0;
+        }
+        if (method === 'on') {
+          const path = this.asArduinoString(args[0]) || '/';
+          const fnName = isFnRef(args[1]) ? args[1].name : this.asArduinoString(args[1]);
+          if (fnName) this.httpRoutes[path] = fnName;
+          this.bridge.onWirelessEvent?.({ httpRoutes: Object.keys(this.httpRoutes) });
+          return 0;
+        }
+        if (method === 'send') {
+          const code = Math.trunc(this.asNumber(args[0] ?? 200));
+          const mime = this.asArduinoString(args[1] ?? 'text/plain');
+          const body = this.asArduinoString(args[2] ?? '');
+          this.currentHttpResponse = { code, mime, body };
+          this.bridge.onWirelessEvent?.({
+            packet: { protocol: 'HTTP', direction: 'TX', topicOrPeer: `${code} ${mime}`, payload: body.slice(0, 140) },
+          });
+          return 0;
+        }
+        if (method === 'handleClient') {
+          while (this.httpRequestQueue.length > 0) {
+            const req = this.httpRequestQueue.shift()!;
+            const handlerName = this.httpRoutes[req.path];
+            const fn = handlerName ? this.functions.get(handlerName) : undefined;
+            if (fn) {
+              this.currentHttpResponse = null;
+              try {
+                yield* this.execBlock(fn.body, [this.globalEnv, new Map()]);
+              } catch (sig) {
+                if (!(sig instanceof ReturnSignal)) throw sig;
+              }
+            }
+          }
+          return 0;
+        }
+        if (method === 'arg') return '';
+        return 0;
+      }
+      case 'WiFiServer': {
+        if (method === 'begin') {
+          this.bridge.onWirelessEvent?.({
+            httpServerPort: Math.trunc(this.asNumber(inst.pins[0] ?? 80)) || 80,
+            packet: { protocol: 'TCP', direction: 'SYS', topicOrPeer: 'WiFiServer', payload: 'TCP Server Started' },
+          });
+          return 0;
+        }
+        if (method === 'available') {
+          const cl = this.makeObj('WiFiClient', []);
+          cl.meta.connected = this.httpRequestQueue.length > 0;
+          return cl;
+        }
+        return 0;
+      }
+      case 'WiFiClient': {
+        if (method === 'connected') return Boolean(inst.meta.connected ?? true);
+        if (method === 'available') return this.httpRequestQueue.length > 0 ? 1 : 0;
+        if (method === 'readStringUntil') {
+          const req = this.httpRequestQueue.shift();
+          return req ? `${req.method} ${req.path} HTTP/1.1` : '';
+        }
+        if (method === 'print' || method === 'println') {
+          const msg = this.asArduinoString(args[0]);
+          if (msg) {
+            this.bridge.onWirelessEvent?.({
+              packet: { protocol: 'TCP', direction: 'TX', topicOrPeer: 'WiFiClient', payload: msg.slice(0, 120) },
+            });
+          }
+          return msg.length;
+        }
+        if (method === 'stop') {
+          inst.meta.connected = false;
+          return 0;
+        }
+        return 0;
+      }
+      case 'WiFiUDP': {
+        if (method === 'begin') return 1;
+        if (method === 'beginPacket') {
+          inst.meta.udpPeer = `${this.asArduinoString(args[0])}:${this.asNumber(args[1]) || 8888}`;
+          inst.meta.udpBuf = '';
+          return 1;
+        }
+        if (method === 'print' || method === 'println' || method === 'write') {
+          inst.meta.udpBuf = `${String(inst.meta.udpBuf ?? '')}${this.asArduinoString(args[0])}`;
+          return 1;
+        }
+        if (method === 'endPacket') {
+          this.bridge.onWirelessEvent?.({
+            packet: { protocol: 'UDP', direction: 'TX', topicOrPeer: String(inst.meta.udpPeer ?? '255.255.255.255:8888'), payload: String(inst.meta.udpBuf ?? '') },
+          });
+          return 1;
+        }
+        return 0;
+      }
+      case 'LoRaClass': {
+        const ssPin = inst.pins[0] ?? this.bridge.board.spi.ss;
+        if (method === 'setPins') {
+          inst.pins = args.map((a) => this.asPinString(a));
+          return 0;
+        }
+        if (method === 'begin') {
+          const hz = this.asNumber(args[0] ?? 433e6);
+          const mhz = hz > 1e6 ? Math.round(hz / 1e6) : hz;
+          this.loraState.freqMhz = mhz || 433;
+          this.emitBusFrame({
+            protocol: 'SPI',
+            direction: 'INIT',
+            addressHex: `NSS:${ssPin}`,
+            deviceName: 'SX1278 LoRa',
+            registerHex: '0x42',
+            registerName: 'RegVersion',
+            txBytes: [0x42, 0x00],
+            rxBytes: [0x00, 0x12],
+            ack: true,
+            clockHz: 4000000,
+            summary: `SX1278 RegVersion=0x12 @ ${this.loraState.freqMhz} MHz`,
+          });
+          return 1;
+        }
+        if (method === 'beginPacket') {
+          inst.meta.txBuf = '';
+          return 1;
+        }
+        if (method === 'print' || method === 'println' || method === 'write') {
+          const s = typeof args[0] === 'number' && method === 'write'
+            ? String.fromCharCode(Math.trunc(args[0]) & 0xff)
+            : this.asArduinoString(args[0]) + (method === 'println' ? '\n' : '');
+          inst.meta.txBuf = `${String(inst.meta.txBuf ?? '')}${s}`;
+          return s.length;
+        }
+        if (method === 'endPacket') {
+          const payload = String(inst.meta.txBuf ?? '');
+          this.loraState.lastPacket = payload;
+          this.loraState.txCount += 1;
+          this.loraState.txPulseUntilMs = this.simTimeMs + 900;
+          const bytes = Array.from(payload.slice(0, 16)).map((ch) => ch.charCodeAt(0) & 0xff);
+          this.emitBusFrame({
+            protocol: 'SPI',
+            direction: 'W',
+            addressHex: `NSS:${ssPin}`,
+            deviceName: 'SX1278 LoRa',
+            registerHex: '0x00',
+            registerName: 'RegFifo (TX)',
+            txBytes: bytes,
+            rxBytes: [],
+            ack: true,
+            clockHz: 4000000,
+            summary: `LoRa TX ${payload.length}B @ ${this.loraState.freqMhz}MHz: "${payload.slice(0, 28)}"`,
+          });
+          this.bridge.onWirelessEvent?.({
+            packet: {
+              protocol: 'LORA',
+              direction: 'TX',
+              topicOrPeer: `${this.loraState.freqMhz}MHz SF7`,
+              payload,
+            },
+          });
+          return 1;
+        }
+        if (method === 'parsePacket') {
+          if (this.loraRxQueue.length > 0) {
+            const next = this.loraRxQueue.shift()!;
+            this.loraActiveRxPacket = next.payload;
+            this.loraActiveRxRssi = next.rssi;
+            return next.payload.length;
+          }
+          this.loraActiveRxPacket = '';
+          return 0;
+        }
+        if (method === 'available') return this.loraActiveRxPacket.length;
+        if (method === 'read') {
+          if (!this.loraActiveRxPacket) return -1;
+          const ch = this.loraActiveRxPacket.charCodeAt(0);
+          this.loraActiveRxPacket = this.loraActiveRxPacket.slice(1);
+          return ch;
+        }
+        if (method === 'readString') {
+          const out = this.loraActiveRxPacket;
+          this.loraActiveRxPacket = '';
+          return out;
+        }
+        if (method === 'packetRssi' || method === 'rssi') return this.loraActiveRxRssi;
+        return 0;
+      }
+      case 'SoftwareSerial':
+      case 'HardwareSerial': {
+        const hasGsm = this.bridge.getComponents().some((c) => c.defId === 'gsm_sim800l');
+        const hasBt = this.bridge.getComponents().some((c) => c.defId === 'bluetooth_hc05');
+        const processAtText = (chunk: string) => {
+          this.gsmRxBuffer = this.gsmRxBuffer || '';
+          const lines = chunk.split(/\r?\n/);
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line && !this.gsmAwaitingSmsBody) continue;
+            if (this.gsmAwaitingSmsBody) {
+              const ctrlZIdx = rawLine.indexOf('\x1a');
+              const bodyPart = ctrlZIdx >= 0 ? rawLine.slice(0, ctrlZIdx) : rawLine;
+              this.gsmState.lastSms = `${this.gsmPendingPhone}: ${bodyPart}`;
+              if (ctrlZIdx >= 0) {
+                this.gsmAwaitingSmsBody = false;
+                this.gsmState.txPulseUntilMs = this.simTimeMs + 1400;
+                this.gsmRxBuffer += `\r\n+CMGS: 1\r\nOK\r\n`;
+                this.bridge.onWirelessEvent?.({
+                  packet: {
+                    protocol: 'GSM',
+                    direction: 'TX',
+                    topicOrPeer: this.gsmPendingPhone || this.gsmState.phoneNumber,
+                    payload: `SMS: ${this.gsmState.lastSms}`,
+                  },
+                });
+              }
+              continue;
+            }
+            const upper = line.toUpperCase();
+            if (upper === 'AT') {
+              this.gsmState.modemReady = true;
+              this.gsmRxBuffer += 'OK\r\n';
+            } else if (upper.startsWith('AT+CSQ')) {
+              this.gsmRxBuffer += `+CSQ: ${this.gsmState.rssi},0\r\nOK\r\n`;
+            } else if (upper.startsWith('AT+CREG')) {
+              this.gsmRxBuffer += `+CREG: 0,${this.gsmState.registered ? 1 : 0}\r\nOK\r\n`;
+            } else if (upper.startsWith('AT+CMGF')) {
+              this.gsmRxBuffer += 'OK\r\n';
+            } else if (upper.startsWith('AT+CMGS=')) {
+              const m = line.match(/AT\+CMGS="([^"]+)"/i);
+              this.gsmPendingPhone = m ? m[1] : this.gsmState.phoneNumber;
+              this.gsmState.phoneNumber = this.gsmPendingPhone;
+              this.gsmAwaitingSmsBody = true;
+              this.gsmRxBuffer += '> ';
+            } else if (upper.startsWith('AT+')) {
+              this.gsmRxBuffer += 'OK\r\n';
+            } else if (hasBt) {
+              this.bridge.onWirelessEvent?.({
+                packet: { protocol: 'BT_CLASSIC', direction: 'TX', topicOrPeer: 'HC-05 UART', payload: line },
+              });
+            }
+          }
+        };
+        if (method === 'begin') {
+          this.gsmState.modemReady = true;
+          return 0;
+        }
+        if (method === 'print' || method === 'println') {
+          const txt = this.asArduinoString(args[0]) + (method === 'println' ? '\n' : '');
+          if (hasGsm || txt.toUpperCase().includes('AT')) {
+            processAtText(txt);
+          } else if (hasBt) {
+            this.bridge.onWirelessEvent?.({
+              packet: { protocol: 'BT_CLASSIC', direction: 'TX', topicOrPeer: 'HC-05', payload: txt.trim() },
+            });
+          }
+          return txt.length;
+        }
+        if (method === 'write') {
+          const code = typeof args[0] === 'number' ? Math.trunc(args[0]) : 0;
+          const ch = typeof args[0] === 'string' ? args[0] : String.fromCharCode(code & 0xff);
+          if (code === 26 || ch === '\x1a') {
+            if (this.gsmAwaitingSmsBody) {
+              this.gsmAwaitingSmsBody = false;
+              this.gsmState.txPulseUntilMs = this.simTimeMs + 1400;
+              this.gsmRxBuffer += `\r\n+CMGS: 1\r\nOK\r\n`;
+              this.bridge.onWirelessEvent?.({
+                packet: {
+                  protocol: 'GSM',
+                  direction: 'TX',
+                  topicOrPeer: this.gsmPendingPhone || this.gsmState.phoneNumber,
+                  payload: `SMS: ${this.gsmState.lastSms}`,
+                },
+              });
+            }
+          } else if (hasGsm) {
+            processAtText(ch);
+          }
+          return 1;
+        }
+        if (method === 'available') return this.gsmRxBuffer.length;
+        if (method === 'read') {
+          if (!this.gsmRxBuffer) return -1;
+          const code = this.gsmRxBuffer.charCodeAt(0);
+          this.gsmRxBuffer = this.gsmRxBuffer.slice(1);
+          return code;
+        }
+        if (method === 'readString') {
+          const out = this.gsmRxBuffer;
+          this.gsmRxBuffer = '';
+          return out;
+        }
         return 0;
       }
       case 'BluetoothSerial': {

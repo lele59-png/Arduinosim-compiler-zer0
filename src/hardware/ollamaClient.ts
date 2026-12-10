@@ -7,7 +7,7 @@ import type {
   WireConnection,
 } from '../types/models';
 
-export const PREBUNDLED_OLLAMA_MODELS = ['qwen2.5-coder:1.5b'] as const;
+export const PREBUNDLED_OLLAMA_MODELS = ['qwen2.5-coder:1.5b', 'qwen2.5-coder:0.5b'] as const;
 
 export const DEFAULT_OLLAMA_7B_MODEL = 'qwen2.5-coder:7b';
 export const AUTO_INSTALL_OLLAMA_MODELS = [
@@ -17,7 +17,7 @@ export const AUTO_INSTALL_OLLAMA_MODELS = [
 ] as const;
 
 export const DEFAULT_OLLAMA_MODEL = PREBUNDLED_OLLAMA_MODELS[0];
-export const FAST_OLLAMA_MODEL = 'qwen2.5-coder:1.5b';
+export const FAST_OLLAMA_MODEL = 'qwen2.5-coder:0.5b';
 export const STORAGE_OLLAMA_MODEL_PINNED_KEY = 'arduinosim_ollama_model_pinned_v1';
 
 export function isPrebundledOllamaModel(modelName: string): boolean {

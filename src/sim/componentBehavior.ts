@@ -37,13 +37,31 @@ export interface NetEvaluationContext {
   sdActive?: boolean;
   rtcTimestampMs?: number;
   dtMs?: number;
+  totalLoadMa?: number;
+  gsmState?: {
+    registered: boolean;
+    operator: string;
+    rssi: number;
+    lastSms: string;
+    phoneNumber: string;
+    modemReady: boolean;
+    txPulse: boolean;
+  };
+  loraState?: {
+    freqMhz: number;
+    rssi: number;
+    lastPacket: string;
+    txCount: number;
+    rxCount: number;
+    txPulse: boolean;
+  };
 }
 
 const round1 = (v: number): number => Math.round(v * 10) / 10;
 const round2 = (v: number): number => Math.round(v * 100) / 100;
 const lastStepperPhase = new Map<string, number>();
 
-export function evaluateComponentBehavior(
+function evaluateComponentCore(
   comp: PlacedComponent,
   def: ComponentDefinition,
   ctx: NetEvaluationContext
@@ -456,11 +474,33 @@ export function evaluateComponentBehavior(
     }
 
     case 'battery':
+    case 'battery_lipo': {
+      const vNom = Number(
+        comp.params.voltage ?? def.params.voltage ?? (def.model === 'battery_lipo' ? 3.7 : 9)
+      );
+      const capMah = Math.max(100, Number(comp.params.capacityMah ?? prev.capacityMah ?? (def.model === 'battery_lipo' ? 1200 : 550)));
+      const rInt = Number(comp.params.internalResistanceOhm ?? (def.model === 'battery_lipo' ? 0.08 : 1.2));
+      const vPlus = nl.getPinVoltage(comp.instanceId, '+');
+      const vMinus = nl.getPinVoltage(comp.instanceId, '-');
+      const closedCircuit = vPlus !== null && vMinus !== null;
+      const netPlus = nl.refToNetId[`${comp.instanceId}:+`];
+      const shorted = Boolean(netPlus && nl.nets[netPlus]?.shortCircuit);
+      const loadMa = closedCircuit ? (shorted ? 1800 : Math.max(2, ctx.totalLoadMa ?? 25)) : 0;
+      const dtSec = Math.max(0, (ctx.dtMs ?? 0) / 1000);
+      // Accelerated yet realistic visible drain when loaded; rapid drain on short circuit
+      const drainPct = shorted
+        ? dtSec * 3.5
+        : (loadMa * (dtSec / 3600) / capMah) * 100 * 60;
+      const nextPct = Math.max(0, Math.min(100, (prev.batteryPct ?? 100) - drainPct));
+      const vOut = nextPct <= 0.5 ? 0 : round2(Math.max(0, vNom * (0.72 + 0.28 * (nextPct / 100)) - (loadMa / 1000) * rInt));
       return {
         ...prev,
-        voltageDrop: Number(comp.params.voltage ?? def.params.voltage ?? 9),
-        currentMa: 0,
+        batteryPct: round2(nextPct),
+        capacityMah: capMah,
+        voltageDrop: vOut,
+        currentMa: round1(loadMa),
       };
+    }
 
     case 'power_supply':
       return {
@@ -468,6 +508,43 @@ export function evaluateComponentBehavior(
         voltageDrop: Number(comp.params.railVoltage ?? def.params.railVoltage ?? 5),
         currentMa: 12,
       };
+
+    case 'gsm_sim800l': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 3.2 && vcc <= 5.6 && gnd !== null && gnd < 1;
+      const gsm = ctx.gsmState;
+      const ma = powered ? (gsm?.txPulse ? 185 : gsm?.modemReady ? 22 : 12) : 0;
+      return {
+        ...prev,
+        gsmModemReady: powered ? Boolean(gsm?.modemReady ?? prev.gsmModemReady) : false,
+        gsmRegistered: powered ? Boolean(gsm?.registered ?? prev.gsmRegistered ?? true) : false,
+        gsmOperator: gsm?.operator ?? prev.gsmOperator ?? String(comp.params.gsmOperator ?? 'SimNet-4G'),
+        gsmSignalRssi: gsm?.rssi ?? prev.gsmSignalRssi ?? 24,
+        gsmLastSms: gsm?.lastSms || prev.gsmLastSms || '',
+        gsmPhoneNumber: gsm?.phoneNumber || prev.gsmPhoneNumber || '+60123456789',
+        gsmActiveTx: powered ? Boolean(gsm?.txPulse) : false,
+        currentMa: ma,
+      };
+    }
+
+    case 'lora_sx1278': {
+      const vcc = nl.getPinVoltage(comp.instanceId, '3.3V') ?? nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.0 && vcc <= 3.75 && gnd !== null && gnd < 1;
+      const lora = ctx.loraState;
+      const ma = powered ? (lora?.txPulse ? 118 : 12) : 0;
+      return {
+        ...prev,
+        loraFreqMhz: lora?.freqMhz ?? prev.loraFreqMhz ?? Number(comp.params.loraFreqMhz ?? 433),
+        loraRssi: lora?.rssi ?? prev.loraRssi ?? -58,
+        loraLastPacket: lora?.lastPacket || prev.loraLastPacket || '',
+        loraTxCount: lora?.txCount ?? prev.loraTxCount ?? 0,
+        loraRxCount: lora?.rxCount ?? prev.loraRxCount ?? 0,
+        loraActiveTx: powered ? Boolean(lora?.txPulse) : false,
+        currentMa: ma,
+      };
+    }
 
     case 'bluetooth_hc05':
     case 'wifi_esp01': {
@@ -789,3 +866,136 @@ export function evaluateComponentBehavior(
       return prev;
   }
 }
+
+const TEMP_SENSOR_MODELS = new Set(['dht11', 'dht22', 'bme280', 'ds18b20']);
+
+export function evaluateComponentBehavior(
+  comp: PlacedComponent,
+  def: ComponentDefinition,
+  ctx: NetEvaluationContext
+): ComponentRuntimeState {
+  const prev = comp.runtimeState;
+  const nl = ctx.netlist;
+
+  if (prev.damaged) {
+    const dtSec = Math.min(0.25, Math.max(0.016, (ctx.dtMs ?? 50) / 1000));
+    const coolTemp = TEMP_SENSOR_MODELS.has(def.model)
+      ? prev.temperatureC
+      : round1(prev.temperatureC + (25 - prev.temperatureC) * Math.min(1, dtSec / 3.0));
+    return {
+      ...prev,
+      brightness: 0,
+      rgb: [0, 0, 0],
+      rpm: 0,
+      relayClosed: false,
+      buzzerOn: false,
+      buzzerFreq: 0,
+      laserOn: false,
+      currentMa: 0,
+      powerMw: 0,
+      temperatureC: coolTemp,
+      overheated: coolTemp >= 75,
+      damaged: true,
+    };
+  }
+
+  const next = evaluateComponentCore(comp, def, ctx);
+  const dtSec = Math.min(0.25, Math.max(0.016, (ctx.dtMs ?? 50) / 1000));
+
+  // Detect electrical faults touching this component
+  let hasShort = false;
+  for (const p of def.pins) {
+    const nid = nl.refToNetId[`${comp.instanceId}:${p.name}`];
+    if (nid && nl.nets[nid]?.shortCircuit) {
+      hasShort = true;
+      break;
+    }
+  }
+  const compDiags = nl.diagnostics.filter(
+    (d) => d.ref && d.ref.startsWith(`${comp.instanceId}:`)
+  );
+  const reverseDiag = compDiags.find((d) => d.code === 'REVERSE_POLARITY' && d.severity === 'error');
+  const overvoltDiag = compDiags.find((d) => d.code === 'OVERVOLTAGE_PART');
+  const ledOvercurrentDiag = compDiags.find((d) => d.code === 'OVERCURRENT_LED');
+
+  const vEst =
+    next.voltageDrop > 0.05
+      ? next.voltageDrop
+      : ctx.boardVoltage || 5.0;
+  let effectiveMa = next.currentMa;
+  if (ledOvercurrentDiag && next.brightness > 0) {
+    effectiveMa = Math.max(effectiveMa, 78);
+  }
+  if (hasShort) {
+    effectiveMa = Math.max(effectiveMa, 950);
+  }
+  const faultPowerBonusMw =
+    (hasShort ? 2600 : 0) +
+    (reverseDiag ? 2200 : 0) +
+    (overvoltDiag ? 2400 : 0);
+  const powerMw = round1(Math.max(0, vEst * effectiveMa + faultPowerBonusMw));
+
+  if (TEMP_SENSOR_MODELS.has(def.model)) {
+    const damaged = Boolean(reverseDiag || overvoltDiag);
+    return {
+      ...next,
+      currentMa: round1(effectiveMa),
+      powerMw,
+      overheated: Boolean(reverseDiag || overvoltDiag || hasShort),
+      damaged,
+      faultReason: reverseDiag?.messageEn ?? overvoltDiag?.messageEn ?? (hasShort ? 'Short circuit on power rail' : null),
+    };
+  }
+
+  const ambientC = 25;
+  const rTherm = Number(
+    comp.params.thermalResistanceCPerW ??
+      def.params.thermalResistanceCPerW ??
+      (def.model === 'voltage_reg_7805' || def.model === 'mosfet' || def.model === 'resistor' ? 62 : 45)
+  );
+  const targetTempC = ambientC + (powerMw / 1000) * rTherm;
+  const nextTempC = round1(prev.temperatureC + (targetTempC - prev.temperatureC) * Math.min(1, dtSec / 2.2));
+  const maxTempC = Number(comp.params.maxTempC ?? 115);
+
+  const overheated = nextTempC >= 75 || hasShort || Boolean(ledOvercurrentDiag);
+  const damaged =
+    nextTempC >= maxTempC ||
+    Boolean(overvoltDiag) ||
+    Boolean(reverseDiag && (def.model === 'capacitor' || def.model === 'voltage_reg_7805'));
+
+  let faultReason: string | null = null;
+  if (reverseDiag) faultReason = reverseDiag.messageEn;
+  else if (overvoltDiag) faultReason = overvoltDiag.messageEn;
+  else if (hasShort) faultReason = 'Short circuit thermal overload';
+  else if (nextTempC >= maxTempC) faultReason = `Thermal burnout (${nextTempC.toFixed(0)}°C)`;
+  else if (ledOvercurrentDiag) faultReason = ledOvercurrentDiag.messageEn;
+
+  if (damaged) {
+    return {
+      ...next,
+      brightness: 0,
+      rgb: [0, 0, 0],
+      rpm: 0,
+      relayClosed: false,
+      buzzerOn: false,
+      laserOn: false,
+      currentMa: 0,
+      powerMw,
+      temperatureC: nextTempC,
+      overheated: true,
+      damaged: true,
+      faultReason,
+    };
+  }
+
+  return {
+    ...next,
+    currentMa: round1(effectiveMa),
+    powerMw,
+    temperatureC: nextTempC,
+    overheated,
+    damaged: false,
+    faultReason,
+  };
+}
+

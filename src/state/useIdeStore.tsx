@@ -122,6 +122,9 @@ import {
   type ArduinoLibrary,
   type BoardDefinition,
   type BreadboardColor,
+  type BtRemoteInputState,
+  type BtRemoteSensorPayload,
+  type BtRemoteTelemetrySnapshot,
   type BuildCacheStats,
   type BuiltInExample,
   type BusTrafficFrame,
@@ -134,12 +137,14 @@ import {
   type CustomThemeColors,
   type CustomThemeGroup,
   type CustomThemeTokenKey,
+  type DebugWatchVar,
   type FirmwareSource,
   type HardwareUploadUiState,
   type LanguageCode,
   type LayoutMode,
   type LogicTransitionEvent,
   type MainMenuSection,
+  type MultiEspPeerNode,
   type OscilloscopeSample,
   type PendingUnsavedAction,
   type PlacedComponent,
@@ -293,6 +298,9 @@ export interface IdeState {
   simTimeMs: number;
   activeSimLine: number | null;
   jumpToLine: { line: number; token: number } | null;
+  breakpointsByFile: Record<string, number[]>;
+  pausedAtBreakpointLine: number | null;
+  debugWatchVars: DebugWatchVar[];
 
   serialCollapsed: boolean;
   serialHidden: boolean;
@@ -306,6 +314,8 @@ export interface IdeState {
   logicTransitions: LogicTransitionEvent[];
   busTraffic: BusTrafficFrame[];
   wireless: WirelessSimState;
+  multiEspPeers: MultiEspPeerNode[];
+  showBluetoothRemote: boolean;
   hardware: HardwareUploadUiState;
 
   activeScreen: ActiveScreen;
@@ -585,8 +595,13 @@ export interface IdeContextValue {
   pauseSimulation: () => void;
   stopSimulation: () => void;
   stepSimulation: () => void;
+  stepSimulationLine: () => void;
+  continueSimulationFromBreakpoint: () => void;
+  toggleBreakpoint: (fileName: string, line: number) => void;
   resetSimulation: () => void;
   setSimSpeed: (speed: number) => void;
+  repairComponent: (instanceId: string) => void;
+  repairAllDamagedComponents: () => void;
 
   addComponent: (
     defId: string,
@@ -659,6 +674,18 @@ export interface IdeContextValue {
   clearWirelessPackets: () => void;
   toggleVirtualBle: () => void;
   toggleVirtualWifi: () => void;
+  injectGsmSms: (sender: string, body: string) => void;
+  injectLoraRx: (payload: string, rssi?: number) => void;
+  injectMqttRx: (topic: string, payload: string) => void;
+  injectHttpTestRequest: (method: string, path: string, body?: string) => void;
+  addEspPeer: (name: string, protocol: MultiEspPeerNode['protocol']) => void;
+  removeEspPeer: (id: string) => void;
+  toggleEspPeerOnline: (id: string) => void;
+  toggleEspPeerAutoReply: (id: string) => void;
+  sendFromEspPeer: (id: string, payload: string) => void;
+  setShowBluetoothRemote: (show: boolean) => void;
+  applyBtRemoteInput: (clientId: string, inputs: BtRemoteInputState, sensors?: BtRemoteSensorPayload | null) => void;
+  getBtRemoteTelemetrySnapshot: () => BtRemoteTelemetrySnapshot;
 
   storageFolderLinked: boolean;
   connectPhoneStorageFolder: () => Promise<boolean>;
@@ -897,6 +924,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     simTimeMs: 0,
     activeSimLine: null,
     jumpToLine: null,
+    breakpointsByFile: {},
+    pausedAtBreakpointLine: null,
+    debugWatchVars: [],
 
     serialCollapsed: false,
     serialHidden: false,
@@ -910,6 +940,29 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     logicTransitions: [],
     busTraffic: [],
     wireless: { ...INITIAL_WIRELESS_STATE },
+    multiEspPeers: [
+      {
+        id: 'peer_esp32_gateway',
+        name: 'ESP32_Gateway_Node2',
+        macAddress: 'AA:BB:CC:DD:EE:02',
+        protocol: 'ESPNOW',
+        online: true,
+        autoReply: true,
+        lastPacket: '',
+        lastSeenMs: 0,
+      },
+      {
+        id: 'peer_lora_relay',
+        name: 'LoRa_Relay_SX1278',
+        macAddress: 'LORA:433MHz:NODE2',
+        protocol: 'LORA',
+        online: true,
+        autoReply: true,
+        lastPacket: '',
+        lastSeenMs: 0,
+      },
+    ],
+    showBluetoothRemote: false,
     hardware: {
       connectedPortLabel: null,
       selectedUsbPortId: null,
@@ -968,6 +1021,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastAutoBoardCodeRef = useRef<string>('');
   const lastAutoPortBoardSwitchRef = useRef<string | null>(null);
   const lastPushedDiagSigRef = useRef<string>('');
+  const lastFaultToastSigRef = useRef<string>('');
   const verifyCacheRef = useRef<{
     boardId: string;
     libsKey: string;
@@ -1543,6 +1597,38 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return { ...s, wireless: w };
     });
+
+    // Multi-ESP32 virtual peer auto-reply for ESP-NOW / LORA / MQTT TX frames
+    if (ev.packet && ev.packet.direction === 'TX' && !ev.packet.payload.startsWith('ACK:')) {
+      const txProto = ev.packet.protocol;
+      const txPayload = ev.packet.payload;
+      const txTopic = ev.packet.topicOrPeer;
+      const onlinePeer = stateRef.current.multiEspPeers.find(
+        (p) => p.online && p.autoReply && p.protocol === txProto
+      );
+      const vm = vmRef.current;
+      if (onlinePeer && vm) {
+        window.setTimeout(() => {
+          if (vmRef.current !== vm || !vm.running) return;
+          const reply = `ACK:${onlinePeer.name} rx "${txPayload.slice(0, 48)}"`;
+          if (txProto === 'ESPNOW') {
+            vm.injectEspNowPacket(onlinePeer.macAddress, reply);
+          } else if (txProto === 'LORA') {
+            vm.injectLoraPacket(reply, -58);
+          } else if (txProto === 'MQTT') {
+            vm.injectMqttMessage(`${txTopic}/ack`, reply);
+          }
+          setState((st) => ({
+            ...st,
+            multiEspPeers: st.multiEspPeers.map((peer) =>
+              peer.id === onlinePeer.id
+                ? { ...peer, lastPacket: txPayload.slice(0, 64), lastSeenMs: Date.now() }
+                : peer
+            ),
+          }));
+        }, 65);
+      }
+    }
   }, []);
 
   const recomputeStaticNetlist = useCallback(
@@ -1555,6 +1641,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ) => {
       const nl = solveCircuitNetlist(board, components, definitions, wires, pinStates);
       const vm = vmRef.current;
+      const totalLoadMa = components.reduce((acc, c) => acc + Math.max(0, c.runtimeState.currentMa ?? 0), 0);
       const evalCtx = {
         netlist: nl,
         boardVoltage: board.voltage,
@@ -1577,6 +1664,34 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         shiftRegByDataPin: vm ? vm.shiftRegByDataPin : undefined,
         sdActive: vm ? vm.simTimeMs < vm.sdActiveUntilMs : false,
         dtMs: 0,
+        totalLoadMa,
+        gsmState: vm
+          ? (() => {
+              const g = vm.getGsmRuntimeState();
+              return {
+                registered: g.gsmRegistered,
+                operator: g.gsmOperator,
+                rssi: g.gsmSignalRssi,
+                lastSms: g.gsmLastSms,
+                phoneNumber: g.gsmPhoneNumber,
+                modemReady: g.gsmModemReady,
+                txPulse: g.gsmActiveTx,
+              };
+            })()
+          : undefined,
+        loraState: vm
+          ? (() => {
+              const l = vm.getLoraRuntimeState();
+              return {
+                freqMhz: l.loraFreqMhz,
+                rssi: l.loraRssi,
+                lastPacket: l.loraLastPacket,
+                txCount: l.loraTxCount,
+                rxCount: l.loraRxCount,
+                txPulse: l.loraActiveTx,
+              };
+            })()
+          : undefined,
       };
       const updatedComps = components.map((c) => {
         const def = definitions.find((d) => d.id === c.defId);
@@ -1743,6 +1858,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const cur = stateRef.current;
       const board = cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
       const nl = solveCircuitNetlist(board, cur.components, cur.definitions, cur.wires, vm.pinStates);
+      const totalLoadMa = cur.components.reduce((acc, c) => acc + Math.max(0, c.runtimeState.currentMa ?? 0), 0);
       const evalCtx = {
         netlist: nl,
         boardVoltage: board.voltage,
@@ -1763,6 +1879,30 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         shiftRegByDataPin: vm.shiftRegByDataPin,
         sdActive: vm.simTimeMs < vm.sdActiveUntilMs,
         dtMs: dt,
+        totalLoadMa,
+        gsmState: (() => {
+          const g = vm.getGsmRuntimeState();
+          return {
+            registered: g.gsmRegistered,
+            operator: g.gsmOperator,
+            rssi: g.gsmSignalRssi,
+            lastSms: g.gsmLastSms,
+            phoneNumber: g.gsmPhoneNumber,
+            modemReady: g.gsmModemReady,
+            txPulse: g.gsmActiveTx,
+          };
+        })(),
+        loraState: (() => {
+          const l = vm.getLoraRuntimeState();
+          return {
+            freqMhz: l.loraFreqMhz,
+            rssi: l.loraRssi,
+            lastPacket: l.loraLastPacket,
+            txCount: l.loraTxCount,
+            rxCount: l.loraRxCount,
+            txPulse: l.loraActiveTx,
+          };
+        })(),
       };
       const updatedComps = cur.components.map((c) => {
         const def = cur.definitions.find((d) => d.id === c.defId);
@@ -1774,6 +1914,32 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         buzzerAudioEngine.update(true, activeBuzzer.runtimeState.buzzerFreq);
       } else {
         buzzerAudioEngine.update(false, 0);
+      }
+
+      // Throttled electrical fault & burnout alerting
+      const critFaults = nl.faults.filter((f) => f.severity === 'CRITICAL');
+      const burntComps = updatedComps.filter((c) => c.runtimeState.damaged);
+      const faultSig = `${critFaults.map((f) => f.type + f.pinOrNet).join(',')}|${burntComps.map((c) => c.instanceId).join(',')}`;
+      let faultLogLine: SerialLogLine | null = null;
+      if (faultSig !== '|' && faultSig !== lastFaultToastSigRef.current) {
+        lastFaultToastSigRef.current = faultSig;
+        const msg =
+          critFaults[0]?.messageMs ||
+          (burntComps[0]
+            ? cur.lang === 'ms'
+              ? `Komponen rosak/terbakar akibat beban lampau (${Math.round(burntComps[0].runtimeState.temperatureC ?? 100)}°C)!`
+              : `Component burnt out due to overload (${Math.round(burntComps[0].runtimeState.temperatureC ?? 100)}°C)!`
+            : '');
+        if (msg) {
+          faultLogLine = {
+            id: `fault_${Date.now()}_${Math.random()}`,
+            timestampMs: Date.now(),
+            source: 'diagnostic',
+            text: `[LITAR] ${msg}`,
+          };
+        }
+      } else if (faultSig === '|') {
+        lastFaultToastSigRef.current = '';
       }
 
       // Sample real pin voltages for Oscilloscope & Logic Analyzer
@@ -1811,6 +1977,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...b,
         id: `bus_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
       }));
+      const hitBreak = vm.pausedOnBreakpoint;
+      const watchVars = vm.getWatchVariables();
 
       setState((s) => ({
         ...s,
@@ -1820,6 +1988,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         simTimeMs: vm.simTimeMs,
         activeSimLine: vm.currentLine,
         simRunning: vm.running,
+        simPaused: hitBreak ? true : s.simPaused,
+        pausedAtBreakpointLine: hitBreak ? vm.currentLine : null,
+        debugWatchVars: watchVars,
+        serialLines: faultLogLine ? [...s.serialLines.slice(-240), faultLogLine] : s.serialLines,
+        statusMessage: faultLogLine ? faultLogLine.text : s.statusMessage,
         oscilloscopeSamples: [...s.oscilloscopeSamples.slice(-239), sample],
         logicTransitions:
           newLogic.length > 0
@@ -1938,7 +2111,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const createVmAndBridge = useCallback(
     (payload: CompiledProgramPayload) => {
-      return new ArduinoVM(payload, {
+      const vm = new ArduinoVM(payload, {
         get board() {
           const cur = stateRef.current;
           return cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
@@ -1953,14 +2126,29 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         serialAvailable: () => serialRxQueueRef.current.length,
         onWirelessEvent: handleWirelessEvent,
       });
+      const mainFile = stateRef.current.files[0]?.name ?? 'sketch.ino';
+      const bpLines = stateRef.current.breakpointsByFile[mainFile] ?? [];
+      vm.setBreakpoints(bpLines);
+      vm.onBreakpointHit = (line) => {
+        setState((s) => ({
+          ...s,
+          simPaused: true,
+          pausedAtBreakpointLine: line,
+          activeSimLine: line,
+          debugWatchVars: vm.getWatchVariables(),
+          statusMessage:
+            s.lang === 'ms' ? `Berhenti pada Breakpoint baris ${line}` : `Paused at Breakpoint line ${line}`,
+        }));
+      };
+      return vm;
     },
     [handleSerialPrintChunk, handleWirelessEvent]
   );
 
   const runSimulator = useCallback(() => {
     if (stateRef.current.simRunning && stateRef.current.simPaused && vmRef.current) {
-      vmRef.current.paused = false;
-      setState((s) => ({ ...s, simPaused: false }));
+      vmRef.current.continueFromBreakpoint();
+      setState((s) => ({ ...s, simPaused: false, pausedAtBreakpointLine: null }));
       return;
     }
 
@@ -1972,6 +2160,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     serialRxQueueRef.current = [];
     partialSerialLineIdRef.current = null;
+    lastFaultToastSigRef.current = '';
     const vm = createVmAndBridge(res.program as CompiledProgramPayload);
     vm.running = true;
     vm.paused = false;
@@ -1981,6 +2170,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...s,
       simRunning: true,
       simPaused: false,
+      pausedAtBreakpointLine: null,
+      debugWatchVars: [],
       simTimeMs: 0,
       oscilloscopeSamples: [],
       logicTransitions: [],
@@ -1993,7 +2184,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const pauseSimulation = useCallback(() => {
     if (vmRef.current) vmRef.current.paused = true;
     buzzerAudioEngine.stop();
-    setState((s) => ({ ...s, simPaused: true }));
+    setState((s) => ({
+      ...s,
+      simPaused: true,
+      debugWatchVars: vmRef.current ? vmRef.current.getWatchVariables() : s.debugWatchVars,
+    }));
   }, []);
 
   const stopSimulation = useCallback(() => {
@@ -2004,6 +2199,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     vmRef.current = null;
     serialRxQueueRef.current = [];
     partialSerialLineIdRef.current = null;
+    lastFaultToastSigRef.current = '';
     buzzerAudioEngine.stop();
     setState((s) => {
       const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
@@ -2016,6 +2212,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...s,
         simRunning: false,
         simPaused: false,
+        pausedAtBreakpointLine: null,
+        debugWatchVars: [],
         simTimeMs: 0,
         activeSimLine: null,
         pinStates: {},
@@ -2055,6 +2253,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...s,
       simRunning: true,
       simPaused: true,
+      pausedAtBreakpointLine: vm!.pausedOnBreakpoint ? vm!.currentLine : null,
+      debugWatchVars: vm!.getWatchVariables(),
       pinStates: { ...vm!.pinStates },
       netlist: nl,
       components: updatedComps,
@@ -2068,6 +2268,83 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         newBus.length > 0 ? [...s.busTraffic, ...newBus].slice(-250) : s.busTraffic,
     }));
   }, [createVmAndBridge, recomputeStaticNetlist, verifyCode]);
+
+  const stepSimulationLine = useCallback(() => {
+    let vm = vmRef.current;
+    if (!vm) {
+      const res = verifyCode();
+      if (!res.success || !res.program) return;
+      vm = createVmAndBridge(res.program as CompiledProgramPayload);
+      vm.running = true;
+      vm.paused = true;
+      vmRef.current = vm;
+    }
+    vm.stepLine();
+    const rawTransitions = vm.consumeLogicTransitions();
+    const rawBus = vm.consumeBusTraffic();
+    const newBus: BusTrafficFrame[] = rawBus.map((b, idx) => ({
+      ...b,
+      id: `bus_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+    }));
+    const cur = stateRef.current;
+    const board = cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
+    const { nl, updatedComps } = recomputeStaticNetlist(
+      board,
+      cur.components,
+      cur.definitions,
+      cur.wires,
+      vm.pinStates
+    );
+    setState((s) => ({
+      ...s,
+      simRunning: true,
+      simPaused: true,
+      pausedAtBreakpointLine: vm!.currentLine,
+      debugWatchVars: vm!.getWatchVariables(),
+      pinStates: { ...vm!.pinStates },
+      netlist: nl,
+      components: updatedComps,
+      simTimeMs: vm!.simTimeMs,
+      activeSimLine: vm!.currentLine,
+      logicTransitions:
+        rawTransitions.length > 0
+          ? [...s.logicTransitions, ...rawTransitions].slice(-1000)
+          : s.logicTransitions,
+      busTraffic:
+        newBus.length > 0 ? [...s.busTraffic, ...newBus].slice(-250) : s.busTraffic,
+    }));
+  }, [createVmAndBridge, recomputeStaticNetlist, verifyCode]);
+
+  const continueSimulationFromBreakpoint = useCallback(() => {
+    const vm = vmRef.current;
+    if (!vm) {
+      runSimulator();
+      return;
+    }
+    vm.continueFromBreakpoint();
+    setState((s) => ({
+      ...s,
+      simRunning: true,
+      simPaused: false,
+      pausedAtBreakpointLine: null,
+    }));
+  }, [runSimulator]);
+
+  const toggleBreakpoint = useCallback((fileName: string, line: number) => {
+    if (line <= 0) return;
+    setState((s) => {
+      const prev = s.breakpointsByFile[fileName] ?? [];
+      const exists = prev.includes(line);
+      const nextLines = exists
+        ? prev.filter((n) => n !== line)
+        : [...prev, line].sort((a, b) => a - b);
+      const nextMap = { ...s.breakpointsByFile, [fileName]: nextLines };
+      if (vmRef.current && fileName === (s.files[0]?.name ?? fileName)) {
+        vmRef.current.setBreakpoints(nextLines);
+      }
+      return { ...s, breakpointsByFile: nextMap };
+    });
+  }, []);
 
   const resetSimulation = useCallback(() => {
     stopSimulation();
@@ -3149,8 +3426,65 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pauseSimulation,
       stopSimulation,
       stepSimulation,
+      stepSimulationLine,
+      continueSimulationFromBreakpoint,
+      toggleBreakpoint,
       resetSimulation,
       setSimSpeed: (speed) => setState((s) => ({ ...s, simSpeed: speed })),
+      repairComponent: (instanceId) =>
+        setState((s) => {
+          const nextComps = s.components.map((c) =>
+            c.instanceId === instanceId
+              ? {
+                  ...c,
+                  runtimeState: {
+                    ...c.runtimeState,
+                    damaged: false,
+                    overheated: false,
+                    temperatureC: 25,
+                    batteryPct:
+                      c.defId === 'battery_lipo' || c.defId === 'battery'
+                        ? 100
+                        : c.runtimeState.batteryPct,
+                  },
+                }
+              : c
+          );
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          lastFaultToastSigRef.current = '';
+          return { ...s, components: updatedComps, netlist: nl };
+        }),
+      repairAllDamagedComponents: () =>
+        setState((s) => {
+          const nextComps = s.components.map((c) => ({
+            ...c,
+            runtimeState: {
+              ...c.runtimeState,
+              damaged: false,
+              overheated: false,
+              temperatureC: 25,
+            },
+          }));
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          lastFaultToastSigRef.current = '';
+          return { ...s, components: updatedComps, netlist: nl };
+        }),
 
       addComponent: (defId, options) => {
         const current = stateRef.current;
@@ -4112,9 +4446,23 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })),
 
       triggerVirtualWirelessRx: (protocol, topicOrPeer, payload) => {
-        handleWirelessEvent({
-          packet: { protocol, direction: 'RX', topicOrPeer, payload },
-        });
+        const vm = vmRef.current;
+        if (vm) {
+          if (protocol === 'MQTT') vm.injectMqttMessage(topicOrPeer, payload);
+          else if (protocol === 'LORA') vm.injectLoraPacket(payload);
+          else if (protocol === 'GSM') vm.injectGsmIncomingSms(topicOrPeer, payload);
+          else if (protocol === 'ESPNOW') vm.injectEspNowPacket(topicOrPeer, payload);
+          else if (protocol === 'HTTP') vm.injectHttpRequest('POST', topicOrPeer, payload);
+          else {
+            handleWirelessEvent({
+              packet: { protocol, direction: 'RX', topicOrPeer, payload },
+            });
+          }
+        } else {
+          handleWirelessEvent({
+            packet: { protocol, direction: 'RX', topicOrPeer, payload },
+          });
+        }
       },
       clearWirelessPackets: () =>
         setState((s) => ({ ...s, wireless: { ...s.wireless, packets: [] } })),
@@ -4134,6 +4482,219 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             wifiSsid: s.wireless.wifiSsid || 'ArduinoSim-Lab',
           },
         })),
+      injectGsmSms: (sender, body) => {
+        if (vmRef.current) {
+          vmRef.current.injectGsmIncomingSms(sender, body);
+        } else {
+          handleWirelessEvent({
+            packet: { protocol: 'GSM', direction: 'RX', topicOrPeer: sender, payload: body },
+          });
+        }
+      },
+      injectLoraRx: (payload, rssi = -62) => {
+        if (vmRef.current) {
+          vmRef.current.injectLoraPacket(payload, rssi);
+        } else {
+          handleWirelessEvent({
+            packet: { protocol: 'LORA', direction: 'RX', topicOrPeer: `433MHz (${rssi}dBm)`, payload },
+          });
+        }
+      },
+      injectMqttRx: (topic, payload) => {
+        if (vmRef.current) {
+          vmRef.current.injectMqttMessage(topic, payload);
+        } else {
+          handleWirelessEvent({
+            packet: { protocol: 'MQTT', direction: 'RX', topicOrPeer: topic, payload },
+          });
+        }
+      },
+      injectHttpTestRequest: (method, path, body = '') => {
+        if (vmRef.current) {
+          vmRef.current.injectHttpRequest(method, path, body);
+        } else {
+          handleWirelessEvent({
+            packet: { protocol: 'HTTP', direction: 'RX', topicOrPeer: path, payload: `${method} ${path} ${body}`.trim() },
+          });
+        }
+      },
+      addEspPeer: (name, protocol) =>
+        setState((s) => ({
+          ...s,
+          multiEspPeers: [
+            ...s.multiEspPeers,
+            {
+              id: `peer_${Date.now().toString(36)}`,
+              name: name.trim() || `ESP32_Peer_${s.multiEspPeers.length + 1}`,
+              macAddress: `AA:BB:CC:DD:${String((s.multiEspPeers.length + 10) % 99).padStart(2, '0')}:01`,
+              protocol,
+              online: true,
+              autoReply: true,
+              lastPacket: '',
+              lastSeenMs: 0,
+            },
+          ],
+        })),
+      removeEspPeer: (id) =>
+        setState((s) => ({
+          ...s,
+          multiEspPeers: s.multiEspPeers.filter((p) => p.id !== id),
+        })),
+      toggleEspPeerOnline: (id) =>
+        setState((s) => ({
+          ...s,
+          multiEspPeers: s.multiEspPeers.map((p) => (p.id === id ? { ...p, online: !p.online } : p)),
+        })),
+      toggleEspPeerAutoReply: (id) =>
+        setState((s) => ({
+          ...s,
+          multiEspPeers: s.multiEspPeers.map((p) =>
+            p.id === id ? { ...p, autoReply: !p.autoReply } : p
+          ),
+        })),
+      sendFromEspPeer: (id, payload) => {
+        const peer = stateRef.current.multiEspPeers.find((p) => p.id === id);
+        if (!peer) return;
+        const vm = vmRef.current;
+        if (vm) {
+          if (peer.protocol === 'ESPNOW') vm.injectEspNowPacket(peer.macAddress, payload);
+          else if (peer.protocol === 'MQTT') vm.injectMqttMessage(`peers/${peer.name}`, payload);
+          else vm.injectLoraPacket(payload, -60);
+        } else {
+          handleWirelessEvent({
+            packet: {
+              protocol: peer.protocol,
+              direction: 'RX',
+              topicOrPeer: peer.name,
+              payload,
+            },
+          });
+        }
+        setState((s) => ({
+          ...s,
+          multiEspPeers: s.multiEspPeers.map((p) =>
+            p.id === id ? { ...p, lastPacket: payload, lastSeenMs: Date.now() } : p
+          ),
+        }));
+      },
+      setShowBluetoothRemote: (show) => setState((s) => ({ ...s, showBluetoothRemote: show })),
+      applyBtRemoteInput: (clientId, inputs, sensors) => {
+        const vm = vmRef.current;
+        if (vm) {
+          vm.setBtRemoteOverrides({
+            digitalPins: inputs.digitalPins,
+            analogPins: inputs.analogPins,
+            ...(sensors
+              ? {
+                  micPct: sensors.micRmsPct,
+                  accelX: sensors.accelX,
+                  accelY: sensors.accelY,
+                  accelZ: sensors.accelZ,
+                  gyroX: sensors.gyroX,
+                  gyroY: sensors.gyroY,
+                  gyroZ: sensors.gyroZ,
+                }
+              : {}),
+          });
+        }
+
+        setState((s) => {
+          const hasSwitch = Object.keys(inputs.switches).length > 0;
+          const hasBtn = Object.keys(inputs.buttons).length > 0;
+          const hasSlider = Object.keys(inputs.sliders).length > 0;
+          const hasPot = typeof inputs.potPct === 'number';
+          const hasJoy = Boolean(inputs.joystick);
+          const hasMic = typeof sensors?.micRmsPct === 'number';
+          if (!hasSwitch && !hasBtn && !hasSlider && !hasPot && !hasJoy && !hasMic) {
+            return {
+              ...s,
+              wireless: {
+                ...s.wireless,
+                btClassicConnected: true,
+                btPairedPeer: clientId,
+              },
+            };
+          }
+
+          let switchIdx = 0;
+          let btnIdx = 0;
+          const switchVals = Object.values(inputs.switches);
+          const btnVals = Object.values(inputs.buttons);
+          const sliderVals = Object.values(inputs.sliders);
+          const nextComps = s.components.map((c) => {
+            if (c.defId === 'toggleswitch' && switchVals.length > 0) {
+              const v = switchVals[switchIdx % switchVals.length];
+              switchIdx += 1;
+              return { ...c, params: { ...c.params, toggled: Boolean(v) } };
+            }
+            if (c.defId === 'pushbutton' && btnVals.length > 0) {
+              const v = btnVals[btnIdx % btnVals.length];
+              btnIdx += 1;
+              return { ...c, runtimeState: { ...c.runtimeState, pressed: Boolean(v) } };
+            }
+            if (c.defId === 'potentiometer' && (hasPot || hasSlider)) {
+              const pct = hasPot
+                ? Math.max(0, Math.min(100, inputs.potPct ?? 0))
+                : Math.round((Math.max(0, Math.min(255, sliderVals[0] ?? 0)) / 255) * 100);
+              return { ...c, params: { ...c.params, knobPct: pct } };
+            }
+            if (c.defId === 'joystick_ky023' && inputs.joystick) {
+              return {
+                ...c,
+                params: {
+                  ...c.params,
+                  joyX: Math.max(0, Math.min(100, inputs.joystick.x)),
+                  joyY: Math.max(0, Math.min(100, inputs.joystick.y)),
+                },
+                runtimeState: { ...c.runtimeState, pressed: Boolean(inputs.joystick.pressed) },
+              };
+            }
+            if (c.defId === 'mic_sound' && hasMic) {
+              return {
+                ...c,
+                params: {
+                  ...c.params,
+                  soundLevelPct: Math.max(0, Math.min(100, sensors!.micRmsPct)),
+                },
+              };
+            }
+            return c;
+          });
+          return {
+            ...s,
+            components: nextComps,
+            wireless: {
+              ...s.wireless,
+              btClassicConnected: true,
+              btPairedPeer: clientId,
+            },
+          };
+        });
+      },
+      getBtRemoteTelemetrySnapshot: (): BtRemoteTelemetrySnapshot => {
+        const cur = stateRef.current;
+        const gpio: Record<string, { val: number; pwm: number; mode: string }> = {};
+        for (const [pin, st] of Object.entries(cur.pinStates)) {
+          gpio[pin] = {
+            val: st.digitalOut ? 1 : 0,
+            pwm: Math.round((st.pwmDuty ?? 0) * 255),
+            mode: st.mode,
+          };
+        }
+        const totalMa = cur.components.reduce((acc, c) => acc + Math.max(0, c.runtimeState.currentMa ?? 0), 0);
+        const maxTempC = cur.components.reduce((acc, c) => Math.max(acc, c.runtimeState.temperatureC ?? 25), 25);
+        return {
+          ts: Date.now(),
+          simRunning: cur.simRunning && !cur.simPaused,
+          simTimeMs: Math.round(cur.simTimeMs),
+          boardId: cur.selectedBoardId,
+          gpio,
+          serialTail: cur.serialLines.slice(-6).map((ln) => ln.text),
+          faultCount: cur.netlist.faults.length,
+          totalCurrentMa: Number(totalMa.toFixed(1)),
+          maxTempC: Number(maxTempC.toFixed(1)),
+        };
+      },
 
       storageFolderLinked,
       connectPhoneStorageFolder: async () => {
@@ -6484,6 +7045,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pauseSimulation,
       stopSimulation,
       stepSimulation,
+      stepSimulationLine,
+      continueSimulationFromBreakpoint,
+      toggleBreakpoint,
       resetSimulation,
       clearStatusMessage,
       persistCurrentSketch,

@@ -219,7 +219,7 @@ export const Simulator3DCanvas: React.FC = () => {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
     renderer.setPixelRatio(
-      isSoftwareGl ? 1 : isLowPower ? Math.min(dpr, 1.35) : Math.min(dpr, 1.75)
+      isSoftwareGl ? 1 : isLowPower ? Math.min(dpr, 1.25) : Math.min(dpr, 1.75)
     );
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = isLowPower ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
@@ -281,7 +281,7 @@ export const Simulator3DCanvas: React.FC = () => {
     keyLight.target.position.set(-1.2, 0, 1.5);
     scene.add(keyLight.target);
     keyLight.castShadow = !isSoftwareGl;
-    const shadowRes = isLowPower ? 1024 : 1536;
+    const shadowRes = isLowPower ? 768 : 1536;
     keyLight.shadow.mapSize.set(shadowRes, shadowRes);
     keyLight.shadow.camera.left = -28;
     keyLight.shadow.camera.right = 28;
