@@ -4,8 +4,10 @@ import {
   Cable,
   Camera,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ClipboardCopy,
   ClipboardPaste,
   CopyPlus,
@@ -16,6 +18,7 @@ import {
   LayoutGrid,
   Maximize2,
   Mic,
+  Minimize2,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -190,6 +193,14 @@ export const Simulator2DCanvas: React.FC = () => {
   const viewRef = useRef({ zoom: 1, pan: { x: 0, y: 0 } });
   viewRef.current = { zoom, pan };
   const [panMode, setPanMode] = useState(false);
+  const [showNavOverlay, setShowNavOverlay] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem('arduinosim_2d_nav_overlay');
+      return stored === null ? true : stored === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [wireMode, setWireMode] = useState(false);
   const [wireInspectorMode, setWireInspectorMode] = useState(false);
   const [noteMode, setNoteMode] = useState(false);
@@ -433,10 +444,100 @@ export const Simulator2DCanvas: React.FC = () => {
   const lastContainerSizeRef = useRef({ w: 0, h: 0 });
   const pushBtnPressRef = useRef<{ compId: string; downAt: number } | null>(null);
   const pushBtnReleaseTimerRef = useRef<number | null>(null);
+  const viewAnimRef = useRef<{
+    rafId: number;
+    startTime: number;
+    durationMs: number;
+    fromZoom: number;
+    fromPanX: number;
+    fromPanY: number;
+    toZoom: number;
+    toPanX: number;
+    toPanY: number;
+  } | null>(null);
+
+  const cancelViewAnimation = useCallback(() => {
+    if (viewAnimRef.current) {
+      window.cancelAnimationFrame(viewAnimRef.current.rafId);
+      viewAnimRef.current = null;
+    }
+  }, []);
+
+  const animateViewTo = useCallback(
+    (targetZoom: number, targetPan: { x: number; y: number }, durationMs = 200) => {
+      const clampedZoom = Math.max(0.3, Math.min(5.0, targetZoom));
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+
+      cancelViewAnimation();
+
+      if (reducedMotion || durationMs <= 0) {
+        viewRef.current = { zoom: clampedZoom, pan: targetPan };
+        setZoom(clampedZoom);
+        setPan(targetPan);
+        return;
+      }
+
+      const { zoom: fromZoom, pan: fromPan } = viewRef.current;
+      if (
+        Math.abs(fromZoom - clampedZoom) < 0.0005 &&
+        Math.abs(fromPan.x - targetPan.x) < 0.25 &&
+        Math.abs(fromPan.y - targetPan.y) < 0.25
+      ) {
+        viewRef.current = { zoom: clampedZoom, pan: targetPan };
+        setZoom(clampedZoom);
+        setPan(targetPan);
+        return;
+      }
+
+      const startTime = performance.now();
+      const animState = {
+        rafId: 0,
+        startTime,
+        durationMs,
+        fromZoom,
+        fromPanX: fromPan.x,
+        fromPanY: fromPan.y,
+        toZoom: clampedZoom,
+        toPanX: targetPan.x,
+        toPanY: targetPan.y,
+      };
+      viewAnimRef.current = animState;
+
+      const step = (now: number) => {
+        if (viewAnimRef.current !== animState) return;
+        const progress = Math.min(1, (now - animState.startTime) / animState.durationMs);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        const curZoom = animState.fromZoom + (animState.toZoom - animState.fromZoom) * eased;
+        const curPan = {
+          x: animState.fromPanX + (animState.toPanX - animState.fromPanX) * eased,
+          y: animState.fromPanY + (animState.toPanY - animState.fromPanY) * eased,
+        };
+        viewRef.current = { zoom: curZoom, pan: curPan };
+        setZoom(curZoom);
+        setPan(curPan);
+        if (progress < 1) {
+          animState.rafId = window.requestAnimationFrame(step);
+        } else {
+          viewAnimRef.current = null;
+        }
+      };
+
+      animState.rafId = window.requestAnimationFrame(step);
+    },
+    [cancelViewAnimation]
+  );
 
   // Responsive ResizeObserver + initial/orientation fit
   const fitView = useCallback(
-    (w = canvasSize.w, h = canvasSize.h, targetZoomMultiplier = 1, resetAdjusted = true) => {
+    (
+      w = canvasSize.w,
+      h = canvasSize.h,
+      targetZoomMultiplier = 1,
+      resetAdjusted = true,
+      smooth = false
+    ) => {
       if (w <= 10 || h <= 10) return;
       const fitScale = Math.min((w - 28) / WORLD_W, (h - 28) / WORLD_H);
       const nextZoom = Math.max(0.3, Math.min(5.0, fitScale * targetZoomMultiplier));
@@ -447,42 +548,112 @@ export const Simulator2DCanvas: React.FC = () => {
         y: h / 2 - worldCenterY * nextZoom,
       };
       if (resetAdjusted) userAdjustedViewRef.current = false;
-      viewRef.current = { zoom: nextZoom, pan: nextPan };
-      setZoom(nextZoom);
-      setPan(nextPan);
+      if (smooth) {
+        animateViewTo(nextZoom, nextPan, 220);
+      } else {
+        cancelViewAnimation();
+        viewRef.current = { zoom: nextZoom, pan: nextPan };
+        setZoom(nextZoom);
+        setPan(nextPan);
+      }
     },
-    [canvasSize.h, canvasSize.w]
+    [animateViewTo, cancelViewAnimation, canvasSize.h, canvasSize.w]
   );
 
   const centerView = useCallback(
-    (w = canvasSize.w, h = canvasSize.h) => {
+    (w = canvasSize.w, h = canvasSize.h, smooth = true) => {
       userAdjustedViewRef.current = false;
       const worldCenterX = WORLD_MIN_X + WORLD_W / 2;
       const worldCenterY = WORLD_MIN_Y + WORLD_H / 2;
-      const curZoom = viewRef.current.zoom;
+      const curZoom = viewAnimRef.current?.toZoom ?? viewRef.current.zoom;
       const nextPan = {
         x: w / 2 - worldCenterX * curZoom,
         y: h / 2 - worldCenterY * curZoom,
       };
-      viewRef.current = { zoom: curZoom, pan: nextPan };
-      setPan(nextPan);
+      if (smooth) {
+        animateViewTo(curZoom, nextPan, 200);
+      } else {
+        cancelViewAnimation();
+        viewRef.current = { zoom: curZoom, pan: nextPan };
+        setPan(nextPan);
+      }
     },
-    [canvasSize.h, canvasSize.w]
+    [animateViewTo, cancelViewAnimation, canvasSize.h, canvasSize.w]
   );
 
-  const zoomAtScreenPoint = useCallback((sx: number, sy: number, factor: number) => {
-    userAdjustedViewRef.current = true;
-    const { zoom: curZoom, pan: curPan } = viewRef.current;
-    const nextZoom = Math.max(0.3, Math.min(5.0, curZoom * factor));
-    const wx = (sx - curPan.x) / curZoom;
-    const wy = (sy - curPan.y) / curZoom;
-    const nextPan = {
-      x: sx - wx * nextZoom,
-      y: sy - wy * nextZoom,
-    };
-    viewRef.current = { zoom: nextZoom, pan: nextPan };
-    setZoom(nextZoom);
-    setPan(nextPan);
+  const zoomAtScreenPoint = useCallback(
+    (sx: number, sy: number, factor: number, smooth = false, durationMs = 170) => {
+      userAdjustedViewRef.current = true;
+      const baseZoom = viewAnimRef.current?.toZoom ?? viewRef.current.zoom;
+      const basePan = viewAnimRef.current
+        ? { x: viewAnimRef.current.toPanX, y: viewAnimRef.current.toPanY }
+        : viewRef.current.pan;
+      const nextZoom = Math.max(0.3, Math.min(5.0, baseZoom * factor));
+      const wx = (sx - basePan.x) / baseZoom;
+      const wy = (sy - basePan.y) / baseZoom;
+      const nextPan = {
+        x: sx - wx * nextZoom,
+        y: sy - wy * nextZoom,
+      };
+      if (smooth) {
+        animateViewTo(nextZoom, nextPan, durationMs);
+      } else {
+        cancelViewAnimation();
+        viewRef.current = { zoom: nextZoom, pan: nextPan };
+        setZoom(nextZoom);
+        setPan(nextPan);
+      }
+    },
+    [animateViewTo, cancelViewAnimation]
+  );
+
+  const setZoomPctSmooth = useCallback(
+    (pct: number, smooth = true) => {
+      const targetZoom = Math.max(0.3, Math.min(5.0, pct / 100));
+      const baseZoom = Math.max(0.05, viewAnimRef.current?.toZoom ?? viewRef.current.zoom);
+      zoomAtScreenPoint(
+        canvasSize.w / 2,
+        canvasSize.h / 2,
+        targetZoom / baseZoom,
+        smooth,
+        180
+      );
+    },
+    [canvasSize.h, canvasSize.w, zoomAtScreenPoint]
+  );
+
+  const panByScreenDelta = useCallback(
+    (dx: number, dy: number, smooth = true) => {
+      userAdjustedViewRef.current = true;
+      const baseZoom = viewAnimRef.current?.toZoom ?? viewRef.current.zoom;
+      const basePan = viewAnimRef.current
+        ? { x: viewAnimRef.current.toPanX, y: viewAnimRef.current.toPanY }
+        : viewRef.current.pan;
+      const nextPan = {
+        x: basePan.x + dx,
+        y: basePan.y + dy,
+      };
+      if (smooth) {
+        animateViewTo(baseZoom, nextPan, 160);
+      } else {
+        cancelViewAnimation();
+        viewRef.current = { zoom: baseZoom, pan: nextPan };
+        setPan(nextPan);
+      }
+    },
+    [animateViewTo, cancelViewAnimation]
+  );
+
+  const toggleNavOverlay = useCallback(() => {
+    setShowNavOverlay((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('arduinosim_2d_nav_overlay', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
   }, []);
 
   const initialFitDoneRef = useRef(false);
@@ -499,21 +670,22 @@ export const Simulator2DCanvas: React.FC = () => {
         if (!initialFitDoneRef.current) {
           initialFitDoneRef.current = true;
           lastContainerSizeRef.current = { w, h };
-          fitView(w, h, 1, true);
+          fitView(w, h, 1, true, false);
         } else if (significantChange && !userAdjustedViewRef.current) {
           lastContainerSizeRef.current = { w, h };
-          fitView(w, h, 1, false);
+          fitView(w, h, 1, false, false);
         }
       }
     });
     ro.observe(el);
     return () => {
       ro.disconnect();
+      cancelViewAnimation();
       if (pushBtnReleaseTimerRef.current) {
         window.clearTimeout(pushBtnReleaseTimerRef.current);
       }
     };
-  }, [fitView]);
+  }, [cancelViewAnimation, fitView]);
 
   useEffect(() => {
     setSimZoomPct(Math.round(zoom * 100));
@@ -526,20 +698,18 @@ export const Simulator2DCanvas: React.FC = () => {
       const cx = canvasSize.w / 2;
       const cy = canvasSize.h / 2;
       if (detail.action === 'IN') {
-        zoomAtScreenPoint(cx, cy, 1.18);
+        zoomAtScreenPoint(cx, cy, 1.18, true);
       } else if (detail.action === 'OUT') {
-        zoomAtScreenPoint(cx, cy, 0.85);
+        zoomAtScreenPoint(cx, cy, 0.85, true);
       } else if (detail.action === 'RESET') {
-        fitView(canvasSize.w, canvasSize.h, 1, true);
+        fitView(canvasSize.w, canvasSize.h, 1, true, true);
       } else if (detail.action === 'SET' && typeof detail.pct === 'number') {
-        const targetZoom = Math.max(0.3, Math.min(5.0, detail.pct / 100));
-        const curZoom = Math.max(0.05, viewRef.current.zoom);
-        zoomAtScreenPoint(cx, cy, targetZoom / curZoom);
+        setZoomPctSmooth(detail.pct, true);
       }
     };
     window.addEventListener('arduinosim:canvas-zoom', onHeaderZoom);
     return () => window.removeEventListener('arduinosim:canvas-zoom', onHeaderZoom);
-  }, [canvasSize.w, canvasSize.h, fitView, zoomAtScreenPoint]);
+  }, [canvasSize.w, canvasSize.h, fitView, setZoomPctSmooth, zoomAtScreenPoint]);
 
   const screenToWorld = useCallback(
     (sx: number, sy: number): [number, number] => [(sx - pan.x) / zoom, (sy - pan.y) / zoom],
@@ -1520,6 +1690,7 @@ export const Simulator2DCanvas: React.FC = () => {
       const rawDeltaX = e.deltaX * deltaMultiplier;
 
       if (e.shiftKey && Math.abs(rawDeltaY) > 0 && !e.ctrlKey && !e.metaKey) {
+        cancelViewAnimation();
         const cur = viewRef.current;
         const nextPan = {
           x: cur.pan.x - (Math.abs(rawDeltaX) > 0 ? rawDeltaX : rawDeltaY),
@@ -1533,11 +1704,11 @@ export const Simulator2DCanvas: React.FC = () => {
       const clampedDelta = Math.max(-240, Math.min(240, rawDeltaY));
       if (Math.abs(clampedDelta) < 0.01) return;
       const factor = Math.exp(-clampedDelta * 0.0018);
-      zoomAtScreenPoint(sx, sy, factor);
+      zoomAtScreenPoint(sx, sy, factor, true, 110);
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', onWheel);
-  }, [zoomAtScreenPoint]);
+  }, [cancelViewAnimation, zoomAtScreenPoint]);
 
   useEffect(() => {
     const isEditableTarget = (target: EventTarget | null) => {
@@ -1730,6 +1901,7 @@ export const Simulator2DCanvas: React.FC = () => {
 
     if (e.button === 1 || panMode || spacePanActive) {
       e.preventDefault();
+      cancelViewAnimation();
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -1740,8 +1912,8 @@ export const Simulator2DCanvas: React.FC = () => {
         mode: 'PAN',
         startScreenX: sx,
         startScreenY: sy,
-        startPanX: pan.x,
-        startPanY: pan.y,
+        startPanX: viewRef.current.pan.x,
+        startPanY: viewRef.current.pan.y,
         moved: false,
       };
       return;
@@ -1906,6 +2078,7 @@ export const Simulator2DCanvas: React.FC = () => {
       return;
     }
 
+    cancelViewAnimation();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -1916,8 +2089,8 @@ export const Simulator2DCanvas: React.FC = () => {
       mode: 'PAN',
       startScreenX: sx,
       startScreenY: sy,
-      startPanX: pan.x,
-      startPanY: pan.y,
+      startPanX: viewRef.current.pan.x,
+      startPanY: viewRef.current.pan.y,
       moved: false,
     };
   };
@@ -2345,6 +2518,7 @@ export const Simulator2DCanvas: React.FC = () => {
 
   const handleTouchStart: React.TouchEventHandler<HTMLCanvasElement> = (e) => {
     if (e.touches.length >= 2) {
+      cancelViewAnimation();
       releaseActivePushbutton();
       pointerDragRef.current = {
         mode: 'NONE',
@@ -2785,7 +2959,7 @@ export const Simulator2DCanvas: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => zoomAtScreenPoint(canvasSize.w / 2, canvasSize.h / 2, 0.85)}
+            onClick={() => zoomAtScreenPoint(canvasSize.w / 2, canvasSize.h / 2, 0.85, true)}
             title={isMs ? 'Zum keluar' : 'Zoom out'}
             aria-label={isMs ? 'Zum keluar' : 'Zoom out'}
             className="h-7 w-7 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500 flex items-center justify-center cursor-pointer"
@@ -2795,14 +2969,14 @@ export const Simulator2DCanvas: React.FC = () => {
 
           <span
             title={isMs ? 'Tahap zum semasa (tatal tetikus ke kursor)' : 'Current zoom (scroll wheel zooms to cursor)'}
-            className="h-7 px-1.5 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-mono-code text-slate-600 dark:text-slate-300 flex items-center"
+            className="h-7 px-1.5 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-mono-code tabular-nums text-slate-600 dark:text-slate-300 flex items-center"
           >
             {Math.round(zoom * 100)}%
           </span>
 
           <button
             type="button"
-            onClick={() => zoomAtScreenPoint(canvasSize.w / 2, canvasSize.h / 2, 1.18)}
+            onClick={() => zoomAtScreenPoint(canvasSize.w / 2, canvasSize.h / 2, 1.18, true)}
             title={isMs ? 'Zum masuk' : 'Zoom in'}
             aria-label={isMs ? 'Zum masuk' : 'Zoom in'}
             className="h-7 w-7 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500 flex items-center justify-center cursor-pointer"
@@ -2814,7 +2988,7 @@ export const Simulator2DCanvas: React.FC = () => {
             <button
               key={mult}
               type="button"
-              onClick={() => fitView(canvasSize.w, canvasSize.h, mult)}
+              onClick={() => fitView(canvasSize.w, canvasSize.h, mult, true, true)}
               className="h-7 px-2 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-mono-code text-slate-600 dark:text-slate-300 hover:border-teal-500 cursor-pointer"
             >
               {mult}x
@@ -2822,7 +2996,7 @@ export const Simulator2DCanvas: React.FC = () => {
           ))}
           <button
             type="button"
-            onClick={() => fitView(canvasSize.w, canvasSize.h, 1)}
+            onClick={() => fitView(canvasSize.w, canvasSize.h, 1, true, true)}
             title={t.fitView}
             className="h-7 px-2 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 hover:border-teal-500 cursor-pointer"
           >
@@ -2831,7 +3005,7 @@ export const Simulator2DCanvas: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => centerView(canvasSize.w, canvasSize.h)}
+            onClick={() => centerView(canvasSize.w, canvasSize.h, true)}
             title="Auto Center"
             className="h-7 px-2 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 hover:border-teal-500 cursor-pointer"
           >
@@ -3888,6 +4062,229 @@ export const Simulator2DCanvas: React.FC = () => {
             }}
           />
         )}
+
+        {/* Smooth Zoom & Pan Inspection Controls Overlay */}
+        <div className="pointer-events-none absolute bottom-3 right-3 z-20 flex flex-col items-end gap-1.5">
+          {showNavOverlay ? (
+            <div
+              role="region"
+              aria-label={isMs ? 'Kawalan Zum dan Pan Litar' : 'Circuit Zoom and Pan Controls'}
+              className="pointer-events-auto rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)]/92 backdrop-blur-md shadow-xl p-2 flex flex-col gap-2 text-xs"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPanMode((v) => {
+                        const next = !v;
+                        if (next) {
+                          setWireMode(false);
+                          setWireInspectorMode(false);
+                          setNoteMode(false);
+                          setInspectorCallout(null);
+                          setWiringFromRef(null);
+                          setWiringCursorWorld(null);
+                        }
+                        return next;
+                      });
+                    }}
+                    aria-pressed={panMode}
+                    title={
+                      isMs
+                        ? 'Mod Alih / Pan (seret mana-mana bahagian kanvas)'
+                        : 'Drag Pan Mode (drag anywhere across canvas)'
+                    }
+                    className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                      panMode
+                        ? 'bg-teal-500/20 border-teal-500 text-teal-600 dark:text-teal-300'
+                        : 'bg-[var(--ide-editor-bg)]/80 border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+                    }`}
+                  >
+                    <Hand className="w-3.5 h-3.5" />
+                    <span>{isMs ? 'Pan' : 'Pan'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => fitView(canvasSize.w, canvasSize.h, 1, true, true)}
+                    title={isMs ? 'Muat Litar Ke Skrin' : 'Fit Circuit to View'}
+                    className="h-7 px-2 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/80 hover:border-teal-500 text-[11px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Maximize2 className="w-3 h-3" />
+                    <span>{isMs ? 'Muat' : 'Fit'}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={toggleNavOverlay}
+                  title={isMs ? 'Kecilkan kawalan zum & pan' : 'Minimize zoom & pan overlay'}
+                  aria-label={isMs ? 'Kecilkan kawalan zum & pan' : 'Minimize zoom & pan overlay'}
+                  className="h-7 w-7 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/80 hover:border-teal-500 text-slate-500 hover:text-slate-200 flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <Minimize2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {/* Smooth Directional Pan Pad */}
+                <div
+                  className="grid grid-cols-3 gap-0.5 shrink-0"
+                  role="group"
+                  aria-label={isMs ? 'Pad arah pan lancar' : 'Smooth directional pan pad'}
+                >
+                  <span />
+                  <button
+                    type="button"
+                    onClick={() => panByScreenDelta(0, 110, true)}
+                    title={isMs ? 'Pan ke atas' : 'Pan up'}
+                    aria-label={isMs ? 'Pan ke atas' : 'Pan up'}
+                    className="w-7 h-7 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/80 hover:border-teal-500 hover:text-teal-500 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </button>
+                  <span />
+
+                  <button
+                    type="button"
+                    onClick={() => panByScreenDelta(110, 0, true)}
+                    title={isMs ? 'Pan ke kiri' : 'Pan left'}
+                    aria-label={isMs ? 'Pan ke kiri' : 'Pan left'}
+                    className="w-7 h-7 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/80 hover:border-teal-500 hover:text-teal-500 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => centerView(canvasSize.w, canvasSize.h, true)}
+                    title={isMs ? 'Tengahkan litar' : 'Center circuit'}
+                    aria-label={isMs ? 'Tengahkan litar' : 'Center circuit'}
+                    className="w-7 h-7 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/80 hover:border-teal-500 hover:text-teal-500 text-teal-600 dark:text-teal-400 flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <Crosshair className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => panByScreenDelta(-110, 0, true)}
+                    title={isMs ? 'Pan ke kanan' : 'Pan right'}
+                    aria-label={isMs ? 'Pan ke kanan' : 'Pan right'}
+                    className="w-7 h-7 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/80 hover:border-teal-500 hover:text-teal-500 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+
+                  <span />
+                  <button
+                    type="button"
+                    onClick={() => panByScreenDelta(0, -110, true)}
+                    title={isMs ? 'Pan ke bawah' : 'Pan down'}
+                    aria-label={isMs ? 'Pan ke bawah' : 'Pan down'}
+                    className="w-7 h-7 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/80 hover:border-teal-500 hover:text-teal-500 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                  <span />
+                </div>
+
+                {/* Smooth Zoom Slider & Preset Controls */}
+                <div className="flex flex-col gap-1.5 min-w-[136px]">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        zoomAtScreenPoint(canvasSize.w / 2, canvasSize.h / 2, 0.82, true)
+                      }
+                      title={isMs ? 'Zum keluar lancar' : 'Smooth zoom out'}
+                      aria-label={isMs ? 'Zum keluar lancar' : 'Smooth zoom out'}
+                      className="w-7 h-7 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/80 hover:border-teal-500 hover:text-teal-500 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors shrink-0"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setZoomPctSmooth(100, true)}
+                      title={isMs ? 'Tetapkan zum 100%' : 'Reset zoom to 100%'}
+                      className="flex-1 h-7 px-1.5 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/80 hover:border-teal-500 font-mono-code tabular-nums text-[11px] font-semibold text-slate-700 dark:text-slate-200 text-center cursor-pointer transition-colors"
+                    >
+                      {Math.round(zoom * 100)}%
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        zoomAtScreenPoint(canvasSize.w / 2, canvasSize.h / 2, 1.22, true)
+                      }
+                      title={isMs ? 'Zum masuk lancar' : 'Smooth zoom in'}
+                      aria-label={isMs ? 'Zum masuk lancar' : 'Smooth zoom in'}
+                      className="w-7 h-7 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/80 hover:border-teal-500 hover:text-teal-500 text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer transition-colors shrink-0"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <input
+                    type="range"
+                    min={30}
+                    max={400}
+                    step={5}
+                    value={Math.min(400, Math.max(30, Math.round(zoom * 100)))}
+                    onChange={(e) => setZoomPctSmooth(Number(e.target.value), false)}
+                    aria-label={isMs ? 'Pelaras zum kanvas' : 'Canvas zoom slider'}
+                    className="w-full h-1.5 accent-teal-500 cursor-pointer"
+                  />
+
+                  <div className="flex items-center justify-between gap-1">
+                    {[0.75, 1, 1.5, 2].map((mult) => (
+                      <button
+                        key={mult}
+                        type="button"
+                        onClick={() => fitView(canvasSize.w, canvasSize.h, mult, true, true)}
+                        className="flex-1 h-6 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)]/75 hover:border-teal-500 hover:text-teal-500 font-mono-code text-[10px] text-slate-600 dark:text-slate-300 cursor-pointer transition-colors"
+                      >
+                        {mult}x
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="pointer-events-auto flex items-center gap-1 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)]/92 backdrop-blur-md shadow-lg p-1">
+              <button
+                type="button"
+                onClick={() =>
+                  zoomAtScreenPoint(canvasSize.w / 2, canvasSize.h / 2, 0.85, true)
+                }
+                title={isMs ? 'Zum keluar' : 'Zoom out'}
+                aria-label={isMs ? 'Zum keluar' : 'Zoom out'}
+                className="w-7 h-7 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-800/60 flex items-center justify-center cursor-pointer"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={toggleNavOverlay}
+                title={isMs ? 'Buka kawalan zum & pan' : 'Expand zoom & pan controls'}
+                className="h-7 px-2 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-800/60 font-mono-code tabular-nums text-[11px] font-semibold text-teal-600 dark:text-teal-300 cursor-pointer"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  zoomAtScreenPoint(canvasSize.w / 2, canvasSize.h / 2, 1.18, true)
+                }
+                title={isMs ? 'Zum masuk' : 'Zoom in'}
+                aria-label={isMs ? 'Zum masuk' : 'Zoom in'}
+                className="w-7 h-7 rounded-md hover:bg-slate-200/60 dark:hover:bg-slate-800/60 flex items-center justify-center cursor-pointer"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Bottom Component Properties & Live Pin Status Inspector */}

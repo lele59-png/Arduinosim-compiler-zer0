@@ -40,6 +40,7 @@ import {
   Usb,
   Wand2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   analyzeSymbolAndSyntaxDiagnostics,
@@ -110,6 +111,147 @@ const AUTO_PAIRS: Record<string, string> = {
 };
 
 const CLOSING_BRACKETS = new Set([')', '}', ']']);
+
+interface QuickSnippetAction {
+  id: string;
+  label: string;
+  template: string;
+  placeholder?: string;
+  statement?: boolean;
+  detail: string;
+  detailMs: string;
+}
+
+const ARDUINO_QUICK_SNIPPETS: QuickSnippetAction[] = [
+  {
+    id: 'pinMode',
+    label: 'pinMode',
+    template: 'pinMode(pin, OUTPUT);',
+    placeholder: 'pin',
+    statement: true,
+    detail: 'Configure pin mode (OUTPUT / INPUT / INPUT_PULLUP)',
+    detailMs: 'Tetapkan mod pin (OUTPUT / INPUT / INPUT_PULLUP)',
+  },
+  {
+    id: 'digitalWrite',
+    label: 'digitalWrite',
+    template: 'digitalWrite(pin, HIGH);',
+    placeholder: 'pin',
+    statement: true,
+    detail: 'Write HIGH or LOW to a digital pin',
+    detailMs: 'Tulis HIGH atau LOW ke pin digital',
+  },
+  {
+    id: 'digitalRead',
+    label: 'digitalRead',
+    template: 'digitalRead(pin)',
+    placeholder: 'pin',
+    statement: false,
+    detail: 'Read digital state from a pin',
+    detailMs: 'Baca status digital daripada pin',
+  },
+  {
+    id: 'analogRead',
+    label: 'analogRead',
+    template: 'analogRead(A0)',
+    placeholder: 'A0',
+    statement: false,
+    detail: 'Read analog voltage level on pin',
+    detailMs: 'Baca aras voltan analog pada pin',
+  },
+  {
+    id: 'analogWrite',
+    label: 'analogWrite',
+    template: 'analogWrite(pin, 128);',
+    placeholder: 'pin',
+    statement: true,
+    detail: 'Output PWM duty cycle to pin',
+    detailMs: 'Keluarkan kitar tugas PWM ke pin',
+  },
+  {
+    id: 'serialPrintln',
+    label: 'Serial.println',
+    template: 'Serial.println(val);',
+    placeholder: 'val',
+    statement: true,
+    detail: 'Print line to Serial Monitor',
+    detailMs: 'Cetak baris ke Serial Monitor',
+  },
+  {
+    id: 'delay',
+    label: 'delay',
+    template: 'delay(500);',
+    placeholder: '500',
+    statement: true,
+    detail: 'Pause execution in milliseconds',
+    detailMs: 'Jeda pelaksanaan dalam milisaat',
+  },
+];
+
+const PYTHON_QUICK_SNIPPETS: QuickSnippetAction[] = [
+  {
+    id: 'pyPinOut',
+    label: 'Pin.OUT',
+    template: 'pin = Pin(2, Pin.OUT)',
+    placeholder: '2',
+    statement: true,
+    detail: 'Configure GPIO output pin',
+    detailMs: 'Tetapkan pin output GPIO',
+  },
+  {
+    id: 'pyValueWrite',
+    label: 'pin.value(1)',
+    template: 'pin.value(1)',
+    placeholder: '1',
+    statement: true,
+    detail: 'Set digital output state',
+    detailMs: 'Tetapkan status output digital',
+  },
+  {
+    id: 'pyValueRead',
+    label: 'pin.value()',
+    template: 'pin.value()',
+    statement: false,
+    detail: 'Read digital pin value',
+    detailMs: 'Baca nilai pin digital',
+  },
+  {
+    id: 'pyAdcRead',
+    label: 'ADC.read',
+    template: 'ADC(Pin(34)).read()',
+    placeholder: '34',
+    statement: false,
+    detail: 'Read analog ADC channel',
+    detailMs: 'Baca saluran analog ADC',
+  },
+  {
+    id: 'pyPwm',
+    label: 'PWM',
+    template: 'PWM(Pin(2), freq=1000, duty=512)',
+    placeholder: '2',
+    statement: true,
+    detail: 'Configure PWM signal',
+    detailMs: 'Tetapkan isyarat PWM',
+  },
+  {
+    id: 'pyPrint',
+    label: 'print',
+    template: 'print(val)',
+    placeholder: 'val',
+    statement: true,
+    detail: 'Print value to REPL console',
+    detailMs: 'Cetak nilai ke konsol REPL',
+  },
+  {
+    id: 'pySleep',
+    label: 'sleep_ms',
+    template: 'time.sleep_ms(500)',
+    placeholder: '500',
+    statement: true,
+    detail: 'Sleep in milliseconds',
+    detailMs: 'Jeda dalam milisaat',
+  },
+];
 
 const MEMBER_OPTIONS_BY_TYPE: Record<string, string[]> = {
   Serial: [
@@ -605,6 +747,16 @@ export const CodeEditorPane: React.FC = () => {
       return true;
     }
   });
+  const [showQuickActions, setShowQuickActions] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem('arduinosim_quick_actions_open');
+      return stored === null ? true : stored === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [recentQuickActionId, setRecentQuickActionId] = useState<string | null>(null);
+  const quickActionTimerRef = useRef<number | null>(null);
 
   // Refactor Panel State
   const [showRefactorBar, setShowRefactorBar] = useState(false);
@@ -889,6 +1041,94 @@ export const CodeEditorPane: React.FC = () => {
       applyCodeUpdate(next, directive.length + 1);
     },
     [applyCodeUpdate, code]
+  );
+
+  const quickSnippetActions = useMemo(
+    () => (isPython ? PYTHON_QUICK_SNIPPETS : ARDUINO_QUICK_SNIPPETS),
+    [isPython]
+  );
+
+  const toggleQuickActionsBar = useCallback(() => {
+    setShowQuickActions((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('arduinosim_quick_actions_open', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (quickActionTimerRef.current !== null) {
+        window.clearTimeout(quickActionTimerRef.current);
+      }
+    };
+  }, []);
+
+  const insertQuickSnippet = useCallback(
+    (action: QuickSnippetAction) => {
+      const ta = textareaRef.current;
+      const start = ta?.selectionStart ?? selectionRange.start;
+      const end = ta?.selectionEnd ?? selectionRange.end;
+      const selectedText = code.slice(start, end);
+      const lineStart = code.lastIndexOf('\n', start - 1) + 1;
+      const beforeOnLine = code.slice(lineStart, start);
+      const lineIndent = beforeOnLine.match(/^(\s*)/)?.[1] ?? '';
+
+      let snippetBody = action.template;
+      let targetToken = action.placeholder;
+
+      const trimmedSel = selectedText.trim();
+      if (trimmedSel && !selectedText.includes('\n') && action.placeholder) {
+        const phIdx = action.template.indexOf(action.placeholder);
+        if (phIdx !== -1) {
+          snippetBody =
+            action.template.slice(0, phIdx) +
+            trimmedSel +
+            action.template.slice(phIdx + action.placeholder.length);
+          targetToken = trimmedSel;
+        }
+      }
+
+      const trimmedBefore = beforeOnLine.trimEnd();
+      const shouldStartNewLine =
+        Boolean(action.statement) &&
+        start === end &&
+        trimmedBefore.length > 0 &&
+        /[;{}:\])]$/.test(trimmedBefore);
+
+      const prefix = shouldStartNewLine ? `\n${lineIndent}` : '';
+      const insertion = `${prefix}${snippetBody}`;
+      const nextCode = `${code.slice(0, start)}${insertion}${code.slice(end)}`;
+
+      let nextSelStart = start + insertion.length;
+      let nextSelEnd = nextSelStart;
+      if (targetToken) {
+        const tokIdx = snippetBody.indexOf(targetToken);
+        if (tokIdx !== -1) {
+          nextSelStart = start + prefix.length + tokIdx;
+          nextSelEnd = nextSelStart + targetToken.length;
+        }
+      }
+
+      applyCodeUpdate(nextCode, nextSelStart, nextSelEnd);
+      setRecentQuickActionId(action.id);
+      if (quickActionTimerRef.current !== null) {
+        window.clearTimeout(quickActionTimerRef.current);
+      }
+      quickActionTimerRef.current = window.setTimeout(() => {
+        setRecentQuickActionId(null);
+        quickActionTimerRef.current = null;
+      }, 450);
+
+      window.requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+      });
+    },
+    [applyCodeUpdate, code, selectionRange.end, selectionRange.start]
   );
 
   const handleUndo = useCallback(() => {
@@ -3739,6 +3979,77 @@ export const CodeEditorPane: React.FC = () => {
               </div>
             </div>
           )}
+
+          {/* Floating Quick-Actions Snippet Toolbar */}
+          <div className="pointer-events-none absolute inset-x-3 bottom-2.5 z-20 flex justify-end">
+            {showQuickActions ? (
+              <div
+                role="toolbar"
+                aria-label={isMs ? 'Bar Tindakan Pantas Kod' : 'Floating Quick Snippet Toolbar'}
+                onWheel={(e) => {
+                  const el = e.currentTarget;
+                  if (el.scrollWidth <= el.clientWidth + 2) return;
+                  const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+                  if (delta !== 0) {
+                    el.scrollLeft += delta;
+                    e.stopPropagation();
+                  }
+                }}
+                className="pointer-events-auto flex items-center gap-1 max-w-full overflow-x-auto no-scrollbar rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)]/95 backdrop-blur-md shadow-lg px-1.5 py-1"
+              >
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={toggleQuickActionsBar}
+                  title={isMs ? 'Kecilkan bar tindakan pantas' : 'Collapse quick-actions toolbar'}
+                  aria-label={isMs ? 'Kecilkan bar tindakan pantas' : 'Collapse quick-actions toolbar'}
+                  className="h-7 px-2 rounded-md bg-[#00979D]/15 text-[#00979D] hover:bg-[#00979D]/25 flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  <Zap className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden sm:inline">{isMs ? 'Pantas' : 'Snippets'}</span>
+                  <ChevronRight className="w-3 h-3 shrink-0 opacity-75" />
+                </button>
+
+                <span className="h-4 w-px bg-[var(--ide-border-subtle)] shrink-0" aria-hidden="true" />
+
+                {quickSnippetActions.map((action) => {
+                  const isRecent = recentQuickActionId === action.id;
+                  return (
+                    <button
+                      key={action.id}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => insertQuickSnippet(action)}
+                      title={`${isMs ? action.detailMs : action.detail}\n${action.template}`}
+                      className={`h-7 px-2.5 rounded-md border font-mono-code text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        isRecent
+                          ? 'bg-[#00979D] border-[#00979D] text-white'
+                          : 'bg-[var(--ide-editor-bg)]/85 border-[var(--ide-border-subtle)] text-slate-700 dark:text-slate-200 hover:border-[#00979D] hover:text-[#00979D] dark:hover:text-teal-300'
+                      }`}
+                    >
+                      {action.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={toggleQuickActionsBar}
+                title={
+                  isMs
+                    ? 'Buka bar tindakan pantas (pinMode, digitalWrite, analogRead)'
+                    : 'Open quick-actions snippet toolbar (pinMode, digitalWrite, analogRead)'
+                }
+                aria-label={isMs ? 'Buka bar tindakan pantas' : 'Open quick-actions snippet toolbar'}
+                className="pointer-events-auto h-8 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)]/95 backdrop-blur-md shadow-lg text-[#00979D] hover:border-[#00979D] flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
+              >
+                <Zap className="w-3.5 h-3.5 shrink-0" />
+                <span>{isMs ? 'Pantas' : 'Snippets'}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

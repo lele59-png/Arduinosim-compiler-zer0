@@ -386,7 +386,7 @@ jobs:
             "Servo"
             "LiquidCrystal"
             "LiquidCrystal I2C"
-            "Adafruit GFX Library"
+            "Adafruit GFX Library@1.12.1"
             "Adafruit BusIO"
             "Adafruit Unified Sensor"
             "Adafruit SSD1306"
@@ -440,13 +440,20 @@ jobs:
             ./build/bin/arduino-cli.exe lib install "$LIB" || echo "Amaran: library opsyen '$LIB' dilangkau."
           done
 
+          # Pastikan Adafruit GFX Library kekal v1.12.1 (v2.0.0 mempunyai src/arch yang ditolak arduino-cli dengan ralat "'arch' folder is no longer supported")
+          if [ -d build/tmp-arduino-lib-user/libraries/Adafruit_GFX_Library/src/arch ] || ! grep -q '^version=1\.12\.1' build/tmp-arduino-lib-user/libraries/Adafruit_GFX_Library/library.properties 2>/dev/null; then
+            rm -rf build/tmp-arduino-lib-user/libraries/Adafruit_GFX_Library
+            ./build/bin/arduino-cli.exe lib install "Adafruit GFX Library@1.12.1" --no-deps
+          fi
+
           if [ -d build/tmp-arduino-lib-user/libraries ]; then
             cp -rf build/tmp-arduino-lib-user/libraries/* build/bin/bundled-libraries/
           fi
 
-          # Buang folder lama 'arch' (tidak disokong arduino-cli) & folder dokumentasi/ujian supaya saiz installer kekal ringan
+          # Buang folder lama 'arch' pada akar library (depth 2 sahaja — jangan buang src/arch) & folder dokumentasi/ujian supaya saiz installer kekal ringan
           rm -rf build/bin/bundled-libraries/arch build/bin/bundled-libraries/ARCH
-          find build/bin/bundled-libraries -mindepth 2 -maxdepth 3 -type d \( -iname "arch" -o -iname ".git" -o -iname ".github" -o -iname "docs" -o -iname "doc" -o -iname "test" -o -iname "tests" -o -iname "extras" \) -exec rm -rf {} + 2>/dev/null || true
+          find build/bin/bundled-libraries -mindepth 2 -maxdepth 2 -type d -iname "arch" -exec rm -rf {} + 2>/dev/null || true
+          find build/bin/bundled-libraries -mindepth 2 -maxdepth 3 -type d \( -iname ".git" -o -iname ".github" -o -iname "docs" -o -iname "doc" -o -iname "test" -o -iname "tests" -o -iname "extras" \) -exec rm -rf {} + 2>/dev/null || true
 
           LIB_COUNT=$(find build/bin/bundled-libraries -mindepth 1 -maxdepth 1 -type d | wc -l)
           echo "Jumlah library terbina dalam .exe: $LIB_COUNT"
@@ -502,8 +509,8 @@ jobs:
           done
           [ "$READY" = "1" ] || { cat build/ollama-ci.log || true; echo "GAGAL memulakan pelayan Ollama CI."; exit 1; }
 
-          # Nota: NSIS 32-bit (makensis.exe) menghadapi ralat "Installer integrity check has failed" jika saiz unpacked melebihi ~1.7 GB
-          # atau fail .exe menghampiri 2 GB. Pilih qwen2.5-coder:1.5b jika muat dalam bajet selamat (<=1250 MB); jika tidak, turun ke qwen2.5-coder:0.5b (~398 MB).
+          # Nota: NSIS 32-bit (makensis.exe) menghadapi ralat "Installer integrity check has failed" jika saiz win-unpacked melebihi ~1.35 GB
+          # atau fail .exe terlalu besar. Pilih qwen2.5-coder:1.5b hanya jika build/bin <=980 MB; jika tidak, turun ke qwen2.5-coder:0.5b (~398 MB).
           PRIMARY_MODEL="qwen2.5-coder:1.5b"
           FALLBACK_MODEL="qwen2.5-coder:0.5b"
           CHOSEN_MODEL="$PRIMARY_MODEL"
@@ -530,8 +537,8 @@ jobs:
 
           BIN_MB=$(du -sm build/bin | awk '{print $1}')
           echo "Saiz unpacked build/bin dengan $CHOSEN_MODEL: ${BIN_MB} MB"
-          if [ "${BIN_MB:-0}" -gt 1250 ]; then
-            echo "AMARAN: build/bin (${BIN_MB} MB) melebihi ambang selamat NSIS 1250 MB. Bertukar ke $FALLBACK_MODEL untuk elak NSIS integrity error..."
+          if [ "${BIN_MB:-0}" -gt 980 ]; then
+            echo "AMARAN: build/bin (${BIN_MB} MB) melebihi ambang selamat NSIS 980 MB (campur Electron akan melebihi ~1.25 GB). Bertukar ke $FALLBACK_MODEL untuk elak NSIS integrity error..."
             rm -rf build/bin/ollama-models/*
             mkdir -p build/bin/ollama-models
             CHOSEN_MODEL="$FALLBACK_MODEL"
@@ -556,7 +563,7 @@ jobs:
           du -sh build/bin/ollama-models build/bin
           BIN_MB=$(du -sm build/bin | awk '{print $1}')
           echo "Saiz akhir unpacked build/bin: ${BIN_MB} MB"
-          if [ "${BIN_MB:-0}" -gt 1350 ]; then
+          if [ "${BIN_MB:-0}" -gt 1050 ]; then
             echo "GAGAL: build/bin (${BIN_MB} MB) terlalu besar untuk NSIS selamat!"
             exit 1
           fi
@@ -568,6 +575,14 @@ jobs:
 
       - name: Namakan semula installer & semak integriti
         run: |
+          if [ -d release/win-unpacked ]; then
+            UNPACKED_MB=$(du -sm release/win-unpacked | awk '{print $1}')
+            echo "Saiz release/win-unpacked: ${UNPACKED_MB} MB"
+            if [ "${UNPACKED_MB:-0}" -gt 1400 ]; then
+              echo "GAGAL: release/win-unpacked (${UNPACKED_MB} MB) terlalu besar untuk NSIS 32-bit!"
+              exit 1
+            fi
+          fi
           SRC=$(find release -maxdepth 1 -type f -name "*.exe" | head -1)
           [ -n "$SRC" ] || { echo "GAGAL: Tiada fail .exe ditemui dalam release/."; exit 1; }
           cp "$SRC" "$EXE_NAME"
@@ -585,13 +600,13 @@ jobs:
           }
           const mb = st.size / (1024 * 1024);
           console.log("Saiz installer Windows:", mb.toFixed(1), "MB");
-          if (st.size < 30 * 1024 * 1024 || st.size > 1550 * 1024 * 1024) {
-            throw new Error("Saiz installer di luar julat selamat NSIS (<1550 MB): " + mb.toFixed(1) + " MB");
+          if (st.size < 30 * 1024 * 1024 || st.size > 1200 * 1024 * 1024) {
+            throw new Error("Saiz installer di luar julat selamat NSIS (<1200 MB): " + mb.toFixed(1) + " MB");
           }
           '
           if command -v 7z >/dev/null 2>&1; then
-            7z l "$EXE_NAME" > /dev/null
-            echo "Semakan arkib NSIS 7z berjaya untuk $EXE_NAME"
+            7z t "$EXE_NAME" > /dev/null
+            echo "Semakan integriti CRC arkib NSIS 7z berjaya untuk $EXE_NAME"
           fi
           sha256sum "$EXE_NAME" > "${EXE_NAME}.sha256" || certutil -hashfile "$EXE_NAME" SHA256
           cat "${EXE_NAME}.sha256" || true

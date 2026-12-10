@@ -251,22 +251,32 @@ async function syncBundledLibrariesToUserDir(onProgress) {
     fs.mkdirSync(markerDir, { recursive: true });
     const markerPath = path.join(markerDir, BUNDLED_LIBS_SEED_MARKER);
 
-    let seededAlready = false;
+    let versionMatched = false;
+    let allPresent = false;
     if (fs.existsSync(markerPath)) {
       try {
         const parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
-        const allPresent = bundledFolders.every((fn) => fs.existsSync(path.join(destLibsDir, fn)));
-        if (parsed?.appVersion === appVer && allPresent) {
-          seededAlready = true;
-        }
+        allPresent = bundledFolders.every((fn) => fs.existsSync(path.join(destLibsDir, fn)));
+        versionMatched = parsed?.appVersion === appVer;
       } catch {
-        seededAlready = false;
+        versionMatched = false;
       }
     }
 
+    // Detect legacy/broken src/arch leftovers (e.g. Adafruit_GFX_Library v2.0.0 previously seeded on PC)
+    const brokenArchFolders = bundledFolders.filter((fn) => {
+      const dstSrcArch = path.join(destLibsDir, fn, 'src', 'arch');
+      const srcSrcArch = path.join(bundledLibsDir, fn, 'src', 'arch');
+      return fs.existsSync(dstSrcArch) && !fs.existsSync(srcSrcArch);
+    });
+
+    const seededAlready = versionMatched && allPresent && brokenArchFolders.length === 0;
+
     if (!seededAlready) {
       const missingFolders = bundledFolders.filter((fn) => !fs.existsSync(path.join(destLibsDir, fn)));
-      const foldersToSync = missingFolders.length > 0 ? missingFolders : bundledFolders;
+      const foldersToSync = !versionMatched
+        ? bundledFolders
+        : Array.from(new Set([...missingFolders, ...brokenArchFolders]));
       if (foldersToSync.length > 0) {
         onProgress?.(`Menyediakan ${foldersToSync.length} library terbina dalam .exe...`);
       }
@@ -276,6 +286,14 @@ async function syncBundledLibrariesToUserDir(onProgress) {
         // Never overwrite user's custom-edited library folder that already has .arduinosim.lib.json
         if (fs.existsSync(path.join(dstFolder, '.arduinosim.lib.json'))) {
           continue;
+        }
+        // Clean-replace existing bundled library folder so stale files (e.g. v2.0.0 src/arch) never linger
+        if (fs.existsSync(dstFolder)) {
+          try {
+            fs.rmSync(dstFolder, { recursive: true, force: true });
+          } catch {
+            // ignore removal error and overwrite in-place below
+          }
         }
         try {
           fs.cpSync(srcFolder, dstFolder, { recursive: true, force: true });
@@ -1592,7 +1610,7 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
     resolveSafeLibrariesDir(onProgress),
   ]);
 
-  sanitizeAllLibraryRoots({ extraDirs: [libsDir] });
+  sanitizeAllLibraryRoots({ extraDirs: [libsDir], dataDir });
 
   const cacheRoot = path.join(safeRoot, 'build-cache');
   const coreCacheDir = path.join(cacheRoot, 'core-cache', fqbnSlug);
