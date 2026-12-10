@@ -16,7 +16,9 @@ import {
 import { getBoardPinReference, getBoardPinReferenceSummary } from '../data/pinReference';
 import { useIde } from '../state/useIdeStore';
 
-type TeachingTab = 'PINS' | 'LIBRARIES' | 'WORKFLOW' | 'BT_REMOTE';
+import { LearningCenterView } from './LearningCenterView';
+
+type TeachingTab = 'LEARNING_CENTER' | 'PINS' | 'LIBRARIES' | 'WORKFLOW' | 'BT_REMOTE';
 
 const BT_REMOTE_SAMPLE_SKETCH = `void setup() {
   Serial.begin(115200);
@@ -51,7 +53,7 @@ export const TeachingDialog: React.FC = () => {
     requestLoadExample,
   } = useIde();
 
-  const [tab, setTab] = useState<TeachingTab>('PINS');
+  const [tab, setTab] = useState<TeachingTab>('LEARNING_CENTER');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [pinFilter, setPinFilter] = useState<'ALL' | 'DIGITAL' | 'PWM' | 'ANALOG' | 'POWER'>('ALL');
 
@@ -91,13 +93,15 @@ export const TeachingDialog: React.FC = () => {
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-2 sm:p-4">
-      <div className="w-full max-w-4xl max-h-[90dvh] rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-6xl h-[92dvh] rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="shrink-0 px-4 py-3 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <GraduationCap className="w-5 h-5 text-teal-500" />
             <h2 className="font-bold text-base">
-              {isMs ? 'Panduan & Rujukan Kejuruteraan' : 'Learning & Pinout Guide'}
+              {isMs
+                ? 'Pusat Pembelajaran Kod Arduino & Rujukan Kejuruteraan'
+                : 'Arduino Code Learning Center & Pinout Guide'}
             </h2>
           </div>
           <button
@@ -113,6 +117,7 @@ export const TeachingDialog: React.FC = () => {
         <div className="shrink-0 px-4 py-2 border-b border-[var(--ide-border-subtle)] flex gap-2 overflow-x-auto no-scrollbar text-xs">
           {(
             [
+              { id: 'LEARNING_CENTER', label: isMs ? 'Pusat Pembelajaran Kod' : 'Code Learning Center', Icon: GraduationCap },
               { id: 'PINS', label: isMs ? 'Rujukan Pin Board' : 'Board Pin Reference', Icon: Cpu },
               { id: 'LIBRARIES', label: isMs ? 'Panduan Library' : 'Library Guides', Icon: BookOpen },
               { id: 'WORKFLOW', label: isMs ? 'Aliran Verify & Upload' : 'Verify & Upload Flow', Icon: Usb },
@@ -136,7 +141,8 @@ export const TeachingDialog: React.FC = () => {
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+        <div className={`flex-1 min-h-0 ${tab === 'LEARNING_CENTER' ? 'p-3 sm:p-4 overflow-hidden' : 'overflow-y-auto p-4 space-y-4'} text-xs`}>
+          {tab === 'LEARNING_CENTER' && <LearningCenterView />}
           {tab === 'PINS' && (
             <>
               <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-1.5 font-mono-code">

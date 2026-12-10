@@ -20,6 +20,7 @@ import {
   FolderCheck,
   FolderPlus,
   Github,
+  GraduationCap,
   History,
   Layers,
   ListFilter,
@@ -107,6 +108,7 @@ export const MainMenuScreen: React.FC = () => {
     setActiveScreen,
     returnToMainWorkspace,
     setMainMenuSection,
+    setShowTeaching,
     selectBoard,
     storageFolderLinked,
     connectPhoneStorageFolder,
@@ -2880,6 +2882,25 @@ export const MainMenuScreen: React.FC = () => {
                   </button>
                 );
               })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawerOpen(false);
+                  setShowTeaching(true);
+                }}
+                className="w-full min-h-11 px-3 rounded-lg flex items-center justify-between gap-2 text-left transition-colors cursor-pointer bg-teal-600/15 hover:bg-teal-600/25 text-teal-400 font-semibold border border-teal-500/30 mt-2"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <GraduationCap className="w-4 h-4 shrink-0" />
+                  <span className="text-xs truncate">
+                    {isMs ? 'Pusat Pembelajaran Kod' : 'Code Learning Center'}
+                  </span>
+                </span>
+                <span className="text-[10.5px] font-mono-code shrink-0 text-teal-300">
+                  C++ / IoT
+                </span>
+              </button>
 
               <div className="pt-3 mt-2 border-t border-[var(--ide-border-subtle)] space-y-1.5 px-1">
                 <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">

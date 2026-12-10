@@ -1737,3 +1737,121 @@ export const CUSTOM_THEME_PRESETS: CustomThemePreset[] = [
   },
 ];
 
+export type LearningDifficulty = 'BEGINNER' | 'INTERMEDIATE' | 'ADVANCED';
+
+export type LearningCategory =
+  | 'CPP_BASICS'
+  | 'STRUCTURE_CONTROL'
+  | 'COMPONENTS_SENSORS'
+  | 'LIBRARIES_PROTOCOLS'
+  | 'IOT_ESP32'
+  | 'PROJECTS';
+
+export interface LearningQuizQuestion {
+  id: string;
+  questionMs: string;
+  questionEn: string;
+  optionsMs: string[];
+  optionsEn: string[];
+  correctIndex: number;
+  explanationMs: string;
+  explanationEn: string;
+}
+
+export interface LearningCodingChallenge {
+  promptMs: string;
+  promptEn: string;
+  starterCode: string;
+  solutionCode: string;
+  hintMs: string;
+  hintEn: string;
+  requiredPatterns: Array<{
+    regexSource: string;
+    descriptionMs: string;
+    descriptionEn: string;
+  }>;
+  mustCompileClean: boolean;
+}
+
+export interface LearningWiringStep {
+  step: number;
+  fromLabel: string;
+  toLabel: string;
+  wireColor: string;
+  noteMs: string;
+  noteEn: string;
+}
+
+export interface LearningLesson {
+  id: string;
+  level: LearningDifficulty;
+  category: LearningCategory;
+  order: number;
+  boardId: string;
+  titleMs: string;
+  titleEn: string;
+  summaryMs: string;
+  summaryEn: string;
+  conceptsMs: string[];
+  conceptsEn: string[];
+  componentsNeeded: string[];
+  librariesNeeded: string[];
+  exampleId?: string;
+  sketchFileName: string;
+  code: string;
+  lineExplanations: Record<number, { ms: string; en: string }>;
+  wiringSteps?: LearningWiringStep[];
+  quiz: LearningQuizQuestion[];
+  challenge: LearningCodingChallenge;
+}
+
+export type CodeExplorerTokenKind =
+  | 'HEADER'
+  | 'LIFECYCLE'
+  | 'FUNCTION'
+  | 'CONTROL'
+  | 'TYPE'
+  | 'CONSTANT'
+  | 'LIBRARY_API'
+  | 'OBJECT';
+
+export interface CodeExplorerTokenExplanation {
+  token: string;
+  kind: CodeExplorerTokenKind;
+  signature?: string;
+  summaryMs: string;
+  summaryEn: string;
+  lineNumbers: number[];
+  exampleUsage: string;
+}
+
+export interface CodeExplorerAnalysis {
+  headers: Array<{
+    header: string;
+    libraryName: string;
+    installed: boolean;
+    purposeMs: string;
+    purposeEn: string;
+    line: number;
+  }>;
+  functionsDeclared: Array<{
+    name: string;
+    returnType: string;
+    params: string;
+    line: number;
+  }>;
+  controlFlow: {
+    ifCount: number;
+    loopCount: number;
+    switchCount: number;
+  };
+  symbols: CodeExplorerTokenExplanation[];
+}
+
+export interface LearningProgressState {
+  completedLessonIds: string[];
+  passedChallengeIds: string[];
+  quizScores: Record<string, { score: number; total: number }>;
+  lastLessonId: string | null;
+}
+

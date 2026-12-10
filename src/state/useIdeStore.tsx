@@ -180,6 +180,7 @@ import {
   type HardwareUploadUiState,
   type LanguageCode,
   type LayoutMode,
+  type LearningProgressState,
   type LogicTransitionEvent,
   type MainMenuSection,
   type MultiEspPeerNode,
@@ -212,6 +213,38 @@ const STORAGE_PLUGINS_KEY = 'arduinosim_custom_plugins_v1';
 const STORAGE_PREFS_KEY = 'arduinosim_prefs_v1';
 const STORAGE_GITHUB_KEY = 'arduinosim_github_v1';
 const STORAGE_AUTOSAVE_DRAFT_KEY = 'arduinosim_active_draft_v1';
+const STORAGE_LEARNING_PROGRESS_KEY = 'arduinosim_learning_progress_v1';
+
+const DEFAULT_LEARNING_PROGRESS: LearningProgressState = {
+  completedLessonIds: [],
+  passedChallengeIds: [],
+  quizScores: {},
+  lastLessonId: null,
+};
+
+function loadLearningProgress(): LearningProgressState {
+  try {
+    const raw = localStorage.getItem(STORAGE_LEARNING_PROGRESS_KEY);
+    if (!raw) return DEFAULT_LEARNING_PROGRESS;
+    const parsed = JSON.parse(raw) as Partial<LearningProgressState>;
+    return {
+      completedLessonIds: Array.isArray(parsed.completedLessonIds) ? parsed.completedLessonIds : [],
+      passedChallengeIds: Array.isArray(parsed.passedChallengeIds) ? parsed.passedChallengeIds : [],
+      quizScores: parsed.quizScores && typeof parsed.quizScores === 'object' ? parsed.quizScores : {},
+      lastLessonId: typeof parsed.lastLessonId === 'string' ? parsed.lastLessonId : null,
+    };
+  } catch {
+    return DEFAULT_LEARNING_PROGRESS;
+  }
+}
+
+function persistLearningProgress(next: LearningProgressState): void {
+  try {
+    localStorage.setItem(STORAGE_LEARNING_PROGRESS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export interface GithubAccountState {
   token: string;
@@ -892,6 +925,18 @@ export interface IdeContextValue {
   runBuildRecoveryAndRetry: (target?: 'compile' | 'upload') => Promise<void>;
   clearFailureDiagnosis: () => void;
 
+  learningProgress: LearningProgressState;
+  markLearningQuizScore: (lessonId: string, score: number, total: number) => void;
+  markLearningChallengePassed: (lessonId: string) => void;
+  markLearningLessonCompleted: (lessonId: string, completed?: boolean) => void;
+  setLastLearningLessonId: (lessonId: string) => void;
+  openLearningLessonInIde: (params: {
+    title: string;
+    boardId: string;
+    files: SketchFileTab[];
+    exampleId?: string;
+  }) => void;
+
   clearStatusMessage: () => void;
 }
 
@@ -1229,6 +1274,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [lastAutoRepairReport, setLastAutoRepairReport] = useState<AutoRepairRunReport | null>(null);
   const [buildRecoveryLogs, setBuildRecoveryLogs] = useState<BuildRecoveryLogEntry[]>([]);
   const [autoRepairBusy, setAutoRepairBusy] = useState(false);
+  const [learningProgress, setLearningProgress] = useState<LearningProgressState>(() =>
+    loadLearningProgress()
+  );
 
   const pushRecoveryLog = useCallback(
     (
@@ -8465,6 +8513,148 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       clearFailureDiagnosis: () => setLastFailureDiagnosis(null),
 
+      learningProgress,
+      markLearningQuizScore: (lessonId, score, total) => {
+        setLearningProgress((prev) => {
+          const prevBest = prev.quizScores[lessonId]?.score ?? -1;
+          const nextScore = score >= prevBest ? { score, total } : prev.quizScores[lessonId];
+          const passedQuiz = total > 0 && score >= Math.ceil(total * 0.5);
+          const alreadyCompleted = prev.completedLessonIds.includes(lessonId);
+          const nextCompleted =
+            passedQuiz && prev.passedChallengeIds.includes(lessonId) && !alreadyCompleted
+              ? [...prev.completedLessonIds, lessonId]
+              : prev.completedLessonIds;
+          const next: LearningProgressState = {
+            ...prev,
+            quizScores: { ...prev.quizScores, [lessonId]: nextScore },
+            completedLessonIds: nextCompleted,
+          };
+          persistLearningProgress(next);
+          return next;
+        });
+      },
+      markLearningChallengePassed: (lessonId) => {
+        setLearningProgress((prev) => {
+          const nextPassed = prev.passedChallengeIds.includes(lessonId)
+            ? prev.passedChallengeIds
+            : [...prev.passedChallengeIds, lessonId];
+          const nextCompleted = prev.completedLessonIds.includes(lessonId)
+            ? prev.completedLessonIds
+            : [...prev.completedLessonIds, lessonId];
+          const next: LearningProgressState = {
+            ...prev,
+            passedChallengeIds: nextPassed,
+            completedLessonIds: nextCompleted,
+          };
+          persistLearningProgress(next);
+          return next;
+        });
+      },
+      markLearningLessonCompleted: (lessonId, completed = true) => {
+        setLearningProgress((prev) => {
+          const exists = prev.completedLessonIds.includes(lessonId);
+          const nextCompleted = completed
+            ? exists
+              ? prev.completedLessonIds
+              : [...prev.completedLessonIds, lessonId]
+            : prev.completedLessonIds.filter((id) => id !== lessonId);
+          const next: LearningProgressState = {
+            ...prev,
+            completedLessonIds: nextCompleted,
+          };
+          persistLearningProgress(next);
+          return next;
+        });
+      },
+      setLastLearningLessonId: (lessonId) => {
+        setLearningProgress((prev) => {
+          if (prev.lastLessonId === lessonId) return prev;
+          const next: LearningProgressState = { ...prev, lastLessonId: lessonId };
+          persistLearningProgress(next);
+          return next;
+        });
+      },
+      openLearningLessonInIde: ({ title, boardId, files, exampleId }) => {
+        stopSimulation();
+        const cur = stateRef.current;
+        const board = cur.boards.find((b) => b.id === boardId) ?? cur.boards[0];
+        const nextFiles = alignMainSketchFileWithFolder(
+          title,
+          files.map((f) => ({ ...f }))
+        );
+        const matchedExample = exampleId
+          ? BUILTIN_EXAMPLES.find((ex) => ex.id === exampleId)
+          : undefined;
+        const circuitData = matchedExample
+          ? {
+              components: matchedExample.circuit.components.map((c) => ({
+                ...c,
+                params: { ...c.params },
+                runtimeState: { ...c.runtimeState },
+              })),
+              wires: matchedExample.circuit.wires.map((w) => ({ ...w })),
+              notes: (matchedExample.circuit.notes ?? []).map((n) => ({ ...n })),
+            }
+          : (() => {
+              const synth = synthesizeCircuit(nextFiles, board, cur.definitions);
+              return {
+                components: synth?.components ?? [],
+                wires: synth?.wires ?? [],
+                notes: [] as CircuitNote[],
+              };
+            })();
+
+        lastAutoBoardCodeRef.current = nextFiles.map((f) => f.content).join('\n');
+        const fp = `${board.id}::${computeCircuitFingerprint(nextFiles, board)}`;
+        lastFingerprintRef.current = fp;
+        lastLabelSyncKeyRef.current = `${fp}::${circuitData.components
+          .map((c) => `${c.instanceId}:${c.label ?? ''}`)
+          .join(',')}`;
+
+        const nl = solveCircuitNetlist(
+          board,
+          circuitData.components,
+          cur.definitions,
+          circuitData.wires,
+          {}
+        );
+        const compileResult = compileArduinoSketch(nextFiles, board, cur.libraries);
+
+        setState((s) => ({
+          ...s,
+          sketchId: `learn_${Date.now()}`,
+          sketchName: title,
+          selectedBoardId: board.id,
+          files: nextFiles,
+          activeFileIndex: 0,
+          components: circuitData.components,
+          wires: circuitData.wires,
+          notes: circuitData.notes,
+          circuitUndoStack: [],
+          circuitRedoStack: [],
+          netlist: nl,
+          pinStates: {},
+          compileResult,
+          serialLines: [],
+          oscilloscopeSamples: [],
+          logicTransitions: [],
+          busTraffic: [],
+          wireless: { ...INITIAL_WIRELESS_STATE },
+          hasUnsaved: true,
+          activeScreen: 'IDE',
+          paneView: 'SPLIT',
+          activeModal: null,
+          showTeaching: false,
+          pendingUnsavedAction: null,
+        }));
+
+        showToast(
+          cur.lang === 'ms'
+            ? `Pelajaran "${title}" dimuatkan ke Editor & Simulator (${board.name}).`
+            : `Loaded lesson "${title}" into Code Editor & Simulator (${board.name}).`
+        );
+      },
+
       clearStatusMessage,
     }),
     [
@@ -8486,6 +8676,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       lastAutoRepairReport,
       buildRecoveryLogs,
       autoRepairBusy,
+      learningProgress,
       t,
       verifyCode,
       runSimulator,
