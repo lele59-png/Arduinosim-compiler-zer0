@@ -497,7 +497,7 @@ export const ThemeCustomizerDialog: React.FC = () => {
                 <div className="px-2.5 py-1.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between">
                   <div className="flex items-center gap-1.5">
                     <span className="w-2.5 h-2.5 rounded-full bg-[var(--ide-accent)]" />
-                    <span className="text-[11px] font-bold">ArduinoSim IDE</span>
+                    <span className="text-[11px] font-bold">MicroControlSim IDE</span>
                   </div>
                   <span className="px-2 py-0.5 rounded bg-[var(--ide-accent)] text-white text-[10px] font-semibold">
                     {isMs ? 'Aksen' : 'Accent'}

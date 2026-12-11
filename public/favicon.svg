@@ -1,51 +1,79 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0d242c" />
-      <stop offset="100%" stop-color="#0a1118" />
+    <linearGradient id="mcsBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3F4856" />
+      <stop offset="55%" stop-color="#323946" />
+      <stop offset="100%" stop-color="#272D38" />
     </linearGradient>
-    <linearGradient id="chip" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#2c333d" />
-      <stop offset="100%" stop-color="#171c23" />
+    <linearGradient id="mcsGrayOrbit" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#E2E8F0" />
+      <stop offset="100%" stop-color="#94A3B8" />
     </linearGradient>
-    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#fde047" />
-      <stop offset="100%" stop-color="#ca8a04" />
+    <linearGradient id="mcsRedOrbit" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F87171" />
+      <stop offset="50%" stop-color="#EF4444" />
+      <stop offset="100%" stop-color="#DC2626" />
     </linearGradient>
-    <linearGradient id="wave" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#22d3ee" />
-      <stop offset="100%" stop-color="#67e8f9" />
-    </linearGradient>
+    <radialGradient id="mcsCoreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#EF4444" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#EF4444" stop-opacity="0" />
+    </radialGradient>
   </defs>
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" stroke="#14b8a6" stroke-opacity="0.4" stroke-width="2" />
-  <g stroke="#0e7490" stroke-width="2.4" stroke-linecap="round" fill="none" opacity="0.75">
-    <path d="M18 38 L34 38 L44 48" />
-    <path d="M18 64 L34 64" />
-    <path d="M24 94 L42 76" />
-    <path d="M84 44 L104 24" />
-    <path d="M90 64 L110 64" />
-    <path d="M84 82 L106 104" />
+
+  <!-- Modern Slate-Gray Rounded Backdrop (not too black) -->
+  <rect
+    x="4"
+    y="4"
+    width="120"
+    height="120"
+    rx="28"
+    fill="url(#mcsBg)"
+    stroke="#64748B"
+    stroke-opacity="0.45"
+    stroke-width="2"
+  />
+
+  <!-- Soft Red Core Ambient Glow -->
+  <circle cx="64" cy="64" r="32" fill="url(#mcsCoreGlow)" />
+
+  <!-- React-style Intersecting Ion Orbits (Gray + Red) -->
+  <g fill="none" stroke-linecap="round">
+    <ellipse
+      cx="64"
+      cy="64"
+      rx="43"
+      ry="16.5"
+      transform="rotate(-60 64 64)"
+      stroke="url(#mcsGrayOrbit)"
+      stroke-width="4.4"
+      stroke-opacity="0.92"
+    />
+    <ellipse
+      cx="64"
+      cy="64"
+      rx="43"
+      ry="16.5"
+      transform="rotate(60 64 64)"
+      stroke="url(#mcsGrayOrbit)"
+      stroke-width="4.4"
+      stroke-opacity="0.82"
+    />
+    <ellipse
+      cx="64"
+      cy="64"
+      rx="43"
+      ry="16.5"
+      stroke="url(#mcsRedOrbit)"
+      stroke-width="4.8"
+    />
   </g>
-  <g fill="url(#gold)">
-    <rect x="44" y="25" width="6" height="12" rx="1.8" />
-    <rect x="55" y="25" width="6" height="12" rx="1.8" />
-    <rect x="67" y="25" width="6" height="12" rx="1.8" />
-    <rect x="78" y="25" width="6" height="12" rx="1.8" />
-    <rect x="44" y="83" width="6" height="12" rx="1.8" />
-    <rect x="55" y="83" width="6" height="12" rx="1.8" />
-    <rect x="67" y="83" width="6" height="12" rx="1.8" />
-    <rect x="78" y="83" width="6" height="12" rx="1.8" />
-    <rect x="27" y="42" width="12" height="6" rx="1.8" />
-    <rect x="27" y="53" width="12" height="6" rx="1.8" />
-    <rect x="27" y="64" width="12" height="6" rx="1.8" />
-    <rect x="27" y="75" width="12" height="6" rx="1.8" />
-    <rect x="89" y="42" width="12" height="6" rx="1.8" />
-    <rect x="89" y="53" width="12" height="6" rx="1.8" />
-    <rect x="89" y="64" width="12" height="6" rx="1.8" />
-    <rect x="89" y="75" width="12" height="6" rx="1.8" />
-  </g>
-  <rect x="37" y="35" width="54" height="50" rx="8" fill="url(#chip)" stroke="#14b8a6" stroke-width="2.5" />
-  <circle cx="46" cy="44" r="3" fill="#22c55e" />
-  <circle cx="34" cy="27" r="4.5" fill="#22c55e" />
-  <path d="M22 104 L52 104 L60 92 L67 112 L74 86 L82 108 L89 96 L96 104 L110 104" fill="none" stroke="url(#wave)" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+
+  <!-- Central Ion Nucleus -->
+  <circle cx="64" cy="64" r="10.5" fill="#DC2626" stroke="#FCA5A5" stroke-width="1.6" />
+  <circle cx="64" cy="64" r="5" fill="#F87171" />
+
+  <!-- Orbiting Ion Nodes -->
+  <circle cx="107" cy="64" r="4.4" fill="#EF4444" stroke="#E2E8F0" stroke-width="1.2" />
+  <circle cx="42.5" cy="26.8" r="4.2" fill="#CBD5E1" stroke="#475569" stroke-width="1" />
+  <circle cx="42.5" cy="101.2" r="4.2" fill="#E2E8F0" stroke="#475569" stroke-width="1" />
 </svg>

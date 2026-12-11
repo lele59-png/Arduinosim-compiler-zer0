@@ -545,6 +545,60 @@ const RAW_DEFAULT_LIBRARIES: ArduinoLibrary[] = [
     sampleSnippet: '#include <HX711.h>\nHX711 scale;\nscale.begin(4, 5);',
   },
   {
+    id: 'adafruit_vl53l0x',
+    name: 'Adafruit VL53L0X',
+    version: '1.2.4',
+    author: 'Adafruit',
+    category: 'Sensors',
+    headers: ['Adafruit_VL53L0X.h', 'VL53L0X.h'],
+    simStatus: 'SIMULATED',
+    architectures: ['*'],
+    license: 'BSD-3-Clause',
+    source: 'BUILTIN',
+    descriptionMs: 'Sensor jarak laser Time-of-Flight (ToF) VL53L0X melalui I2C.',
+    descriptionEn: 'VL53L0X Time-of-Flight laser ranging distance sensor over I2C.',
+    installed: true,
+    availableVersion: '1.2.4',
+    availableVersions: ['1.2.4'],
+    sampleSnippet: '#include <Adafruit_VL53L0X.h>\nAdafruit_VL53L0X lox;',
+  },
+  {
+    id: 'adafruit_ads1x15',
+    name: 'Adafruit ADS1X15',
+    version: '2.5.0',
+    author: 'Adafruit',
+    category: 'Sensors',
+    headers: ['Adafruit_ADS1X15.h'],
+    simStatus: 'SIMULATED',
+    architectures: ['*'],
+    license: 'BSD-3-Clause',
+    source: 'BUILTIN',
+    descriptionMs: 'Penukar ADC ketepatan tinggi 16-bit 4-saluran I2C ADS1115/ADS1015.',
+    descriptionEn: '16-bit 4-channel I2C ADC driver for ADS1115 and ADS1015.',
+    installed: true,
+    availableVersion: '2.5.0',
+    availableVersions: ['2.5.0'],
+    sampleSnippet: '#include <Adafruit_ADS1X15.h>\nAdafruit_ADS1115 ads;',
+  },
+  {
+    id: 'adafruit_ina219',
+    name: 'Adafruit INA219',
+    version: '1.2.3',
+    author: 'Adafruit',
+    category: 'Sensors',
+    headers: ['Adafruit_INA219.h'],
+    simStatus: 'SIMULATED',
+    architectures: ['*'],
+    license: 'BSD-3-Clause',
+    source: 'BUILTIN',
+    descriptionMs: 'Pemantau arus, voltan bas DC dan kuasa I2C INA219.',
+    descriptionEn: 'High-side I2C DC current, bus voltage & power monitor sensor.',
+    installed: true,
+    availableVersion: '1.2.3',
+    availableVersions: ['1.2.3'],
+    sampleSnippet: '#include <Adafruit_INA219.h>\nAdafruit_INA219 ina219;',
+  },
+  {
     id: 'stepper_builtin',
     name: 'Stepper',
     version: '1.1.3',
@@ -915,7 +969,7 @@ function buildStarterExampleForLibrary(lib: ArduinoLibrary): NonNullable<Arduino
   const headerSpecificBody: Record<string, string> = {
     'Servo.h': `#include <Servo.h>\n\nServo myServo;\n\nvoid setup() {\n  Serial.begin(115200);\n  myServo.attach(9);\n  Serial.println("Servo contoh aktif");\n}\n\nvoid loop() {\n  myServo.write(0);\n  delay(600);\n  myServo.write(90);\n  delay(600);\n  myServo.write(180);\n  delay(600);\n}\n`,
     'ESP32Servo.h': `#include <ESP32Servo.h>\n\nServo myServo;\n\nvoid setup() {\n  Serial.begin(115200);\n  myServo.attach(18);\n}\n\nvoid loop() {\n  myServo.write(30);\n  delay(500);\n  myServo.write(150);\n  delay(500);\n}\n`,
-    'LiquidCrystal.h': `#include <LiquidCrystal.h>\n\nLiquidCrystal lcd(12, 11, 5, 4, 3, 2);\n\nvoid setup() {\n  lcd.begin(16, 2);\n  lcd.print("ArduinoSim LCD");\n}\n\nvoid loop() {\n  lcd.setCursor(0, 1);\n  lcd.print("Masa: ");\n  lcd.print(millis() / 1000);\n  delay(500);\n}\n`,
+    'LiquidCrystal.h': `#include <LiquidCrystal.h>\n\nLiquidCrystal lcd(12, 11, 5, 4, 3, 2);\n\nvoid setup() {\n  lcd.begin(16, 2);\n  lcd.print("MicroControlSim");\n}\n\nvoid loop() {\n  lcd.setCursor(0, 1);\n  lcd.print("Masa: ");\n  lcd.print(millis() / 1000);\n  delay(500);\n}\n`,
     'LiquidCrystal_I2C.h': `#include <Wire.h>\n#include <LiquidCrystal_I2C.h>\n\nLiquidCrystal_I2C lcd(0x27, 16, 2);\n\nvoid setup() {\n  lcd.init();\n  lcd.backlight();\n  lcd.setCursor(0, 0);\n  lcd.print("I2C LCD 16x2 OK");\n}\n\nvoid loop() {\n  lcd.setCursor(0, 1);\n  lcd.print(millis() / 1000);\n  delay(500);\n}\n`,
     'Wire.h': `#include <Wire.h>\n\nvoid setup() {\n  Wire.begin();\n  Serial.begin(115200);\n  Serial.println("Pengimbas I2C Wire.h");\n}\n\nvoid loop() {\n  for (byte addr = 1; addr < 127; addr++) {\n    Wire.beginTransmission(addr);\n    if (Wire.endTransmission() == 0) {\n      Serial.print("I2C dijumpai: 0x");\n      Serial.println(addr, HEX);\n    }\n  }\n  delay(2000);\n}\n`,
     'SPI.h': `#include <SPI.h>\n\nconst int CS_PIN = 10;\n\nvoid setup() {\n  pinMode(CS_PIN, OUTPUT);\n  digitalWrite(CS_PIN, HIGH);\n  SPI.begin();\n  Serial.begin(115200);\n}\n\nvoid loop() {\n  digitalWrite(CS_PIN, LOW);\n  byte rx = SPI.transfer(0x9F);\n  digitalWrite(CS_PIN, HIGH);\n  Serial.println(rx);\n  delay(1000);\n}\n`,
@@ -1686,10 +1740,10 @@ export function createCustomLibraryObject(params: {
   const headerName = params.headerName?.trim() || `${sym}.h`;
   const cppName = params.cppName?.trim() || `${sym}.cpp`;
   const version = params.version?.trim() || '1.0.0';
-  const author = params.author?.trim() || 'Pengguna ArduinoSim';
+  const author = params.author?.trim() || 'Pengguna MicroControlSim';
   const desc =
     params.description?.trim() ||
-    `Library tersuai '${displayName}' disimpan dalam folder libraries ArduinoSim Droid.`;
+    `Library tersuai '${displayName}' disimpan dalam folder libraries MicroControlSim.`;
 
   const props = [
     `name=${displayName}`,

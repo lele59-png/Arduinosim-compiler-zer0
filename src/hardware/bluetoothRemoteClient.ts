@@ -294,7 +294,7 @@ export class BluetoothRemoteClientController {
                 cid,
                 createBtPacket('PAIR_ACK', 'windows_host', this.nextSeq(), {
                   accepted: true,
-                  hostName: 'ArduinoSim Droid Windows Host',
+                  hostName: 'MicroControlSim Windows Host',
                 })
               );
             }
@@ -537,7 +537,7 @@ export class BluetoothRemoteClientController {
   async startHost(): Promise<{ ok: boolean; error?: string }> {
     const elec = getElectronBt();
     if (elec) {
-      const res = await elec.startHost({ serviceName: 'ArduinoSim Droid Lab' });
+      const res = await elec.startHost({ serviceName: 'MicroControlSim Lab' });
       this.hostRunning = Boolean(res?.running);
       this.emitHostClients();
       return { ok: Boolean(res?.ok), error: res?.error };

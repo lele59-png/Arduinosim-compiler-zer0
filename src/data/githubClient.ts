@@ -132,7 +132,7 @@ export async function createGithubRepository(
     },
     body: JSON.stringify({
       name: cleanName,
-      description: 'Arduino & Electronics Simulator Sketches (ArduinoSim Droid)',
+      description: 'Arduino & Electronics Simulator Sketches (MicroControlSim)',
       private: isPrivate,
       auto_init: true,
     }),
@@ -203,7 +203,7 @@ export async function uploadFileToGithubRepo(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      message: commitMessage.trim() || `Upload ${cleanPath} from ArduinoSim Droid`,
+      message: commitMessage.trim() || `Upload ${cleanPath} from MicroControlSim`,
       content: encodeUtf8Base64(content),
       branch: branch.trim() || 'main',
       ...(existingSha ? { sha: existingSha } : {}),

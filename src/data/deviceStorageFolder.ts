@@ -1,7 +1,7 @@
 import type { ArduinoLibrary, SavedSketch } from '../types/models';
 
 export const ANDROID_PARENT_FOLDER = 'Android';
-export const ARDUINOSIM_DROID_SUBFOLDER = 'ArduinoSim Droid';
+export const ARDUINOSIM_DROID_SUBFOLDER = 'MicroControlSim';
 export const ANDROID_STORAGE_PATH = `${ANDROID_PARENT_FOLDER}/${ARDUINOSIM_DROID_SUBFOLDER}`;
 export const ANDROID_LIBRARIES_PATH = `${ANDROID_STORAGE_PATH}/libraries`;
 
@@ -367,7 +367,7 @@ export async function saveSketchToAndroidFolder(
   const inoFileName = inoFile ? `${slug}.ino` : undefined;
   const payload = JSON.stringify(sketch, null, 2);
 
-  // 0. Native Electron Documents/ArduinoSim Droid storage
+  // 0. Native Electron Documents/MicroControlSim storage
   const efs = getElectronFs();
   if (efs?.writeStorageSketch) {
     try {
@@ -389,7 +389,7 @@ export async function saveSketchToAndroidFolder(
     }
   }
 
-  // 1. Always persist in OPFS Android/ArduinoSim Droid folder (when origin supports OPFS)
+  // 1. Always persist in OPFS Android/MicroControlSim folder (when origin supports OPFS)
   await writeSketchToOpfs(fileName, payload, inoFileName, inoFile?.content);
 
   // 2. Android WebView native bridge if available inside APK wrapper
@@ -415,7 +415,7 @@ export async function saveSketchToAndroidFolder(
     };
   }
 
-  // 3. Connected real device storage handle (`Android/ArduinoSim Droid`)
+  // 3. Connected real device storage handle (`Android/MicroControlSim`)
   let rootHandle = await getSavedRootHandle();
   if (!rootHandle && options.promptIfUnlinked && typeof win.showDirectoryPicker === 'function') {
     const res = await connectAndCreatePhoneStorageFolder();
@@ -466,7 +466,7 @@ export async function saveSketchToAndroidFolder(
         suggestedName: fileName,
         types: [
           {
-            description: 'ArduinoSim Simulator File',
+            description: 'MicroControlSim Simulator File',
             accept: { 'application/json': ['.arduinosim.json', '.json'] },
           },
         ],
@@ -512,7 +512,7 @@ export async function saveLibraryToStorageFolder(
     2
   );
 
-  // 0. Native Electron Documents/ArduinoSim Droid/libraries/<folderName>
+  // 0. Native Electron Documents/MicroControlSim/libraries/<folderName>
   const efs = getElectronFs();
   if (efs?.writeLibrary) {
     try {
@@ -550,7 +550,7 @@ export async function saveLibraryToStorageFolder(
     await metaWr.close();
   };
 
-  // 1. Always mirror into OPFS Android/ArduinoSim Droid/libraries/<folderName>
+  // 1. Always mirror into OPFS Android/MicroControlSim/libraries/<folderName>
   if (isOpfsAvailable()) {
     try {
       const opfsRoot = (await navigator.storage.getDirectory()) as unknown as FsDirHandleLike;

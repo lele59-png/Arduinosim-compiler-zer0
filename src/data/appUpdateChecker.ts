@@ -302,22 +302,22 @@ async function tryRawGithubFallback(
         apkDownloadUrl: remoteBuildCode
           ? `https://github.com/${repoSlug}/releases/download/${encodeURIComponent(
               remoteTag
-            )}/ArduinoSim-Droid-${remoteVer}-build${remoteBuildCode}.apk`
+            )}/MicroControlSim.apk`
           : null,
         exeDownloadUrl: remoteBuildCode
           ? `https://github.com/${repoSlug}/releases/download/${encodeURIComponent(
               remoteTag
-            )}/ArduinoSim-Droid-Setup-${remoteVer}-build${remoteBuildCode}.exe`
+            )}/MicroControlSim-Setup.exe`
           : null,
         apkSha256Url: remoteBuildCode
           ? `https://github.com/${repoSlug}/releases/download/${encodeURIComponent(
               remoteTag
-            )}/ArduinoSim-Droid-${remoteVer}-build${remoteBuildCode}.apk.sha256`
+            )}/MicroControlSim.apk.sha256`
           : null,
         exeSha256Url: remoteBuildCode
           ? `https://github.com/${repoSlug}/releases/download/${encodeURIComponent(
               remoteTag
-            )}/ArduinoSim-Droid-Setup-${remoteVer}-build${remoteBuildCode}.exe.sha256`
+            )}/MicroControlSim-Setup.exe.sha256`
           : null,
         apkSha256: null,
         exeSha256: null,

@@ -281,8 +281,8 @@ export const OllamaAssistantModal: React.FC = () => {
 
   const buildSystemPrompt = (): string => {
     const base = isMs
-      ? 'Anda ialah pembantu pengaturcaraan Arduino / ESP32 C++ tempatan (offline) di dalam ArduinoSim Droid. Berikan kod C++ Arduino yang bersih, lengkap dengan pendakap {}, mudah dibaca, dan serasi dengan Serial Monitor (gunakan Serial.printf("%...", ...) atau Serial.println). Jawab secara padat dalam Bahasa Melayu (atau bahasa pengguna).'
-      : 'You are an offline local Arduino / ESP32 C++ coding assistant inside ArduinoSim Droid. Provide clean, well-formatted Arduino C++ code compatible with Serial Monitor (including Serial.printf format specifiers). Keep explanations concise.';
+      ? 'Anda ialah pembantu pengaturcaraan Arduino / ESP32 C++ tempatan (offline) di dalam MicroControlSim. Berikan kod C++ Arduino yang bersih, lengkap dengan pendakap {}, mudah dibaca, dan serasi dengan Serial Monitor (gunakan Serial.printf("%...", ...) atau Serial.println). Jawab secara padat dalam Bahasa Melayu (atau bahasa pengguna).'
+      : 'You are an offline local Arduino / ESP32 C++ coding assistant inside MicroControlSim. Provide clean, well-formatted Arduino C++ code compatible with Serial Monitor (including Serial.printf format specifiers). Keep explanations concise.';
 
     if (!includeContext || !activeFile) return base;
 

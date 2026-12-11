@@ -1,10 +1,10 @@
 {
-  "name": "arduinosim-droid",
+  "name": "microcontrolsim",
   "private": true,
   "version": "1.0.46",
   "type": "module",
   "main": "electron/main.cjs",
-  "description": "ArduinoSim Droid",
+  "description": "MicroControlSim",
   "author": "Zer0",
   "scripts": {
     "dev": "vite --port 3000 --host 0.0.0.0",
@@ -41,8 +41,8 @@
     "electron-builder": "^25.1.8"
   },
   "build": {
-    "appId": "com.zer0.arduinosimdroid",
-    "productName": "ArduinoSim Droid",
+    "appId": "com.zer0.microcontrolsim",
+    "productName": "MicroControlSim",
     "icon": "build/icon.ico",
     "compression": "normal",
     "asar": true,
@@ -71,6 +71,7 @@
       }
     ],
     "win": {
+      "executableName": "MicroControlSim",
       "icon": "build/icon.ico",
       "target": [
         {
@@ -91,8 +92,8 @@
       "installerHeaderIcon": "build/icon.ico",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "ArduinoSim Droid",
-      "artifactName": "ArduinoSim-Droid-Setup-${version}.${ext}"
+      "shortcutName": "MicroControlSim",
+      "artifactName": "MicroControlSim-Setup.${ext}"
     }
   }
 }

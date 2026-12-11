@@ -9,15 +9,27 @@ import {
   type WireConnection,
 } from '../types/models';
 import {
+  BB_HEIGHT,
+  BB_ORIGIN_X,
+  BB_ORIGIN_Y,
+  BB_WIDTH,
+  BOARD_H,
+  BOARD_W,
+  BOARD_X,
+  BOARD_Y,
   findFreeBreadboardPlacement,
   findNearestBreadboardHole,
   findOpenHoleOnStrip,
   getBlockedHoleRefs,
   getBoardPins,
+  getComponentBodyRect,
   getHoleByRef,
   getRotatedComponentPinPos,
+  rectsOverlap,
+  type Rect2D,
 } from './breadboardLayout';
 import { getComponentLabelPrefix, resolveComponentLabels } from './componentLabels';
+import { computeAllAutoWireRoutes } from './wireRouter';
 
 export interface BoardDetectionResult {
   boardId: string;
@@ -276,7 +288,8 @@ function buildPinToAliasesMap(aliases: Map<string, [string, string]>): Map<strin
 function buildPlan(
   src: string,
   aliases: Map<string, [string, string]>,
-  board: BoardDefinition
+  board: BoardDefinition,
+  definitions?: ComponentDefinition[]
 ): PlannedPart[] {
   const parts: PlannedPart[] = [];
   const assignedPins = new Set<string>();
@@ -642,6 +655,297 @@ function buildPlan(
     assignedPins.add(txPin);
   }
 
+  // Auto-generated SIMULATED I2C / load cell sensors when definitions exist
+  const hasDef = (id: string) => Boolean(definitions?.some((d) => d.id === id));
+
+  if (
+    hasDef('auto_bmp280') &&
+    (/#include\s*[<"](?:Adafruit_BMP280\.h|BMP280\.h)[>"]|\bAdafruit_BMP280\b/.test(src))
+  ) {
+    const vars = Array.from(src.matchAll(/Adafruit_BMP280\s+([A-Za-z_]\w*)/g)).map((m) => m[1]);
+    parts.push({
+      key: 'auto_bmp280',
+      defId: 'auto_bmp280',
+      pinBindings: [
+        ['VCC', '3.3V'],
+        ['GND', 'GND'],
+        ['SCL', board.i2c.scl],
+        ['SDA', board.i2c.sda],
+      ],
+      hintNames: uniqueHints([...vars, 'bmp', 'bmp280']),
+    });
+    assignedPins.add(board.i2c.sda);
+    assignedPins.add(board.i2c.scl);
+  }
+
+  if (
+    hasDef('auto_sht31') &&
+    (/#include\s*[<"](?:Adafruit_SHT31\.h|SHT31\.h)[>"]|\bAdafruit_SHT31\b/.test(src))
+  ) {
+    const vars = Array.from(src.matchAll(/Adafruit_SHT31\s+([A-Za-z_]\w*)/g)).map((m) => m[1]);
+    parts.push({
+      key: 'auto_sht31',
+      defId: 'auto_sht31',
+      pinBindings: [
+        ['VCC', vccPin],
+        ['GND', 'GND'],
+        ['SCL', board.i2c.scl],
+        ['SDA', board.i2c.sda],
+      ],
+      hintNames: uniqueHints([...vars, 'sht31', 'sht']),
+    });
+    assignedPins.add(board.i2c.sda);
+    assignedPins.add(board.i2c.scl);
+  }
+
+  if (
+    hasDef('auto_vl53l0x') &&
+    (/#include\s*[<"](?:Adafruit_VL53L0X\.h|VL53L0X\.h)[>"]|\bAdafruit_VL53L0X\b|\bVL53L0X\b/.test(src))
+  ) {
+    const vars = Array.from(src.matchAll(/(?:Adafruit_)?VL53L0X\s+([A-Za-z_]\w*)/g)).map((m) => m[1]);
+    parts.push({
+      key: 'auto_vl53l0x',
+      defId: 'auto_vl53l0x',
+      pinBindings: [
+        ['VCC', vccPin],
+        ['GND', 'GND'],
+        ['SCL', board.i2c.scl],
+        ['SDA', board.i2c.sda],
+      ],
+      hintNames: uniqueHints([...vars, 'vl53l0x', 'tof', 'lidar']),
+    });
+    assignedPins.add(board.i2c.sda);
+    assignedPins.add(board.i2c.scl);
+  }
+
+  if (hasDef('auto_ads1115') && (/#include\s*[<"]Adafruit_ADS1X15\.h[>"]|\bAdafruit_ADS1[01]15\b/.test(src))) {
+    const vars = Array.from(src.matchAll(/Adafruit_ADS1[01]15\s+([A-Za-z_]\w*)/g)).map((m) => m[1]);
+    parts.push({
+      key: 'auto_ads1115',
+      defId: 'auto_ads1115',
+      pinBindings: [
+        ['VCC', vccPin],
+        ['GND', 'GND'],
+        ['SCL', board.i2c.scl],
+        ['SDA', board.i2c.sda],
+      ],
+      hintNames: uniqueHints([...vars, 'ads1115', 'ads']),
+    });
+    assignedPins.add(board.i2c.sda);
+    assignedPins.add(board.i2c.scl);
+  }
+
+  if (hasDef('auto_ina219') && (/#include\s*[<"]Adafruit_INA219\.h[>"]|\bAdafruit_INA219\b/.test(src))) {
+    const vars = Array.from(src.matchAll(/Adafruit_INA219\s+([A-Za-z_]\w*)/g)).map((m) => m[1]);
+    parts.push({
+      key: 'auto_ina219',
+      defId: 'auto_ina219',
+      pinBindings: [
+        ['VCC', vccPin],
+        ['GND', 'GND'],
+        ['SCL', board.i2c.scl],
+        ['SDA', board.i2c.sda],
+      ],
+      hintNames: uniqueHints([...vars, 'ina219']),
+    });
+    assignedPins.add(board.i2c.sda);
+    assignedPins.add(board.i2c.scl);
+  }
+
+  if (hasDef('auto_hx711') && (/#include\s*[<"]HX711\.h[>"]|\bHX711\b/.test(src))) {
+    const hxVarMatch = src.match(/\bHX711\s+([A-Za-z_]\w*)(?:\s*\(\s*([^,\s)]+)\s*,\s*([^,\s)]+)\s*\))?/);
+    const hxVar = hxVarMatch?.[1];
+    const beginMatch = hxVar
+      ? src.match(new RegExp(`${hxVar}\\s*\\.\\s*begin\\s*\\(\\s*([^,\\s)]+)\\s*,\\s*([^,\\s)]+)`))
+      : null;
+    const dtTok = beginMatch?.[1] ?? hxVarMatch?.[2];
+    const sckTok = beginMatch?.[2] ?? hxVarMatch?.[3];
+    const dtPin = (dtTok ? resolveToken(dtTok, aliases, board)?.[0] : undefined) ?? '3';
+    const sckPin = (sckTok ? resolveToken(sckTok, aliases, board)?.[0] : undefined) ?? '2';
+    parts.push({
+      key: `auto_hx711_${dtPin}_${sckPin}`,
+      defId: 'auto_hx711',
+      pinBindings: [
+        ['VCC', vccPin],
+        ['SCK', sckPin],
+        ['DT', dtPin],
+        ['GND', 'GND'],
+      ],
+      hintNames: uniqueHints([hxVar, 'hx711', 'scale', 'loadcell']),
+    });
+    assignedPins.add(dtPin);
+    assignedPins.add(sckPin);
+  }
+
+  // Verified HARDWARE_ONLY auto modules (known datasheet pinout only — never invent unknown pins)
+  if (hasDef('auto_pn532') && (/#include\s*[<"]Adafruit_PN532\.h[>"]|\bAdafruit_PN532\b/.test(src))) {
+    parts.push({
+      key: 'auto_pn532',
+      defId: 'auto_pn532',
+      pinBindings: [
+        ['VCC', vccPin],
+        ['GND', 'GND'],
+        ['SCL', board.i2c.scl],
+        ['SDA', board.i2c.sda],
+      ],
+      hintNames: ['pn532', 'nfc'],
+    });
+    assignedPins.add(board.i2c.sda);
+    assignedPins.add(board.i2c.scl);
+  }
+
+  if (hasDef('auto_mcp2515') && (/#include\s*[<"](?:mcp_can\.h|CAN\.h|ESP32CAN\.h)[>"]|\bMCP_CAN\b/.test(src))) {
+    const canMatch = src.match(/\bMCP_CAN\s+([A-Za-z_]\w*)\s*\(\s*([^)\s]+)\s*\)/);
+    const csPin = (canMatch ? resolveToken(canMatch[2], aliases, board)?.[0] : undefined) ?? board.spi.ss;
+    parts.push({
+      key: `auto_mcp2515_${csPin}`,
+      defId: 'auto_mcp2515',
+      pinBindings: [
+        ['VCC', '5V'],
+        ['GND', 'GND'],
+        ['CS', csPin],
+        ['SO', board.spi.miso],
+        ['SI', board.spi.mosi],
+        ['SCK', board.spi.sck],
+      ],
+      hintNames: uniqueHints([canMatch?.[1], 'mcp2515', 'can']),
+    });
+    [csPin, board.spi.miso, board.spi.mosi, board.spi.sck].forEach((p) => assignedPins.add(p));
+  }
+
+  if (hasDef('auto_nrf24') && (/#include\s*[<"](?:RF24\.h|nRF24L01\.h)[>"]|\bRF24\b/.test(src))) {
+    const rfMatch = src.match(/\bRF24\s+([A-Za-z_]\w*)\s*\(\s*([^,\s)]+)\s*,\s*([^,\s)]+)\s*\)/);
+    const cePin = (rfMatch ? resolveToken(rfMatch[2], aliases, board)?.[0] : undefined) ?? '7';
+    const csnPin = (rfMatch ? resolveToken(rfMatch[3], aliases, board)?.[0] : undefined) ?? board.spi.ss;
+    parts.push({
+      key: `auto_nrf24_${cePin}_${csnPin}`,
+      defId: 'auto_nrf24',
+      pinBindings: [
+        ['VCC', '3.3V'],
+        ['GND', 'GND'],
+        ['CE', cePin],
+        ['CSN', csnPin],
+        ['SCK', board.spi.sck],
+        ['MOSI', board.spi.mosi],
+        ['MISO', board.spi.miso],
+      ],
+      hintNames: uniqueHints([rfMatch?.[1], 'nrf24', 'rf24', 'radio']),
+    });
+    [cePin, csnPin, board.spi.sck, board.spi.mosi, board.spi.miso].forEach((p) => assignedPins.add(p));
+  }
+
+  if (hasDef('auto_dfplayer') && (/#include\s*[<"]DFRobotDFPlayerMini\.h[>"]|\bDFRobotDFPlayerMini\b/.test(src))) {
+    const swMatch = src.match(/SoftwareSerial\s+([A-Za-z_]\w*)\s*\(\s*([^,\s)]+)\s*,\s*([^,\s)]+)/);
+    const rxPin = (swMatch && resolveToken(swMatch[2], aliases, board)?.[0]) || '10';
+    const txPin = (swMatch && resolveToken(swMatch[3], aliases, board)?.[0]) || '11';
+    parts.push({
+      key: 'auto_dfplayer',
+      defId: 'auto_dfplayer',
+      pinBindings: [
+        ['VCC', '5V'],
+        ['RX', txPin],
+        ['TX', rxPin],
+        ['GND', 'GND'],
+      ],
+      hintNames: ['dfplayer', 'mp3'],
+    });
+    assignedPins.add(rxPin);
+    assignedPins.add(txPin);
+  }
+
+  if (hasDef('auto_i2s_audio') && /#include\s*[<"]Audio\.h[>"]/.test(src)) {
+    const pinoutMatch = src.match(/\.setPinout\s*\(\s*([^,\s)]+)\s*,\s*([^,\s)]+)\s*,\s*([^,\s)]+)/);
+    const bclk = (pinoutMatch && resolveToken(pinoutMatch[1], aliases, board)?.[0]) || '26';
+    const lrc = (pinoutMatch && resolveToken(pinoutMatch[2], aliases, board)?.[0]) || '25';
+    const dout = (pinoutMatch && resolveToken(pinoutMatch[3], aliases, board)?.[0]) || '22';
+    parts.push({
+      key: 'auto_i2s_audio',
+      defId: 'auto_i2s_audio',
+      pinBindings: [
+        ['VIN', vccPin],
+        ['GND', 'GND'],
+        ['BCLK', bclk],
+        ['LRC', lrc],
+        ['DIN', dout],
+      ],
+      hintNames: ['audio', 'i2s'],
+    });
+    [bclk, lrc, dout].forEach((p) => assignedPins.add(p));
+  }
+
+  // External unknown auto_ext_* definitions: attach ONLY verified constructor pins or [VCC, GND] — never guess
+  if (definitions) {
+    for (const def of definitions) {
+      if (!def.isAutoGenerated || !def.id.startsWith('auto_ext_')) continue;
+      if (parts.some((p) => p.defId === def.id)) continue;
+      const bindings: Array<[string, string]> = [
+        ['VCC', vccPin],
+        ['GND', 'GND'],
+      ];
+      const baseName = def.name.replace(/\s*\(Hardware\)$/i, '').replace(/\s+Module$/i, '').trim();
+      const ctorRe = new RegExp(`\\b${baseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+\\w+\\s*\\(([^)]*)\\)`);
+      const ctorMatch = src.match(ctorRe);
+      if (ctorMatch && ctorMatch[1].trim()) {
+        const argTokens = ctorMatch[1].split(',').map((s) => s.trim());
+        def.pins
+          .filter((p) => p.name.startsWith('IO'))
+          .forEach((p, i) => {
+            const resolved = argTokens[i] ? resolveToken(argTokens[i], aliases, board)?.[0] : undefined;
+            if (resolved) {
+              bindings.push([p.name, resolved]);
+              assignedPins.add(resolved);
+            }
+          });
+      }
+      parts.push({
+        key: def.id,
+        defId: def.id,
+        pinBindings: bindings,
+        hintNames: [baseName.toLowerCase()],
+      });
+    }
+  }
+
+  // External Wi-Fi ESP-01 / Bluetooth HC-05 only for boards WITHOUT native connectivity
+  const boardHasWifi = Boolean(board.connectivity?.some((c) => /wifi/i.test(c)));
+  const boardHasBt = Boolean(board.connectivity?.some((c) => /bluetooth|ble/i.test(c)));
+  if (!boardHasWifi && (/#include\s*[<"]ESP8266\.h[>"]|\bAT\+CWJAP\b/i.test(src))) {
+    const swMatch = src.match(/SoftwareSerial\s+([A-Za-z_]\w*)\s*\(\s*([^,\s)]+)\s*,\s*([^,\s)]+)/);
+    const rxPin = (swMatch && resolveToken(swMatch[2], aliases, board)?.[0]) || '2';
+    const txPin = (swMatch && resolveToken(swMatch[3], aliases, board)?.[0]) || '3';
+    parts.push({
+      key: 'wifi_esp01',
+      defId: 'wifi_esp01',
+      pinBindings: [
+        ['VCC', '3.3V'],
+        ['GND', 'GND'],
+        ['TX', rxPin],
+        ['RX', txPin],
+      ],
+      hintNames: ['esp01', 'wifi'],
+    });
+    assignedPins.add(rxPin);
+    assignedPins.add(txPin);
+  }
+  if (!boardHasBt && (/#include\s*[<"]SoftwareSerial\.h[>"]/.test(src) && /\bhc05|bluetooth|btSerial\b/i.test(src))) {
+    const swMatch = src.match(/SoftwareSerial\s+([A-Za-z_]\w*)\s*\(\s*([^,\s)]+)\s*,\s*([^,\s)]+)/);
+    const rxPin = (swMatch && resolveToken(swMatch[2], aliases, board)?.[0]) || '10';
+    const txPin = (swMatch && resolveToken(swMatch[3], aliases, board)?.[0]) || '11';
+    parts.push({
+      key: 'bt_hc05',
+      defId: 'bt_hc05',
+      pinBindings: [
+        ['VCC', '5V'],
+        ['GND', 'GND'],
+        ['TXD', rxPin],
+        ['RXD', txPin],
+      ],
+      hintNames: uniqueHints([swMatch?.[1], 'hc05', 'bluetooth']),
+    });
+    assignedPins.add(rxPin);
+    assignedPins.add(txPin);
+  }
+
   for (const dhtMatch of src.matchAll(/\bDHT\w*\s+([A-Za-z_]\w*)\s*\(\s*([^,\s)]+)(?:\s*,\s*([^,\s)]+))?/g)) {
     const dhtVar = dhtMatch[1];
     const resolved = resolveToken(dhtMatch[2], aliases, board);
@@ -665,24 +969,27 @@ function buildPlan(
   }
 
   const neoMatch =
-    src.match(/Adafruit_NeoPixel\s+([A-Za-z_]\w*)\s*\(\s*[^,]+,\s*([^,\s)]+)/) ||
+    src.match(/Adafruit_NeoPixel\s+([A-Za-z_]\w*)\s*\(\s*([^,]+),\s*([^,\s)]+)/) ||
     src.match(/FastLED\.addLeds\s*<[^>]+,\s*([^,\s>]+)/);
   if (neoMatch) {
-    const isNeo = neoMatch.length >= 3;
+    const isNeo = neoMatch.length >= 4;
     const neoVar = isNeo ? neoMatch[1] : undefined;
-    const rawTok = isNeo ? neoMatch[2] : neoMatch[1];
+    const countNum = isNeo ? Number(neoMatch[2].trim()) : 1;
+    const rawTok = isNeo ? neoMatch[3] : neoMatch[1];
     const resolved = resolveToken(rawTok, aliases, board);
     const p = resolved?.[0];
     if (p) {
+      const useStrip = Number.isFinite(countNum) && countNum > 1;
       parts.push({
         key: `neopixel_${p}`,
-        defId: 'neopixel_ws2812',
+        defId: useStrip ? 'neopixel_strip8' : 'neopixel_ws2812',
         pinBindings: [
           ['VCC', '5V'],
           ['DIN', p],
           ['GND', 'GND'],
         ],
         hintNames: uniqueHints([neoVar, ...aliasesForPin(p, resolved?.[1]), 'neopixel', 'strip', 'pixels']),
+        extraParams: useStrip ? { stripCount: Math.min(16, Math.max(2, Math.trunc(countNum))) } : undefined,
       });
       assignedPins.add(p);
     }
@@ -756,6 +1063,33 @@ function buildPlan(
         hintNames: uniqueHints([stVar, 'stepper']),
       });
       [p1, p2, p3, p4].forEach((p) => assignedPins.add(p));
+    }
+  }
+
+  for (const accMatch of src.matchAll(
+    /AccelStepper\s+([A-Za-z_]\w*)\s*\(\s*[^,]+,\s*([^,\s)]+)\s*,\s*([^,\s)]+)(?:\s*,\s*([^,\s)]+)\s*,\s*([^,\s)]+))?\s*\)/g
+  )) {
+    const stVar = accMatch[1];
+    const p1 = resolveToken(accMatch[2], aliases, board)?.[0];
+    const p2 = resolveToken(accMatch[3], aliases, board)?.[0];
+    const p3 = accMatch[4] ? resolveToken(accMatch[4], aliases, board)?.[0] : undefined;
+    const p4 = accMatch[5] ? resolveToken(accMatch[5], aliases, board)?.[0] : undefined;
+    if (p1 && p2) {
+      const bindings: Array<[string, string]> = [
+        ['VCC', '5V'],
+        ['GND', 'GND'],
+        ['IN1', p1],
+        ['IN2', p2],
+      ];
+      if (p3) bindings.push(['IN3', p3]);
+      if (p4) bindings.push(['IN4', p4]);
+      parts.push({
+        key: `accelstepper_${stVar}_${p1}`,
+        defId: 'stepper_28byj48',
+        pinBindings: bindings,
+        hintNames: uniqueHints([stVar, 'stepper', 'accelstepper']),
+      });
+      [p1, p2, p3, p4].filter(Boolean).forEach((p) => assignedPins.add(p!));
     }
   }
 
@@ -1135,7 +1469,15 @@ function buildPlan(
     }
   }
 
-  return parts;
+  // Deduplicate parts by sync key so duplicate identical hardware is never generated
+  const deduped: PlannedPart[] = [];
+  const seenKeys = new Set<string>();
+  for (const p of parts) {
+    if (seenKeys.has(p.key)) continue;
+    seenKeys.add(p.key);
+    deduped.push(p);
+  }
+  return deduped;
 }
 
 function getBindingWireColor(compPin: string, boardPin: string): string {
@@ -1532,7 +1874,7 @@ export function analyzeSketchHardware(
   const analysisBoard = boards.find((b) => b.id === recommendedBoard.boardId) ?? currentBoard;
   const stripped = stripComments(raw);
   const aliases = parseAliases(stripped, analysisBoard);
-  const plan = buildPlan(stripped, aliases, analysisBoard);
+  const plan = buildPlan(stripped, aliases, analysisBoard, definitions);
 
   const countMap = new Map<string, { defId: string; name: string; count: number }>();
   const wiringSteps: WiringStep[] = [];
@@ -1582,11 +1924,12 @@ export function analyzeSketchHardware(
 
 export function computeCircuitFingerprint(
   files: SketchFileTab[],
-  board: BoardDefinition
+  board: BoardDefinition,
+  definitions?: ComponentDefinition[]
 ): string {
   const stripped = stripComments(files.map((f) => f.content).join('\n'));
   const aliases = parseAliases(stripped, board);
-  const plan = buildPlan(stripped, aliases, board);
+  const plan = buildPlan(stripped, aliases, board, definitions);
   const planKey = plan
     .map((p) => {
       const binds = [...p.pinBindings]
@@ -1706,7 +2049,8 @@ function addWireSafe(
   idPrefix: string,
   fromRef: string,
   toRef: string,
-  color: string
+  color: string,
+  syncKey?: string
 ) {
   if (fromRef === toRef) return;
   const exists = ctx.wires.some(
@@ -1720,6 +2064,7 @@ function addWireSafe(
     fromRef,
     toRef,
     color,
+    ...(syncKey ? { syncKey } : {}),
   });
 }
 
@@ -1729,11 +2074,13 @@ function routeComponentBindings(
   def: ComponentDefinition,
   bindings: Array<[string, string]>,
   wireIdPrefix: string,
-  railIdPrefix: string
+  railIdPrefix: string,
+  useBindingSyncKey = false
 ) {
   for (const [compPin, bPin] of bindings) {
     const targetPin = ctx.resolveBoardPinName(bPin);
     if (!targetPin) continue;
+    const bindingSyncKey = useBindingSyncKey ? `${comp.instanceId}:${compPin}->${targetPin}` : undefined;
 
     const color = getBindingWireColor(compPin, bPin);
     const [px, py] = getRotatedComponentPinPos(comp, def, compPin);
@@ -1787,21 +2134,21 @@ function routeComponentBindings(
             const gndRef = ctx.hasBoardPin('GND2') ? 'board:GND2' : 'board:GND';
             const feedRef = pickFreeRailRef(ctx, 'BN', 1);
             ctx.occupiedHoleRefs.add(feedRef);
-            addWireSafe(ctx, railIdPrefix, gndRef, feedRef, '#1e293b');
+            addWireSafe(ctx, railIdPrefix, gndRef, feedRef, '#1e293b', 'rail:BN');
           }
           const railRef = pickFreeRailRef(ctx, 'BN', pinHole.col);
           ctx.occupiedHoleRefs.add(railRef);
-          addWireSafe(ctx, wireIdPrefix, openHole.ref, railRef, color);
+          addWireSafe(ctx, wireIdPrefix, openHole.ref, railRef, color, bindingSyncKey);
         } else {
           if (!ctx.topGndFed) {
             ctx.topGndFed = true;
             const feedRef = pickFreeRailRef(ctx, 'TN', 1);
             ctx.occupiedHoleRefs.add(feedRef);
-            addWireSafe(ctx, railIdPrefix, 'board:GND', feedRef, '#1e293b');
+            addWireSafe(ctx, railIdPrefix, 'board:GND', feedRef, '#1e293b', 'rail:TN');
           }
           const railRef = pickFreeRailRef(ctx, 'TN', pinHole.col);
           ctx.occupiedHoleRefs.add(railRef);
-          addWireSafe(ctx, wireIdPrefix, openHole.ref, railRef, color);
+          addWireSafe(ctx, wireIdPrefix, openHole.ref, railRef, color, bindingSyncKey);
         }
       } else if (bPin === '5V' || bPin === '3.3V' || bPin === 'VCC') {
         if (BOT_ROWS.has(pinHole.rowLabel)) {
@@ -1809,27 +2156,27 @@ function routeComponentBindings(
             ctx.botVccFed = true;
             const feedRef = pickFreeRailRef(ctx, 'BP', 2);
             ctx.occupiedHoleRefs.add(feedRef);
-            addWireSafe(ctx, railIdPrefix, `board:${ctx.powerPin}`, feedRef, '#ef4444');
+            addWireSafe(ctx, railIdPrefix, `board:${ctx.powerPin}`, feedRef, '#ef4444', 'rail:BP');
           }
           const railRef = pickFreeRailRef(ctx, 'BP', pinHole.col);
           ctx.occupiedHoleRefs.add(railRef);
-          addWireSafe(ctx, wireIdPrefix, openHole.ref, railRef, color);
+          addWireSafe(ctx, wireIdPrefix, openHole.ref, railRef, color, bindingSyncKey);
         } else {
           if (!ctx.topVccFed) {
             ctx.topVccFed = true;
             const feedRef = pickFreeRailRef(ctx, 'TP', 2);
             ctx.occupiedHoleRefs.add(feedRef);
-            addWireSafe(ctx, railIdPrefix, `board:${ctx.powerPin}`, feedRef, '#ef4444');
+            addWireSafe(ctx, railIdPrefix, `board:${ctx.powerPin}`, feedRef, '#ef4444', 'rail:TP');
           }
           const railRef = pickFreeRailRef(ctx, 'TP', pinHole.col);
           ctx.occupiedHoleRefs.add(railRef);
-          addWireSafe(ctx, wireIdPrefix, openHole.ref, railRef, color);
+          addWireSafe(ctx, wireIdPrefix, openHole.ref, railRef, color, bindingSyncKey);
         }
       } else {
-        addWireSafe(ctx, wireIdPrefix, openHole.ref, `board:${targetPin}`, color);
+        addWireSafe(ctx, wireIdPrefix, openHole.ref, `board:${targetPin}`, color, bindingSyncKey);
       }
     } else {
-      addWireSafe(ctx, wireIdPrefix, pinDirectRef, `board:${targetPin}`, color);
+      addWireSafe(ctx, wireIdPrefix, pinDirectRef, `board:${targetPin}`, color, bindingSyncKey);
     }
   }
 }
@@ -1892,7 +2239,7 @@ export function connectMatchingLabeledComponents(
 
   const stripped = stripComments(raw);
   const aliases = parseAliases(stripped, board);
-  const plan = buildPlan(stripped, aliases, board);
+  const plan = buildPlan(stripped, aliases, board, definitions);
 
   const labelMap = resolveComponentLabels(components, definitions);
   const defById = new Map(definitions.map((d) => [d.id, d]));
@@ -1984,6 +2331,95 @@ export function connectMatchingLabeledComponents(
   };
 }
 
+const OFF_BREADBOARD_MODELS = new Set([
+  'lcd_i2c',
+  'lcd_parallel',
+  'tft_ili9341',
+  'keypad_4x4',
+  'dc_motor',
+  'stepper',
+  'relay',
+  'battery',
+  'battery_lipo',
+  'power_supply',
+]);
+
+function isComponentTooWideForBreadboard(def: ComponentDefinition): boolean {
+  return (
+    OFF_BREADBOARD_MODELS.has(def.model) ||
+    def.width >= 104 ||
+    def.height >= 92
+  );
+}
+
+const BOARD_OBSTACLE_RECT: Rect2D = {
+  x: BOARD_X - 8,
+  y: BOARD_Y - 10,
+  w: BOARD_W + 16,
+  h: BOARD_H + 20,
+};
+
+const BREADBOARD_RECT: Rect2D = {
+  x: BB_ORIGIN_X,
+  y: BB_ORIGIN_Y,
+  w: BB_WIDTH,
+  h: BB_HEIGHT,
+};
+
+function findFreeBenchSlot(
+  def: ComponentDefinition,
+  placed: PlacedComponent[],
+  definitions: ComponentDefinition[]
+): [number, number] {
+  const existingRects: Rect2D[] = [BOARD_OBSTACLE_RECT, BREADBOARD_RECT];
+  for (const c of placed) {
+    const cDef = definitions.find((d) => d.id === c.defId);
+    if (!cDef) continue;
+    existingRects.push(getComponentBodyRect(c, cDef));
+  }
+
+  // Try tidy 16px grid slots above the breadboard, then right of the breadboard, then below it
+  const zones: Array<{ xMin: number; xMax: number; yMin: number; yMax: number }> = [
+    { xMin: BB_ORIGIN_X, xMax: BB_ORIGIN_X + BB_WIDTH + 160, yMin: 56, yMax: BB_ORIGIN_Y - 24 },
+    { xMin: BB_ORIGIN_X + BB_WIDTH + 28, xMax: BB_ORIGIN_X + BB_WIDTH + 340, yMin: 80, yMax: BB_ORIGIN_Y + BB_HEIGHT },
+    { xMin: BB_ORIGIN_X, xMax: BB_ORIGIN_X + BB_WIDTH + 200, yMin: BB_ORIGIN_Y + BB_HEIGHT + 28, yMax: BB_ORIGIN_Y + BB_HEIGHT + 320 },
+  ];
+
+  for (const z of zones) {
+    for (let y = z.yMin; y + def.height <= z.yMax; y += 16) {
+      for (let x = z.xMin; x + def.width <= z.xMax; x += 16) {
+        const candRect: Rect2D = { x, y, w: def.width, h: def.height };
+        if (!existingRects.some((r) => rectsOverlap(candRect, r, 10))) {
+          return [x, y];
+        }
+      }
+    }
+  }
+  return [BB_ORIGIN_X + BB_WIDTH + 36, BB_ORIGIN_Y];
+}
+
+function findNonOverlappingPlacement(
+  def: ComponentDefinition,
+  placed: PlacedComponent[],
+  definitions: ComponentDefinition[]
+): [number, number] {
+  if (isComponentTooWideForBreadboard(def)) {
+    return findFreeBenchSlot(def, placed, definitions);
+  }
+  const [bx, by] = findFreeBreadboardPlacement(def, placed, definitions);
+  const candRect: Rect2D = { x: bx, y: by, w: def.width, h: def.height };
+  const collides = placed.some((c) => {
+    const cDef = definitions.find((d) => d.id === c.defId);
+    return cDef ? rectsOverlap(candRect, getComponentBodyRect(c, cDef), 4) : false;
+  });
+  if (!collides) return [bx, by];
+  return findFreeBenchSlot(def, placed, definitions);
+}
+
+function stableSyncSlug(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48);
+}
+
 export function synthesizeCircuit(
   files: SketchFileTab[],
   board: BoardDefinition,
@@ -1995,7 +2431,7 @@ export function synthesizeCircuit(
 
   const stripped = stripComments(raw);
   const aliases = parseAliases(stripped, board);
-  const plan = buildPlan(stripped, aliases, board);
+  const plan = buildPlan(stripped, aliases, board, definitions);
 
   const existingComps = existingCircuit?.components ?? [];
   const existingWires = existingCircuit?.wires ?? [];
@@ -2008,28 +2444,62 @@ export function synthesizeCircuit(
     if (n) allLabelsNorm.add(n);
   }
 
-  // Keep user-placed or explicitly user-labeled components intact on the breadboard
-  const preservedUserComps = existingComps.filter(
-    (c) => !c.instanceId.startsWith('autosync_') || Boolean(c.label?.trim())
-  );
+  // Protected user components: manually added, user-labeled, or user-edited layout/params
+  const isUserProtectedComp = (c: PlacedComponent) =>
+    !c.instanceId.startsWith('autosync_') ||
+    Boolean(c.userModifiedLayout) ||
+    Boolean(c.userModifiedParams) ||
+    Boolean(c.label?.trim());
 
-  const placed: PlacedComponent[] = [...preservedUserComps];
+  const protectedComps = existingComps.filter(isUserProtectedComp);
+  const existingAutoComps = existingComps.filter((c) => !isUserProtectedComp(c));
+
+  const placed: PlacedComponent[] = [...protectedComps];
   const pendingBindings: Array<{
     comp: PlacedComponent;
     def: ComponentDefinition;
     bindings: Array<[string, string]>;
     prefix: string;
+    useSyncKey: boolean;
   }> = [];
 
   const claimedPlanKeys = new Set<string>();
   const matchedExistingIds = new Set<string>();
+  const reusedAutoIds = new Set<string>();
+  const requiredAutoSyncKeys = new Set<string>();
 
-  // Step 1: Match existing preserved components whose label matches code
-  for (const comp of preservedUserComps) {
+  // Step 1: Match protected user components whose label matches code
+  for (const comp of protectedComps) {
     const def = defById.get(comp.defId);
     if (!def) continue;
     const label = existingLabelMap.get(comp.instanceId) ?? comp.label ?? '';
-    if (!label.trim()) continue;
+    if (!label.trim()) {
+      // Also preserve userModified autosync component match by syncKey so its wires stay updated!
+      if (comp.syncKey) {
+        const part = plan.find((p) => p.key === comp.syncKey && !claimedPlanKeys.has(p.key));
+        if (part) {
+          claimedPlanKeys.add(part.key);
+          matchedExistingIds.add(comp.instanceId);
+          const adapted = adaptBindingsToComponent(
+            part.pinBindings,
+            comp,
+            def,
+            board.voltage <= 3.3 ? '3.3V' : '5V'
+          );
+          for (const [cp, bp] of adapted) {
+            requiredAutoSyncKeys.add(`${comp.instanceId}:${cp}->${bp === '5V' || bp === 'VCC' ? (board.voltage <= 3.3 ? '3.3V' : '5V') : bp}`);
+          }
+          pendingBindings.push({
+            comp,
+            def,
+            bindings: adapted,
+            prefix: 'autosync_w',
+            useSyncKey: true,
+          });
+        }
+      }
+      continue;
+    }
 
     const match = resolveComponentLabelMatch(
       comp,
@@ -2049,62 +2519,315 @@ export function synthesizeCircuit(
         def,
         bindings: match.bindings,
         prefix: `labelsync_${comp.instanceId}__w`,
+        useSyncKey: false,
       });
     }
   }
 
-  // Step 2: Spawn autosync parts for any remaining unclaimed code hardware
-  plan.forEach((part, idx) => {
-    if (claimedPlanKeys.has(part.key)) return;
-    const def = definitions.find((d) => d.id === part.defId);
-    if (!def) return;
-    const [x, y] = findFreeBreadboardPlacement(def, placed, definitions);
-    const instanceId = `autosync_${part.defId}_${idx + 1}`;
-    const params = part.extraParams ?? def.params;
-    const comp: PlacedComponent = {
-      instanceId,
-      defId: def.id,
-      x,
-      y,
-      rotation: 0,
-      params,
-      runtimeState: defaultRuntimeState(params),
-    };
+  // Step 2: Incrementally reconcile remaining code parts with existing unmodified autosync components
+  for (const part of plan) {
+    if (claimedPlanKeys.has(part.key)) continue;
+    const def = defById.get(part.defId);
+    if (!def) continue;
+
+    // Look for an already-placed auto component with matching syncKey or same defId
+    const stableId = `autosync_${stableSyncSlug(part.key)}`;
+    const existingMatch =
+      existingAutoComps.find(
+        (c) => !reusedAutoIds.has(c.instanceId) && (c.syncKey === part.key || c.instanceId === stableId)
+      ) ??
+      existingAutoComps.find(
+        (c) => !reusedAutoIds.has(c.instanceId) && c.defId === part.defId
+      );
+
+    let comp: PlacedComponent;
+    if (existingMatch) {
+      reusedAutoIds.add(existingMatch.instanceId);
+      const nextParams = existingMatch.userModifiedParams
+        ? existingMatch.params
+        : part.extraParams
+          ? { ...def.params, ...part.extraParams }
+          : existingMatch.params;
+      comp = {
+        ...existingMatch,
+        syncKey: part.key,
+        params: nextParams,
+      };
+    } else {
+      const [x, y] = findNonOverlappingPlacement(def, placed, definitions);
+      const params = part.extraParams ? { ...def.params, ...part.extraParams } : def.params;
+      const finalId = placed.some((c) => c.instanceId === stableId)
+        ? `${stableId}_${placed.length + 1}`
+        : stableId;
+      comp = {
+        instanceId: finalId,
+        defId: def.id,
+        syncKey: part.key,
+        x,
+        y,
+        rotation: 0,
+        params,
+        runtimeState: defaultRuntimeState(params),
+      };
+    }
+
     placed.push(comp);
+    claimedPlanKeys.add(part.key);
+
+    const vccTarget = board.voltage <= 3.3 ? '3.3V' : '5V';
+    for (const [cp, bp] of part.pinBindings) {
+      const resolvedBp = bp === '5V' || bp === 'VCC' ? vccTarget : bp;
+      requiredAutoSyncKeys.add(`${comp.instanceId}:${cp}->${resolvedBp}`);
+    }
+
     pendingBindings.push({
       comp,
       def,
       bindings: part.pinBindings,
       prefix: 'autosync_w',
+      useSyncKey: true,
     });
-  });
+  }
 
   if (placed.length === 0) return null;
 
-  // Preserve manual wires for preserved components (drop all previous autosync_ wires and stale labelsync wires of matched comps)
-  const preservedIds = new Set(preservedUserComps.map((c) => c.instanceId));
+  const placedIds = new Set(placed.map((c) => c.instanceId));
+  const placedTouchMap = new Map<string, { directRefs: Set<string>; stripIds: Set<string> }>();
+  for (const comp of placed) {
+    const def = defById.get(comp.defId);
+    if (def) placedTouchMap.set(comp.instanceId, getComponentPinTouchSet(comp, def));
+  }
+
+  // Incremental wire retention:
+  // - Keep ALL manual user wires (not autosync_ / labelsync_)
+  // - Keep labelsync_ wires for unmatched/unchanged components
+  // - Keep autosync_ wires whose syncKey is still required & whose endpoints still belong to placed components
   const keptWires = existingWires.filter((w) => {
-    if (w.id.startsWith('autosync_')) return false;
+    if (!w.id.startsWith('autosync_') && !w.id.startsWith('labelsync_')) {
+      // Drop manual wire only if a direct ref points to a pruned component
+      const checkDirectRemoved = (ref: string) => {
+        if (ref.startsWith('board:') || ref.startsWith('bb:')) return false;
+        const cid = ref.split(':')[0];
+        return Boolean(cid && !placedIds.has(cid));
+      };
+      return !checkDirectRemoved(w.fromRef) && !checkDirectRemoved(w.toRef);
+    }
+
     for (const id of matchedExistingIds) {
       if (w.id.startsWith(`labelsync_${id}__`)) return false;
     }
-    // Keep manual user wires & labelsync wires for preserved components
-    if (preservedIds.size > 0) return true;
+    if (w.id.startsWith('labelsync_')) {
+      return true;
+    }
+
+    // autosync_ wire retention
+    if (w.syncKey === 'rail:TN' || w.syncKey === 'rail:TP' || w.syncKey === 'rail:BN' || w.syncKey === 'rail:BP') {
+      return true;
+    }
+    if (w.syncKey && requiredAutoSyncKeys.has(w.syncKey)) {
+      return true;
+    }
+    // Check if it was a rail wire touching no-longer-present component
     return false;
   });
 
   const ctx = createWireRouterContext(board, placed, definitions, keptWires);
 
-  for (const { comp, def, bindings, prefix } of pendingBindings) {
+  for (const { comp, def, bindings, prefix, useSyncKey } of pendingBindings) {
     routeComponentBindings(
       ctx,
       comp,
       def,
       bindings,
       prefix,
-      prefix === 'autosync_w' ? 'autosync_w' : 'labelsync_rail'
+      prefix === 'autosync_w' ? 'autosync_w' : 'labelsync_rail',
+      useSyncKey
     );
   }
 
   return { components: placed, wires: ctx.wires };
+}
+
+/**
+ * Arranges all placed components into clean non-overlapping breadboard / bench positions
+ * (grid-aligned) and automatically re-routes auto-routed wires cleanly around component bodies.
+ */
+export function autoArrangeWorkspace(
+  board: BoardDefinition,
+  components: PlacedComponent[],
+  definitions: ComponentDefinition[],
+  wires: WireConnection[]
+): CircuitState {
+  if (components.length === 0) return { components, wires };
+  const defById = new Map(definitions.map((d) => [d.id, d]));
+
+  // Sort breadboard parts first (small before large), then off-breadboard modules
+  const sorted = [...components].sort((a, b) => {
+    const da = defById.get(a.defId);
+    const db = defById.get(b.defId);
+    const wa = da ? isComponentTooWideForBreadboard(da) : false;
+    const wb = db ? isComponentTooWideForBreadboard(db) : false;
+    if (wa !== wb) return wa ? 1 : -1;
+    const areaA = (da?.width ?? 40) * (da?.height ?? 40);
+    const areaB = (db?.width ?? 40) * (db?.height ?? 40);
+    return areaA - areaB;
+  });
+
+  // Track old pin holes so hole-connected wires move with their component pins!
+  const oldPinHoleRef = new Map<string, string>();
+  for (const comp of components) {
+    const def = defById.get(comp.defId);
+    if (!def) continue;
+    for (const p of def.pins) {
+      const [px, py] = getRotatedComponentPinPos(comp, def, p.name);
+      const hole = findNearestBreadboardHole(px, py, 6);
+      if (hole) oldPinHoleRef.set(`${comp.instanceId}:${p.name}`, hole.ref);
+    }
+  }
+
+  const arranged: PlacedComponent[] = [];
+  const positionById = new Map<string, PlacedComponent>();
+
+  for (const comp of sorted) {
+    const def = defById.get(comp.defId);
+    if (!def) {
+      arranged.push(comp);
+      positionById.set(comp.instanceId, comp);
+      continue;
+    }
+    const [nx, ny] = findNonOverlappingPlacement(def, arranged, definitions);
+    const nextComp: PlacedComponent = {
+      ...comp,
+      x: nx,
+      y: ny,
+    };
+    arranged.push(nextComp);
+    positionById.set(comp.instanceId, nextComp);
+  }
+
+  // Remap wires whose endpoints sat on old component holes -> new pin holes (or direct pin ref)
+  const holeRemap = new Map<string, string>();
+  for (const comp of arranged) {
+    const def = defById.get(comp.defId);
+    if (!def) continue;
+    for (const p of def.pins) {
+      const oldHole = oldPinHoleRef.get(`${comp.instanceId}:${p.name}`);
+      if (!oldHole) continue;
+      const [npx, npy] = getRotatedComponentPinPos(comp, def, p.name);
+      const newHole = findNearestBreadboardHole(npx, npy, 6);
+      holeRemap.set(oldHole, newHole ? newHole.ref : `${comp.instanceId}:${p.name}`);
+    }
+  }
+
+  const remappedWires = wires.map((w) => ({
+    ...w,
+    fromRef: holeRemap.get(w.fromRef) ?? w.fromRef,
+    toRef: holeRemap.get(w.toRef) ?? w.toRef,
+    autoRoute: true,
+    waypoints: undefined,
+  }));
+
+  const finalComps = components.map((orig) => positionById.get(orig.instanceId) ?? orig);
+  const routeMap = computeAllAutoWireRoutes(remappedWires, board, finalComps, definitions);
+  const routedWires = remappedWires.map((w) => {
+    const pts = routeMap.get(w.id);
+    return pts && pts.length >= 2 ? { ...w, waypoints: pts } : w;
+  });
+
+  return {
+    components: finalComps,
+    wires: routedWires,
+  };
+}
+
+/**
+ * Removes components that are no longer referenced by the current sketch code
+ * (including any orphan wires attached to them).
+ */
+export function pruneUnusedAutoComponents(
+  files: SketchFileTab[],
+  board: BoardDefinition,
+  components: PlacedComponent[],
+  definitions: ComponentDefinition[],
+  wires: WireConnection[]
+): CircuitState {
+  const raw = files.map((f) => f.content).join('\n');
+  const stripped = stripComments(raw);
+  const aliases = parseAliases(stripped, board);
+  const plan = buildPlan(stripped, aliases, board, definitions);
+
+  const labelMap = resolveComponentLabels(components, definitions);
+  const defById = new Map(definitions.map((d) => [d.id, d]));
+  const allLabelsNorm = new Set<string>();
+  for (const lbl of labelMap.values()) {
+    const n = normalizeSymbolKey(lbl);
+    if (n) allLabelsNorm.add(n);
+  }
+
+  const usedSyncKeys = new Set(plan.map((p) => p.key));
+  const usedDefCounts = new Map<string, number>();
+  for (const p of plan) {
+    usedDefCounts.set(p.defId, (usedDefCounts.get(p.defId) ?? 0) + 1);
+  }
+
+  const kept: PlacedComponent[] = [];
+  const claimedKeys = new Set<string>();
+
+  for (const comp of components) {
+    const def = defById.get(comp.defId);
+    if (!def) continue;
+
+    // Power / passive components wired directly to an active component stay kept
+    if (comp.syncKey && usedSyncKeys.has(comp.syncKey)) {
+      kept.push(comp);
+      continue;
+    }
+
+    const label = labelMap.get(comp.instanceId) ?? comp.label ?? '';
+    if (label.trim()) {
+      const m = resolveComponentLabelMatch(comp, def, label, plan, aliases, board, claimedKeys, allLabelsNorm);
+      if (m) {
+        if (m.planKey) claimedKeys.add(m.planKey);
+        kept.push(comp);
+        continue;
+      }
+    }
+
+    const remCount = usedDefCounts.get(comp.defId) ?? 0;
+    if (remCount > 0) {
+      usedDefCounts.set(comp.defId, remCount - 1);
+      kept.push(comp);
+      continue;
+    }
+  }
+
+  const keptIds = new Set(kept.map((c) => c.instanceId));
+  const keptStripIds = new Set<string>();
+  for (const comp of kept) {
+    const def = defById.get(comp.defId);
+    if (!def) continue;
+    for (const p of def.pins) {
+      const [px, py] = getRotatedComponentPinPos(comp, def, p.name);
+      const h = findNearestBreadboardHole(px, py, 6);
+      if (h) keptStripIds.add(h.stripId);
+    }
+  }
+
+  const keptWires = wires.filter((w) => {
+    const refBelongs = (ref: string) => {
+      if (ref.startsWith('board:')) return true;
+      if (ref.startsWith('bb:TP_') || ref.startsWith('bb:TN_') || ref.startsWith('bb:BP_') || ref.startsWith('bb:BN_')) {
+        return true;
+      }
+      if (ref.startsWith('bb:')) {
+        const h = getHoleByRef(ref);
+        return Boolean(h && keptStripIds.has(h.stripId));
+      }
+      const cid = ref.split(':')[0];
+      return keptIds.has(cid);
+    };
+    return refBelongs(w.fromRef) && refBelongs(w.toRef);
+  });
+
+  return { components: kept, wires: keptWires };
 }

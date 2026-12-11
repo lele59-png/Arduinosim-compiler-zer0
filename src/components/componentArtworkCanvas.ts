@@ -2367,18 +2367,72 @@ function drawComponentBody(
     ctx.fill();
   } else {
     drawBottomLeads(h - 10, 2.2);
-    ctx.fillStyle = '#334155';
+    const isHwOnly = def.simCapability === 'HARDWARE_ONLY';
+    const isVisualOnly = def.simCapability === 'VISUAL_ONLY';
+    // Module PCB body
+    ctx.fillStyle = isHwOnly ? '#272038' : '#13314a';
     roundRect(ctx, 2, 2, w - 4, h - 12, 5);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
-    ctx.lineWidth = 1;
+    ctx.strokeStyle = isHwOnly
+      ? 'rgba(245, 158, 11, 0.55)'
+      : isVisualOnly
+        ? 'rgba(148, 163, 184, 0.5)'
+        : 'rgba(45, 212, 191, 0.55)';
+    ctx.lineWidth = 1.1;
     ctx.stroke();
 
+    // Corner mounting holes
+    ctx.fillStyle = '#eab308';
+    ctx.beginPath();
+    ctx.arc(8, 8, 2, 0, Math.PI * 2);
+    ctx.arc(w - 8, 8, 2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Central IC chip package
+    const icW = Math.min(26, Math.max(14, w * 0.34));
+    const icH = Math.min(18, Math.max(11, (h - 22) * 0.45));
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, (w - icW) / 2, 14, icW, icH, 2);
+    ctx.fill();
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 0.7;
+    ctx.stroke();
+
+    // Short title silkscreen
     ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 8px "JetBrains Mono", monospace';
+    ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(def.name.slice(0, 12), w / 2, (h - 10) / 2);
+    const shortTitle = def.name
+      .replace(/\s*\([^)]*\)/g, '')
+      .slice(0, 12);
+    ctx.fillText(shortTitle, w / 2, 8.5);
+
+    // Live telemetry readout on simulated auto modules
+    let readout = '';
+    if (model === 'bmp280') {
+      readout = `${Number(rt.temperatureC ?? 27.2).toFixed(1)}C ${Math.round(Number(rt.pressureHpa ?? 1013))}hPa`;
+    } else if (model === 'sht31') {
+      readout = `${Number(rt.temperatureC ?? 26.8).toFixed(1)}C ${Math.round(Number(rt.humidityPct ?? 62))}%`;
+    } else if (model === 'vl53l0x') {
+      readout = `${Math.round(Number(rt.distanceCm ?? 35) * 10)}mm`;
+    } else if (model === 'hx711') {
+      readout = `${Number(rt.weightGrams ?? 125.4).toFixed(1)}g`;
+    } else if (model === 'ads1115') {
+      readout = `${Number(rt.adcVolts ?? 1.65).toFixed(2)}V`;
+    } else if (model === 'ina219') {
+      readout = `${Number(rt.busVoltageV ?? 12.1).toFixed(1)}V ${Math.round(Number(rt.currentSensorMa ?? 420))}mA`;
+    } else if (isHwOnly) {
+      readout = 'HW ONLY';
+    } else if (isVisualOnly) {
+      readout = 'VISUAL';
+    }
+
+    if (readout) {
+      ctx.fillStyle = isHwOnly ? '#fbbf24' : '#5eead4';
+      ctx.font = '600 6.8px "JetBrains Mono", monospace';
+      ctx.fillText(readout.slice(0, 14), w / 2, h - 18);
+    }
   }
 }
 
@@ -2433,7 +2487,7 @@ export function drawComponentPreview(
       relayClosed: false,
       buzzerOn: false,
       buzzerFreq: 0,
-      lcdLines: ['ArduinoSim 16x2', 'I2C Ready!'],
+      lcdLines: ['MicroControlSim', 'I2C Ready!'],
       lcdBacklight: true,
       oledLines: ['SSD1306', '128x64 I2C'],
       tftLines: ['ILI9341 TFT'],

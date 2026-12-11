@@ -56,8 +56,8 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       },
       {
         keys: ['Ctrl', 'Shift', 'S'],
-        labelEn: 'Save sketch to Storage Folder (Android/ArduinoSim Droid)',
-        labelMs: 'Simpan projek ke Folder Storan (Android/ArduinoSim Droid)',
+        labelEn: 'Save sketch to Storage Folder (Android/MicroControlSim)',
+        labelMs: 'Simpan projek ke Folder Storan (Android/MicroControlSim)',
       },
       {
         keys: ['Esc'],

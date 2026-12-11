@@ -1,4 +1,4 @@
-# ArduinoSim Droid (React + TypeScript Web IDE)
+# MicroControlSim (React + TypeScript Web IDE)
 
 An all-in-one browser-based electronics & embedded development studio combining a multi-file C++ / MicroPython code editor, client-side compiler & VM, interactive 2D/3D breadboard electronics simulator, virtual Wi-Fi/MQTT/BLE protocol simulator, oscilloscope & logic analyzer, and real hardware flashing via Web Serial & `arduino-cli` bridge.
 

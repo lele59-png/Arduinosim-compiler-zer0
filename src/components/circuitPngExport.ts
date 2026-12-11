@@ -396,7 +396,7 @@ function renderSceneToCanvas(
     ctx.font = 'bold 14px "Plus Jakarta Sans", sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillText(sketchName || 'ArduinoSim Sketch', 28, headerH / 2 - 6);
+    ctx.fillText(sketchName || 'MicroControlSim Sketch', 28, headerH / 2 - 6);
 
     const isMs = lang === 'ms';
     const summaryText = isMs
@@ -603,7 +603,7 @@ export async function export3dCanvasToPngFile(
       ctx.font = `bold ${Math.round(14 * scale)}px "Plus Jakarta Sans", sans-serif`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(options.sketchName || 'ArduinoSim Sketch', 28 * scale, headerH / 2 - 6 * scale);
+      ctx.fillText(options.sketchName || 'MicroControlSim Sketch', 28 * scale, headerH / 2 - 6 * scale);
 
       const isMs = options.lang === 'ms';
       const summaryText = isMs

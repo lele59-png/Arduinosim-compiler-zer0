@@ -112,7 +112,7 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({
                 {isMs ? 'Simpan di Storan Telefon' : 'Save in Storage Folder'}
               </div>
               <div className="text-[10px] font-mono-code text-slate-400 truncate">
-                Android/ArduinoSim Droid
+                Android/MicroControlSim
               </div>
             </div>
             {state.currentSaveLocation === 'STORAGE_ARDUINOSIM' && (

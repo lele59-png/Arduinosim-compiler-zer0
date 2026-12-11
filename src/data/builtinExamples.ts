@@ -434,7 +434,7 @@ void setup() {
   lcd.init();
   lcd.backlight();
   lcd.setCursor(0, 0);
-  lcd.print("ArduinoSim Droid");
+  lcd.print("MicroControlSim");
   Serial.begin(9600);
 }
 

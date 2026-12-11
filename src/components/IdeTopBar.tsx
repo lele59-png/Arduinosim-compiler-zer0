@@ -480,7 +480,7 @@ export const IdeTopBar: React.FC = () => {
       <div className="flex items-center gap-2 shrink-0 pr-1">
         <img
           src="./favicon.svg"
-          alt="ArduinoSim Droid"
+          alt="MicroControlSim"
           className="w-8 h-8 rounded-lg shadow-sm shrink-0"
           referrerPolicy="no-referrer"
         />

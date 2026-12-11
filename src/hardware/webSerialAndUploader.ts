@@ -1603,7 +1603,7 @@ export const TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT = `#!/usr/bin/env python3
 import http.server, json, os, re, subprocess, tempfile, base64
 
 ESP_URL = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
-LIBS_DIR = os.path.expanduser("~/Documents/ArduinoSim Droid/libraries")
+LIBS_DIR = os.path.expanduser("~/Documents/MicroControlSim/libraries")
 CACHE_ROOT = os.path.join(tempfile.gettempdir(), "arduinosim_cache")
 
 def ensure_core(fqbn):

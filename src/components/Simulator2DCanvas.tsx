@@ -57,6 +57,7 @@ import {
   type PinAlignmentInfo,
 } from '../sim/breadboardLayout';
 import { resolveComponentLabels } from '../sim/componentLabels';
+import { getComponentSimCapability } from '../sim/autoComponentFactory';
 import {
   computeAllAutoWireRoutes,
   computeSingleAutoWireRoute,
@@ -174,6 +175,8 @@ export const Simulator2DCanvas: React.FC = () => {
     removeNote,
     addWire,
     autoRouteAllWires,
+    autoArrangeCircuit,
+    cleanUnusedAutoComponents,
     removeWire,
     clearWires,
     canUndoCircuit,
@@ -2921,6 +2924,37 @@ export const Simulator2DCanvas: React.FC = () => {
               <span>{isMs ? 'Laluan Pintar' : 'Tidy Wires'}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={autoArrangeCircuit}
+            disabled={state.components.length === 0}
+            title={
+              isMs
+                ? 'Susun automatik komponen tanpa bertindih & halakan wayar'
+                : 'Auto-arrange components without overlap & tidy wires'
+            }
+            className="h-7 px-2 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-teal-500 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            <span>{isMs ? 'Auto-Susun' : 'Arrange'}</span>
+          </button>
+
+          {state.components.length > 0 && (
+            <button
+              type="button"
+              onClick={cleanUnusedAutoComponents}
+              title={
+                isMs
+                  ? 'Buang komponen tidak digunakan oleh kod semasa'
+                  : 'Remove components unused by current code'
+              }
+              className="h-7 px-2 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-rose-500 hover:text-rose-500 flex items-center gap-1 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{isMs ? 'Bersih' : 'Clean'}</span>
+            </button>
+          )}
         </div>
 
         {/* Pan Mode, Zoom Controls & Auto Fit / Center */}
@@ -5040,6 +5074,208 @@ export const Simulator2DCanvas: React.FC = () => {
               />
             </label>
           )}
+
+          {selectedDef.model === 'bmp280' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label className="flex items-center gap-2">
+                <span className="shrink-0">
+                  {t.temperatureC}: {selectedComp.runtimeState.temperatureC.toFixed(1)}°C
+                </span>
+                <input
+                  type="range"
+                  min={-20}
+                  max={70}
+                  step={0.5}
+                  value={selectedComp.runtimeState.temperatureC}
+                  onChange={(e) =>
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                      ...rt,
+                      temperatureC: Number(e.target.value),
+                    }))
+                  }
+                  className="flex-1 accent-rose-500"
+                />
+              </label>
+              <label className="flex items-center gap-2">
+                <span className="shrink-0">
+                  {Math.round(selectedComp.runtimeState.pressureHpa ?? 1013)} hPa
+                </span>
+                <input
+                  type="range"
+                  min={850}
+                  max={1100}
+                  value={Math.round(selectedComp.runtimeState.pressureHpa ?? 1013)}
+                  onChange={(e) =>
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                      ...rt,
+                      pressureHpa: Number(e.target.value),
+                    }))
+                  }
+                  className="flex-1 accent-purple-500"
+                />
+              </label>
+            </div>
+          )}
+
+          {selectedDef.model === 'sht31' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label className="flex items-center gap-2">
+                <span className="shrink-0">
+                  {t.temperatureC}: {selectedComp.runtimeState.temperatureC.toFixed(1)}°C
+                </span>
+                <input
+                  type="range"
+                  min={-20}
+                  max={80}
+                  step={0.5}
+                  value={selectedComp.runtimeState.temperatureC}
+                  onChange={(e) =>
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                      ...rt,
+                      temperatureC: Number(e.target.value),
+                    }))
+                  }
+                  className="flex-1 accent-rose-500"
+                />
+              </label>
+              <label className="flex items-center gap-2">
+                <span className="shrink-0">
+                  {t.humidityPct}: {Math.round(selectedComp.runtimeState.humidityPct)}%
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(selectedComp.runtimeState.humidityPct)}
+                  onChange={(e) =>
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                      ...rt,
+                      humidityPct: Number(e.target.value),
+                    }))
+                  }
+                  className="flex-1 accent-sky-500"
+                />
+              </label>
+            </div>
+          )}
+
+          {selectedDef.model === 'vl53l0x' && (
+            <label className="flex items-center gap-3">
+              <span className="shrink-0">
+                {t.distanceCm}: {Math.round(selectedComp.runtimeState.distanceCm)} cm ({Math.round(selectedComp.runtimeState.distanceCm * 10)} mm)
+              </span>
+              <input
+                type="range"
+                min={3}
+                max={200}
+                value={Math.round(selectedComp.runtimeState.distanceCm)}
+                onChange={(e) =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                    ...rt,
+                    distanceCm: Number(e.target.value),
+                  }))
+                }
+                className="flex-1 accent-sky-500"
+              />
+            </label>
+          )}
+
+          {selectedDef.model === 'hx711' && (
+            <label className="flex items-center gap-3">
+              <span className="shrink-0">
+                {isMs ? 'Berat' : 'Weight'}: {Math.round(selectedComp.runtimeState.weightGrams ?? 250)} g
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={5000}
+                step={10}
+                value={Math.round(selectedComp.runtimeState.weightGrams ?? 250)}
+                onChange={(e) =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                    ...rt,
+                    weightGrams: Number(e.target.value),
+                  }))
+                }
+                className="flex-1 accent-teal-500"
+              />
+            </label>
+          )}
+
+          {selectedDef.model === 'ads1115' && (
+            <label className="flex items-center gap-3">
+              <span className="shrink-0">
+                AIN0: {(selectedComp.runtimeState.adcVolts ?? 2.5).toFixed(2)} V
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={5}
+                step={0.05}
+                value={selectedComp.runtimeState.adcVolts ?? 2.5}
+                onChange={(e) =>
+                  updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                    ...rt,
+                    adcVolts: Number(e.target.value),
+                  }))
+                }
+                className="flex-1 accent-emerald-500"
+              />
+            </label>
+          )}
+
+          {selectedDef.model === 'ina219' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <label className="flex items-center gap-2">
+                <span className="shrink-0">
+                  Vbus: {(selectedComp.runtimeState.busVoltageV ?? 5.0).toFixed(2)} V
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={24}
+                  step={0.1}
+                  value={selectedComp.runtimeState.busVoltageV ?? 5.0}
+                  onChange={(e) =>
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                      ...rt,
+                      busVoltageV: Number(e.target.value),
+                    }))
+                  }
+                  className="flex-1 accent-sky-500"
+                />
+              </label>
+              <label className="flex items-center gap-2">
+                <span className="shrink-0">
+                  I: {Math.round(selectedComp.runtimeState.currentSensorMa ?? 120)} mA
+                </span>
+                <input
+                  type="range"
+                  min={0}
+                  max={2000}
+                  step={10}
+                  value={Math.round(selectedComp.runtimeState.currentSensorMa ?? 120)}
+                  onChange={(e) =>
+                    updateComponentRuntime(selectedComp.instanceId, (rt) => ({
+                      ...rt,
+                      currentSensorMa: Number(e.target.value),
+                    }))
+                  }
+                  className="flex-1 accent-amber-500"
+                />
+              </label>
+            </div>
+          )}
+
+          {(() => {
+            const capInfo = getComponentSimCapability(selectedDef);
+            if (capInfo.capability === 'SIMULATED') return null;
+            return (
+              <div className="mt-1 text-[10.5px] text-amber-500 dark:text-amber-300">
+                {isMs ? capInfo.noteMs : capInfo.noteEn}
+              </div>
+            );
+          })()}
         </div>
       )}
 

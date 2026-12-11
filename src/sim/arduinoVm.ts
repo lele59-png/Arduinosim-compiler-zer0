@@ -771,8 +771,16 @@ export class ArduinoVM {
   } {
     const comps = this.bridge.getComponents();
     if (addr === 0x76 || addr === 0x77) {
-      const c = comps.find((x) => x.defId === 'bme280');
-      return { deviceName: 'BME280', comp: c, ack: Boolean(c) || comps.length === 0 };
+      const c = comps.find((x) => x.defId === 'bme280' || x.defId === 'auto_bmp280');
+      return { deviceName: c?.defId === 'auto_bmp280' ? 'BMP280' : 'BME280', comp: c, ack: Boolean(c) || comps.length === 0 };
+    }
+    if (addr === 0x44 || addr === 0x45) {
+      const c = comps.find((x) => x.defId === 'auto_sht31');
+      return { deviceName: 'SHT31 Temp/Hum', comp: c, ack: Boolean(c) || comps.length === 0 };
+    }
+    if (addr === 0x29) {
+      const c = comps.find((x) => x.defId === 'auto_vl53l0x');
+      return { deviceName: 'VL53L0X ToF', comp: c, ack: Boolean(c) || comps.length === 0 };
     }
     if (addr === 0x68 || addr === 0x69) {
       const rtc = comps.find((x) => x.defId === 'rtc_ds3231');
@@ -796,10 +804,12 @@ export class ArduinoVM {
       return { deviceName: 'BH1750 Light', comp: c, ack: Boolean(c) || comps.length === 0 };
     }
     if (addr === 0x48 || addr === 0x49) {
-      return { deviceName: 'ADS1115 ADC', ack: true };
+      const c = comps.find((x) => x.defId === 'auto_ads1115');
+      return { deviceName: 'ADS1115 ADC', comp: c, ack: Boolean(c) || comps.length === 0 };
     }
     if (addr === 0x40 || addr === 0x41) {
-      return { deviceName: 'INA219 Power', ack: true };
+      const c = comps.find((x) => x.defId === 'auto_ina219');
+      return { deviceName: 'INA219 Power', comp: c, ack: Boolean(c) || comps.length === 0 };
     }
     return { deviceName: `I2C_0x${addr.toString(16).toUpperCase().padStart(2, '0')}`, ack: true };
   }
@@ -1235,6 +1245,9 @@ export class ArduinoVM {
         'Adafruit_BMP280',
         'Adafruit_SHT31',
         'Adafruit_VL53L0X',
+        'Adafruit_ADS1115',
+        'Adafruit_ADS1015',
+        'Adafruit_INA219',
         'HX711',
         'Preferences',
         'Adafruit_PN532',
@@ -3972,7 +3985,7 @@ export class ArduinoVM {
           return 0;
         }
         if (method === 'begin') {
-          const ssid = this.asArduinoString(args[0]) || 'ArduinoSim-Lab';
+          const ssid = this.asArduinoString(args[0]) || 'MicroControlSim-Lab';
           inst.meta.connected = true;
           inst.meta.ssid = ssid;
           inst.meta.ip = '192.168.4.102';
@@ -4607,33 +4620,68 @@ export class ArduinoVM {
         return 0;
       }
       case 'Adafruit_BMP280': {
-        const bmp = this.bridge.getComponents().find((c) => c.defId === 'bme280');
+        const bmp = this.bridge.getComponents().find((c) => c.defId === 'auto_bmp280' || c.defId === 'bme280');
         if (method === 'begin') return true;
         if (method === 'readTemperature') return bmp?.runtimeState.temperatureC ?? bmp?.params.temperatureC ?? 27.2;
         if (method === 'readPressure') return (bmp?.runtimeState.pressureHpa ?? bmp?.params.pressureHpa ?? 1013.2) * 100;
-        if (method === 'readAltitude') return 22.5;
+        if (method === 'readAltitude') {
+          const p = bmp?.runtimeState.pressureHpa ?? bmp?.params.pressureHpa ?? 1013.2;
+          return Math.round((44330 * (1 - Math.pow(p / 1013.25, 0.1903))) * 10) / 10;
+        }
         return 0;
       }
       case 'Adafruit_SHT31': {
-        const dht = this.bridge.getComponents().find((c) => c.defId === 'dht11' || c.defId === 'dht22' || c.defId === 'bme280');
+        const sht = this.bridge.getComponents().find(
+          (c) => c.defId === 'auto_sht31' || c.defId === 'dht11' || c.defId === 'dht22' || c.defId === 'bme280'
+        );
         if (method === 'begin') return true;
-        if (method === 'readTemperature') return dht?.runtimeState.temperatureC ?? dht?.params.temperatureC ?? 26.8;
-        if (method === 'readHumidity') return dht?.runtimeState.humidityPct ?? dht?.params.humidityPct ?? 62.0;
+        if (method === 'readTemperature') return sht?.runtimeState.temperatureC ?? sht?.params.temperatureC ?? 26.8;
+        if (method === 'readHumidity') return sht?.runtimeState.humidityPct ?? sht?.params.humidityPct ?? 62.0;
         return 0;
       }
       case 'Adafruit_VL53L0X': {
-        const us = this.bridge.getComponents().find((c) => c.defId === 'hcsr04');
+        const tof = this.bridge.getComponents().find((c) => c.defId === 'auto_vl53l0x' || c.defId === 'hcsr04');
         if (method === 'begin') return true;
-        if (method === 'readRange') return (us?.runtimeState.distanceCm ?? 35) * 10;
+        if (method === 'readRange' || method === 'rangingTest') {
+          return Math.round((tof?.runtimeState.distanceCm ?? tof?.params.distanceCm ?? 35) * 10);
+        }
         return 0;
       }
       case 'HX711': {
-        if (method === 'begin' || method === 'set_scale' || method === 'tare') {
-          if (method === 'tare') inst.meta.tare = 0;
+        const hx = this.bridge.getComponents().find((c) => c.defId === 'auto_hx711');
+        if (method === 'begin' || method === 'set_scale') return 0;
+        if (method === 'tare') {
+          inst.meta.tare = hx?.runtimeState.weightGrams ?? Number(hx?.params.weightGrams ?? 0);
           return 0;
         }
         if (method === 'is_ready') return true;
-        if (method === 'get_units' || method === 'get_value') return 125.4;
+        if (method === 'get_units' || method === 'get_value') {
+          const rawW = hx?.runtimeState.weightGrams ?? Number(hx?.params.weightGrams ?? 125.4);
+          return Math.round((rawW - Number(inst.meta.tare ?? 0)) * 10) / 10;
+        }
+        return 0;
+      }
+      case 'Adafruit_ADS1115':
+      case 'Adafruit_ADS1015': {
+        const ads = this.bridge.getComponents().find((c) => c.defId === 'auto_ads1115');
+        if (method === 'begin') return true;
+        const volts = ads?.runtimeState.adcVolts ?? Number(ads?.params.adcVolts ?? 1.65);
+        if (method === 'readADC_SingleEnded') {
+          const scale = inst.className === 'Adafruit_ADS1015' ? 2047 / 6.144 : 32767 / 6.144;
+          return Math.round(volts * scale);
+        }
+        if (method === 'computeVolts') return volts;
+        return 0;
+      }
+      case 'Adafruit_INA219': {
+        const ina = this.bridge.getComponents().find((c) => c.defId === 'auto_ina219');
+        if (method === 'begin') return true;
+        const busV = ina?.runtimeState.busVoltageV ?? Number(ina?.params.busVoltageV ?? 12.1);
+        const curMa = ina?.runtimeState.currentSensorMa ?? Number(ina?.params.currentSensorMa ?? 420);
+        if (method === 'getBusVoltage_V') return busV;
+        if (method === 'getShuntVoltage_mV') return Math.round(curMa * 0.1 * 100) / 100;
+        if (method === 'getCurrent_mA') return curMa;
+        if (method === 'getPower_mW') return Math.round(busV * curMa);
         return 0;
       }
       case 'Adafruit_PN532':

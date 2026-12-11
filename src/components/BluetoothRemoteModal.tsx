@@ -614,7 +614,7 @@ export const BluetoothRemoteModal: React.FC = () => {
                         className="w-full px-2.5 py-2 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 flex items-center justify-between text-xs cursor-pointer"
                       >
                         <span className="font-semibold">
-                          ArduinoSim Windows Host (Tab / BroadcastChannel Lab)
+                          MicroControlSim Windows Host (Tab / BroadcastChannel Lab)
                         </span>
                         <span className="text-[10px] font-mono text-sky-400">CONNECT</span>
                       </button>

@@ -53,8 +53,8 @@ export const ReleaseDownloadControls: React.FC<ReleaseDownloadControlsProps> = (
 
     const fallbackName =
       kind === 'apk'
-        ? `ArduinoSim-Droid-${updateInfo.latestVersionName}.apk`
-        : `ArduinoSim-Droid-Setup-${updateInfo.latestVersionName}.exe`;
+        ? 'MicroControlSim.apk'
+        : 'MicroControlSim-Setup.exe';
     const fileName = extractFileNameFromUrl(url, fallbackName);
     const expectedSha256 = kind === 'apk' ? updateInfo.apkSha256 : updateInfo.exeSha256;
     const sha256Url = kind === 'apk' ? updateInfo.apkSha256Url : updateInfo.exeSha256Url;

@@ -402,7 +402,7 @@ export const App: React.FC = () => {
                 onClick={() => resolvePendingUnsaved(true, 'STORAGE_ARDUINOSIM')}
                 className="w-full py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white cursor-pointer"
               >
-                {isMs ? 'Simpan dalam Storan (Android/ArduinoSim Droid)' : 'Save in Storage (Android/ArduinoSim Droid)'}
+                {isMs ? 'Simpan dalam Storan (Android/MicroControlSim)' : 'Save in Storage (Android/MicroControlSim)'}
               </button>
               <button
                 type="button"

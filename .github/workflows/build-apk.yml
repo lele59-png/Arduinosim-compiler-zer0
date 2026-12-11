@@ -115,8 +115,8 @@ jobs:
           const out = [
             `version_name=${nextVer}`,
             `version_code=${nextCode}`,
-            `apk_name=ArduinoSim-Droid-${nextVer}-build${nextCode}.apk`,
-            `exe_name=ArduinoSim-Droid-Setup-${nextVer}-build${nextCode}.exe`,
+            `apk_name=MicroControlSim.apk`,
+            `exe_name=MicroControlSim-Setup.exe`,
           ].join("\n") + "\n";
 
           fs.appendFileSync(process.env.GITHUB_OUTPUT, out);
@@ -196,8 +196,8 @@ jobs:
         run: |
           STRINGS=android/app/src/main/res/values/strings.xml
           if [ -f "$STRINGS" ]; then
-            sed -i -E 's|<string name="app_name">[^<]*</string>|<string name="app_name">ArduinoSim Droid</string>|' "$STRINGS"
-            sed -i -E 's|<string name="title_activity_main">[^<]*</string>|<string name="title_activity_main">ArduinoSim Droid</string>|' "$STRINGS"
+            sed -i -E 's|<string name="app_name">[^<]*</string>|<string name="app_name">MicroControlSim</string>|' "$STRINGS"
+            sed -i -E 's|<string name="title_activity_main">[^<]*</string>|<string name="title_activity_main">MicroControlSim</string>|' "$STRINGS"
           fi
 
       - name: Set versionCode & versionName
@@ -646,7 +646,7 @@ jobs:
       - name: Muat turun APK & EXE
         uses: actions/download-artifact@v4
         with:
-          pattern: "ArduinoSim-Droid-*"
+          pattern: "MicroControlSim*"
           merge-multiple: true
 
       - name: Semak fail untuk release
@@ -677,7 +677,7 @@ jobs:
             if [ -n "$COMMITS" ]; then
               echo "$COMMITS"
             else
-              echo "- Penambahbaikan kestabilan, pengkompil, dan simulator ArduinoSim Droid v${VERSION_NAME}."
+              echo "- Penambahbaikan kestabilan, pengkompil, dan simulator MicroControlSim v${VERSION_NAME}."
             fi
             echo ""
             echo "Muat turun APK untuk Android, atau installer .exe untuk Windows."
@@ -695,7 +695,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION_NAME }}
-          name: ArduinoSim Droid ${{ env.VERSION_NAME }}
+          name: MicroControlSim ${{ env.VERSION_NAME }}
           files: |
             *.apk
             *.exe

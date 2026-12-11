@@ -100,7 +100,7 @@ class AppUpdaterPlugin : Plugin() {
                             connectTimeout = 25_000
                             readTimeout = 45_000
                             instanceFollowRedirects = true
-                            setRequestProperty("User-Agent", "ArduinoSimDroid-Updater/1.0")
+                            setRequestProperty("User-Agent", "MicroControlSim-Updater/1.0")
                             setRequestProperty("Accept-Encoding", "identity")
                             setRequestProperty("Connection", "close")
                             if (downloadedBytes > 0L) {
@@ -331,7 +331,7 @@ class AppUpdaterPlugin : Plugin() {
                 JSObject()
                     .put("launched", false)
                     .put("needsPermission", true)
-                    .put("message", "Sila benarkan 'Install unknown apps' untuk ArduinoSim Droid kemudian tekan Pasang APK semula.")
+                    .put("message", "Sila benarkan 'Install unknown apps' untuk MicroControlSim kemudian tekan Pasang APK semula.")
             )
             return
         }
@@ -354,7 +354,7 @@ class AppUpdaterPlugin : Plugin() {
                 requestMethod = "HEAD"
                 connectTimeout = 20_000
                 readTimeout = 20_000
-                setRequestProperty("User-Agent", "ArduinoSimDroid-Updater/1.0")
+                setRequestProperty("User-Agent", "MicroControlSim-Updater/1.0")
             }
             try {
                 val code = conn.responseCode
@@ -377,7 +377,7 @@ class AppUpdaterPlugin : Plugin() {
             val conn = (URL(resolved).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15_000
                 readTimeout = 15_000
-                setRequestProperty("User-Agent", "ArduinoSimDroid-Updater/1.0")
+                setRequestProperty("User-Agent", "MicroControlSim-Updater/1.0")
             }
             try {
                 if (conn.responseCode !in 200..299) return null
@@ -423,7 +423,7 @@ class AppUpdaterPlugin : Plugin() {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                     put(MediaStore.Downloads.MIME_TYPE, mime)
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/ArduinoSim-Droid")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MicroControlSim")
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
@@ -434,12 +434,12 @@ class AppUpdaterPlugin : Plugin() {
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
-                "Download/ArduinoSim-Droid/$fileName"
+                "Download/MicroControlSim/$fileName"
             } else {
                 @Suppress("DEPRECATION")
                 val pubDir = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "ArduinoSim-Droid"
+                    "MicroControlSim"
                 )
                 pubDir.mkdirs()
                 val dst = File(pubDir, fileName)
@@ -491,7 +491,7 @@ class AppUpdaterPlugin : Plugin() {
                     instanceFollowRedirects = true
                     connectTimeout = timeoutMs
                     readTimeout = timeoutMs
-                    setRequestProperty("User-Agent", "ArduinoSimDroid/1.0")
+                    setRequestProperty("User-Agent", "MicroControlSim/1.0")
                     setRequestProperty("Accept-Encoding", "gzip")
                 }
                 try {
@@ -534,7 +534,7 @@ class AppUpdaterPlugin : Plugin() {
                     instanceFollowRedirects = true
                     connectTimeout = timeoutMs
                     readTimeout = timeoutMs
-                    setRequestProperty("User-Agent", "ArduinoSimDroid/1.0")
+                    setRequestProperty("User-Agent", "MicroControlSim/1.0")
                 }
                 try {
                     val code = conn.responseCode

@@ -173,7 +173,7 @@ export interface TranslationDictionary {
 }
 
 export const MS_DICTIONARY: TranslationDictionary = {
-  appName: 'ArduinoSim Droid',
+  appName: 'MicroControlSim',
   navEditor: 'Editor',
   navSimulator: 'Simulator',
   navSerial: 'Serial',
@@ -346,7 +346,7 @@ export const MS_DICTIONARY: TranslationDictionary = {
 };
 
 export const EN_DICTIONARY: TranslationDictionary = {
-  appName: 'ArduinoSim Droid',
+  appName: 'MicroControlSim',
   navEditor: 'Editor',
   navSimulator: 'Simulator',
   navSerial: 'Serial',

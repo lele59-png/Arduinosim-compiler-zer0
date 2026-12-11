@@ -7,14 +7,14 @@ const path = require('path');
 const { StringDecoder } = require('string_decoder');
 
 if (process.platform === 'win32') {
-  app.setAppUserModelId('com.zer0.arduinosimdroid');
+  app.setAppUserModelId('com.zer0.microcontrolsim');
 }
 
 const shortPathCache = new Map();
 const spaceFreeDirCache = new Map();
 
 function getArduinoSimStorageDir() {
-  const dir = path.join(app.getPath('documents'), 'ArduinoSim Droid');
+  const dir = path.join(app.getPath('documents'), 'MicroControlSim');
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -433,7 +433,7 @@ async function syncBundledLibrariesToUserDir(onProgress) {
 
 function getManagedRootDir() {
   const base = process.env.LOCALAPPDATA || app.getPath('userData');
-  return path.join(base, 'ArduinoSimDroid');
+  return path.join(base, 'MicroControlSim');
 }
 
 function getManagedArduinoDataDir() {
@@ -527,7 +527,7 @@ async function resolveSpaceFreeDir(preferredDir, publicFallbackSubdir) {
   }
   if (publicFallbackSubdir) {
     const pubBase = process.env.PUBLIC || 'C:\\Users\\Public';
-    const pubDir = path.join(pubBase, 'ArduinoSimDroid', publicFallbackSubdir);
+    const pubDir = path.join(pubBase, 'MicroControlSim', publicFallbackSubdir);
     try {
       fs.mkdirSync(pubDir, { recursive: true });
       if (!/\s/.test(pubDir) && isDirWritable(pubDir)) {
@@ -1557,7 +1557,7 @@ function formatReadableArduinoCliStderr(rawStderr, { fqbn, port, missingCore } =
 
   if (/['"]?arch['"]?\s+folder is no longer supported/i.test(joined)) {
     translatedNotices.push(
-      '[Struktur Library Lama ("arch")] Terdapat folder "arch" lama di dalam salah satu folder library yang tidak lagi disokong oleh arduino-cli.\nCadangan: Aplikasi cuba membaiki struktur ini secara automatik. Klik Compile semula; jika masih berlaku, buang atau kemas kini library lama di Documents\\ArduinoSim Droid\\libraries.'
+      '[Struktur Library Lama ("arch")] Terdapat folder "arch" lama di dalam salah satu folder library yang tidak lagi disokong oleh arduino-cli.\nCadangan: Aplikasi cuba membaiki struktur ini secara automatik. Klik Compile semula; jika masih berlaku, buang atau kemas kini library lama di Documents\\MicroControlSim\\libraries.'
     );
   }
 
@@ -2072,7 +2072,7 @@ function createWindow() {
     minHeight: 600,
     autoHideMenuBar: true,
     backgroundColor: '#101418',
-    title: 'ArduinoSim Droid',
+    title: 'MicroControlSim',
     ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -2142,10 +2142,10 @@ function registerIpcHandlers() {
 
   ipcMain.handle('fs:open-project-file', async () => {
     const res = await dialog.showOpenDialog({
-      title: 'Buka Fail Projek ArduinoSim',
+      title: 'Buka Fail Projek MicroControlSim',
       properties: ['openFile'],
       filters: [
-        { name: 'ArduinoSim & Sketch', extensions: ['json', 'ino', 'cpp', 'c', 'h', 'py', 'zip'] },
+        { name: 'MicroControlSim & Sketch', extensions: ['json', 'ino', 'cpp', 'c', 'h', 'py', 'zip'] },
         { name: 'All Files', extensions: ['*'] },
       ],
     });
@@ -2451,10 +2451,10 @@ function registerIpcHandlers() {
       const props = [
         `name=${lib.name || rawSlug}`,
         `version=${lib.version || '1.0.0'}`,
-        `author=${lib.author || 'ArduinoSim User'}`,
-        `maintainer=${lib.author || 'ArduinoSim User'}`,
+        `author=${lib.author || 'MicroControlSim User'}`,
+        `maintainer=${lib.author || 'MicroControlSim User'}`,
         `sentence=${lib.descriptionEn || lib.descriptionMs || 'Custom Arduino Library'}`,
-        `paragraph=${lib.descriptionEn || lib.descriptionMs || 'Created in ArduinoSim Droid'}`,
+        `paragraph=${lib.descriptionEn || lib.descriptionMs || 'Created in MicroControlSim'}`,
         `category=${lib.category || 'Other'}`,
         `architectures=*`,
       ].join('\n');
@@ -3720,7 +3720,7 @@ function stopBtHostProcess() {
   broadcastBtRemoteEvent({ type: 'hostStatus', running: false, clients: [] });
 }
 
-function startWindowsWinRtRfcommHost(serviceName = 'ArduinoSim Droid Lab') {
+function startWindowsWinRtRfcommHost(serviceName = 'MicroControlSim Lab') {
   if (process.platform !== 'win32') {
     return {
       ok: false,
@@ -3965,7 +3965,7 @@ function connectBluetoothComClient(comPort, baudRate = 115200) {
 
 function registerBluetoothRemoteIpcHandlers() {
   ipcMain.handle('bt:start-host', async (_ev, opts) => {
-    return startWindowsWinRtRfcommHost(String(opts?.serviceName || 'ArduinoSim Droid Lab'));
+    return startWindowsWinRtRfcommHost(String(opts?.serviceName || 'MicroControlSim Lab'));
   });
 
   ipcMain.handle('bt:stop-host', async () => {
@@ -3978,7 +3978,7 @@ function registerBluetoothRemoteIpcHandlers() {
       isElectron: true,
       platform: process.platform,
       running: Boolean(activeBtHost?.running),
-      serviceName: activeBtHost?.serviceName || 'ArduinoSim Droid Lab',
+      serviceName: activeBtHost?.serviceName || 'MicroControlSim Lab',
       lastError: activeBtHost?.lastError || '',
       clients: Array.from(btConnectedClients.values()),
     };
@@ -5080,7 +5080,7 @@ function resolveRedirectUrlWithNet(initialUrl, maxHops = 8) {
       hops++;
       try {
         const req = net.request({ method: 'HEAD', url: current, redirect: 'manual' });
-        req.setHeader('User-Agent', 'ArduinoSimDroid-Updater/1.0');
+        req.setHeader('User-Agent', 'MicroControlSim-Updater/1.0');
         const timer = setTimeout(() => {
           try { req.abort(); } catch {}
           resolve(current);
@@ -5125,7 +5125,7 @@ function resolveRedirectUrlWithNet(initialUrl, maxHops = 8) {
 async function fetchSha256TextWithNet(shaUrl) {
   if (!shaUrl) return null;
   try {
-    const resp = await net.fetch(shaUrl, { headers: { 'User-Agent': 'ArduinoSimDroid-Updater/1.0' } });
+    const resp = await net.fetch(shaUrl, { headers: { 'User-Agent': 'MicroControlSim-Updater/1.0' } });
     if (!resp.ok) return null;
     const txt = await resp.text();
     const m = txt.match(/\b([a-fA-F0-9]{64})\b/);
@@ -5199,7 +5199,7 @@ function registerUpdaterIpcHandlers() {
         targetSha = (await fetchSha256TextWithNet(sha256Url)) || '';
       }
 
-      const downloadsDir = path.join(app.getPath('downloads'), 'ArduinoSim-Droid');
+      const downloadsDir = path.join(app.getPath('downloads'), 'MicroControlSim');
       fs.mkdirSync(downloadsDir, { recursive: true });
       const partPath = path.join(downloadsDir, `${fileName}.part`);
       const finalPath = path.join(downloadsDir, fileName);
@@ -5226,7 +5226,7 @@ function registerUpdaterIpcHandlers() {
           const result = await new Promise((resolve, reject) => {
             const req = net.request({ method: 'GET', url: finalUrl });
             activeUpdaterDownload.req = req;
-            req.setHeader('User-Agent', 'ArduinoSimDroid-Updater/1.0');
+            req.setHeader('User-Agent', 'MicroControlSim-Updater/1.0');
             req.setHeader('Accept-Encoding', 'identity');
             if (downloadedBytes > 0) {
               req.setHeader('Range', `bytes=${downloadedBytes}-`);

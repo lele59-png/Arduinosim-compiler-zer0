@@ -780,8 +780,8 @@ export const MainMenuScreen: React.FC = () => {
                           : 'Filter: All Files (Tap for Storage)'
                         : fileFilter === 'STORAGE'
                         ? isMs
-                          ? 'Penapis: Android/ArduinoSim Droid'
-                          : 'Filter: Android/ArduinoSim Droid'
+                          ? 'Penapis: Android/MicroControlSim'
+                          : 'Filter: Android/MicroControlSim'
                         : isMs
                         ? 'Penapis: Simpanan App'
                         : 'Filter: In-App'
@@ -1209,8 +1209,8 @@ export const MainMenuScreen: React.FC = () => {
                                         <Folder className="w-4 h-4 text-sky-500 shrink-0" />
                                         <span>
                                           {isMs
-                                            ? 'Simpan di Android/ArduinoSim Droid'
-                                            : 'Save to Android/ArduinoSim Droid'}
+                                            ? 'Simpan di Android/MicroControlSim'
+                                            : 'Save to Android/MicroControlSim'}
                                         </span>
                                       </button>
 
@@ -1612,7 +1612,7 @@ export const MainMenuScreen: React.FC = () => {
                       </button>
 
                       <a
-                        href="https://github.com/settings/tokens/new?scopes=repo&description=ArduinoSim+Droid"
+                        href="https://github.com/settings/tokens/new?scopes=repo&description=MicroControlSim"
                         target="_blank"
                         rel="noopener noreferrer"
                         className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center gap-1.5"
@@ -2525,7 +2525,7 @@ export const MainMenuScreen: React.FC = () => {
                   onClick={() => saveSimulatorToStorageFolder()}
                   className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold cursor-pointer"
                 >
-                  {isMs ? 'Simpan Sesi ke Android/ArduinoSim Droid' : 'Save to Android/ArduinoSim Droid'}
+                  {isMs ? 'Simpan Sesi ke Android/MicroControlSim' : 'Save to Android/MicroControlSim'}
                 </button>
               </div>
 
@@ -2970,7 +2970,7 @@ export const MainMenuScreen: React.FC = () => {
                 <span>{isMs ? 'Buka Ruang Kerja Simulator' : 'Open Simulator Workspace'}</span>
               </button>
               <div className="text-center text-[11px] font-mono-code text-slate-400 tabular-nums">
-                ArduinoSim Droid v{state.installedVersionName}
+                MicroControlSim v{state.installedVersionName}
               </div>
             </div>
           </aside>

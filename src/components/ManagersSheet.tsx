@@ -137,8 +137,8 @@ export const ManagersSheet: React.FC = () => {
   const [showCustomLibForm, setShowCustomLibForm] = useState(false);
   const [editingLibId, setEditingLibId] = useState<string | undefined>(undefined);
   const [customLibName, setCustomLibName] = useState('MyCustomLib');
-  const [customLibAuthor, setCustomLibAuthor] = useState('Pengguna ArduinoSim');
-  const [customLibDesc, setCustomLibDesc] = useState('Library tersuai ArduinoSim Droid');
+  const [customLibAuthor, setCustomLibAuthor] = useState('Pengguna MicroControlSim');
+  const [customLibDesc, setCustomLibDesc] = useState('Library tersuai MicroControlSim');
   const initialTpl = useMemo(() => buildCustomLibraryTemplate('MyCustomLib'), []);
   const [customLibHeaderCode, setCustomLibHeaderCode] = useState(initialTpl.headerCode);
   const [customLibCppCode, setCustomLibCppCode] = useState(initialTpl.cppCode);
@@ -663,7 +663,7 @@ export const ManagersSheet: React.FC = () => {
                       const freshName = 'MyCustomLib';
                       const tpl = buildCustomLibraryTemplate(freshName);
                       setCustomLibName(freshName);
-                      setCustomLibAuthor('Pengguna ArduinoSim');
+                      setCustomLibAuthor('Pengguna MicroControlSim');
                       setCustomLibDesc('Library tersuai dalam folder yang sama dengan .zip');
                       setCustomLibHeaderCode(tpl.headerCode);
                       setCustomLibCppCode(tpl.cppCode);
@@ -1662,7 +1662,7 @@ export const ManagersSheet: React.FC = () => {
                     className="h-8 px-3 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                   >
                     <Folder className="w-3.5 h-3.5" />
-                    <span>{isMs ? 'Simpan di Android/ArduinoSim Droid' : 'Save in Android/ArduinoSim Droid'}</span>
+                    <span>{isMs ? 'Simpan di Android/MicroControlSim' : 'Save in Android/MicroControlSim'}</span>
                   </button>
                   <button
                     type="button"

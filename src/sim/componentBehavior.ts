@@ -862,12 +862,85 @@ function evaluateComponentCore(
       };
     }
 
+    case 'bmp280': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 1.8 && gnd !== null && gnd < 1;
+      const tempC = prev.temperatureC ?? Number(comp.params.temperatureC ?? def.params.temperatureC ?? 27.2);
+      const pressHpa = prev.pressureHpa ?? Number(comp.params.pressureHpa ?? def.params.pressureHpa ?? 1013.2);
+      return {
+        ...prev,
+        temperatureC: tempC,
+        pressureHpa: pressHpa,
+        currentMa: powered ? 1.1 : 0,
+      };
+    }
+
+    case 'sht31': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.4 && gnd !== null && gnd < 1;
+      const tempC = prev.temperatureC ?? Number(comp.params.temperatureC ?? def.params.temperatureC ?? 26.8);
+      const hum = prev.humidityPct ?? Number(comp.params.humidityPct ?? def.params.humidityPct ?? 62);
+      return {
+        ...prev,
+        temperatureC: tempC,
+        humidityPct: hum,
+        currentMa: powered ? 1.5 : 0,
+      };
+    }
+
+    case 'vl53l0x': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.6 && gnd !== null && gnd < 1;
+      return {
+        ...prev,
+        distanceCm: prev.distanceCm ?? Number(comp.params.distanceCm ?? def.params.distanceCm ?? 35),
+        currentMa: powered ? 19 : 0,
+      };
+    }
+
+    case 'hx711': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.6 && gnd !== null && gnd < 1;
+      return {
+        ...prev,
+        weightGrams: prev.weightGrams ?? Number(comp.params.weightGrams ?? def.params.weightGrams ?? 125.4),
+        currentMa: powered ? 2.2 : 0,
+      };
+    }
+
+    case 'ads1115': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.0 && gnd !== null && gnd < 1;
+      return {
+        ...prev,
+        adcVolts: prev.adcVolts ?? Number(comp.params.adcVolts ?? def.params.adcVolts ?? 1.65),
+        currentMa: powered ? 0.3 : 0,
+      };
+    }
+
+    case 'ina219': {
+      const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
+      const gnd = nl.getPinVoltage(comp.instanceId, 'GND');
+      const powered = vcc !== null && vcc >= 2.7 && gnd !== null && gnd < 1;
+      return {
+        ...prev,
+        busVoltageV: prev.busVoltageV ?? Number(comp.params.busVoltageV ?? def.params.busVoltageV ?? 12.1),
+        currentSensorMa: prev.currentSensorMa ?? Number(comp.params.currentSensorMa ?? def.params.currentSensorMa ?? 420),
+        currentMa: powered ? 1.0 : 0,
+      };
+    }
+
     default:
       return prev;
   }
 }
 
-const TEMP_SENSOR_MODELS = new Set(['dht11', 'dht22', 'bme280', 'ds18b20']);
+const TEMP_SENSOR_MODELS = new Set(['dht11', 'dht22', 'bme280', 'bmp280', 'sht31', 'ds18b20']);
 
 export function evaluateComponentBehavior(
   comp: PlacedComponent,
