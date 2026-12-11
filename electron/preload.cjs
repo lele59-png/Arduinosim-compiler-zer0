@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('electronSerial', {
   compileSketch: (payload) => ipcRenderer.invoke('serial:compile-sketch', payload),
   uploadSketch: (payload) => ipcRenderer.invoke('serial:upload-sketch', payload),
   selectPortPreference: (portId) => ipcRenderer.invoke('serial:select-port-preference', portId),
+  repairLibraries: () => ipcRenderer.invoke('serial:repair-libraries'),
   clearBuildCache: () => ipcRenderer.invoke('serial:clear-build-cache'),
   installUsbDriver: (payload) => ipcRenderer.invoke('serial:install-usb-driver', payload),
   monitorOpen: (payload) => ipcRenderer.invoke('serial:monitor-open', payload),

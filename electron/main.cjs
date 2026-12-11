@@ -188,6 +188,98 @@ function sanitizeLegacyArchFoldersInDir(libsDir) {
   return fixedCount;
 }
 
+function isBrokenArchIncludeLibrary(libDir) {
+  if (!libDir || !fs.existsSync(libDir)) return false;
+  const dirsToCheck = [libDir, path.join(libDir, 'src')];
+  for (const dir of dirsToCheck) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      for (const fn of fs.readdirSync(dir)) {
+        if (!/\.(h|hpp)$/i.test(fn)) continue;
+        const fp = path.join(dir, fn);
+        try {
+          if (!fs.statSync(fp).isFile()) continue;
+          const txt = fs.readFileSync(fp, 'utf8');
+          const matches = txt.matchAll(/^\s*#\s*include\s*["<](arch\/[^">]+)[">]/gim);
+          for (const m of matches) {
+            const relTarget = m[1].replace(/\//g, path.sep);
+            if (!fs.existsSync(path.join(dir, relTarget))) {
+              return true;
+            }
+          }
+        } catch {
+          // ignore unreadable header
+        }
+      }
+    } catch {
+      // ignore unreadable dir
+    }
+  }
+  return false;
+}
+
+function repairBrokenArchLibrariesInDir(libsDir, { onProgress } = {}) {
+  let repaired = 0;
+  if (!libsDir || !fs.existsSync(libsDir)) return repaired;
+  const bundledLibsDir = getBundledLibrariesDir();
+  try {
+    for (const ent of fs.readdirSync(libsDir, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const libDir = path.join(libsDir, ent.name);
+      const isBroken = isBrokenArchIncludeLibrary(libDir);
+      if (!isBroken) continue;
+
+      // 1. Clean-replace with healthy bundled copy if available (fixes corrupted Adafruit_GFX_Library v2.0.0 leftovers)
+      if (bundledLibsDir) {
+        const bundledMatch = path.join(bundledLibsDir, ent.name);
+        if (fs.existsSync(bundledMatch) && !isBrokenArchIncludeLibrary(bundledMatch)) {
+          onProgress?.(`Membaiki library '${ent.name}' daripada salinan terbina...`);
+          try {
+            fs.rmSync(libDir, { recursive: true, force: true });
+            fs.cpSync(bundledMatch, libDir, { recursive: true, force: true });
+            repaired++;
+            continue;
+          } catch {
+            // fall through to rescue attempt
+          }
+        }
+      }
+
+      // 2. Otherwise, if legacy_arch / extras/legacy_arch exists alongside root files, migrate to valid Arduino 1.5 src/ layout
+      const legacyArchCandidates = [
+        path.join(libDir, 'extras', 'legacy_arch'),
+        path.join(libDir, 'legacy_arch'),
+      ];
+      const foundLegacyArch = legacyArchCandidates.find((p) => fs.existsSync(p));
+      if (foundLegacyArch && !fs.existsSync(path.join(libDir, 'src'))) {
+        try {
+          const srcDir = path.join(libDir, 'src');
+          fs.mkdirSync(srcDir, { recursive: true });
+          for (const item of fs.readdirSync(libDir, { withFileTypes: true })) {
+            if (item.name === 'src' || item.name === 'examples' || item.name === 'extras' || item.name === 'legacy_arch' || item.name === 'library.properties' || item.name === '.arduinosim.lib.json' || /^(license|licence|copying|readme)/i.test(item.name)) {
+              continue;
+            }
+            const oldPath = path.join(libDir, item.name);
+            const newPath = path.join(srcDir, item.name);
+            try {
+              fs.renameSync(oldPath, newPath);
+            } catch {
+              // ignore move error
+            }
+          }
+          fs.cpSync(foundLegacyArch, path.join(srcDir, 'arch'), { recursive: true, force: true });
+          repaired++;
+        } catch {
+          // ignore migration failure
+        }
+      }
+    }
+  } catch {
+    // ignore scan failure
+  }
+  return repaired;
+}
+
 function sanitizeAllLibraryRoots({ extraDirs = [], dataDir = '' } = {}) {
   let fixed = 0;
   const userLibsDir = path.join(getManagedRootDir(), 'arduino-user', 'libraries');
@@ -196,6 +288,7 @@ function sanitizeAllLibraryRoots({ extraDirs = [], dataDir = '' } = {}) {
   );
   for (const dir of targets) {
     fixed += sanitizeLegacyArchFoldersInDir(dir);
+    fixed += repairBrokenArchLibrariesInDir(dir);
   }
   if (dataDir && fs.existsSync(path.join(dataDir, 'packages'))) {
     try {
@@ -229,6 +322,7 @@ async function syncBundledLibrariesToUserDir(onProgress) {
     const bundledLibsDir = getBundledLibrariesDir();
     if (!bundledLibsDir) {
       sanitizeLegacyArchFoldersInDir(destLibsDir);
+      repairBrokenArchLibrariesInDir(destLibsDir, { onProgress });
       return false;
     }
 
@@ -244,6 +338,7 @@ async function syncBundledLibrariesToUserDir(onProgress) {
 
     if (bundledFolders.length === 0) {
       sanitizeLegacyArchFoldersInDir(destLibsDir);
+      repairBrokenArchLibrariesInDir(destLibsDir, { onProgress });
       return false;
     }
 
@@ -264,11 +359,15 @@ async function syncBundledLibrariesToUserDir(onProgress) {
       }
     }
 
-    // Detect legacy/broken src/arch leftovers (e.g. Adafruit_GFX_Library v2.0.0 previously seeded on PC)
+    // Detect legacy/broken src/arch leftovers or missing arch/arch.h includes (e.g. broken Adafruit_GFX_Library)
     const brokenArchFolders = bundledFolders.filter((fn) => {
-      const dstSrcArch = path.join(destLibsDir, fn, 'src', 'arch');
+      const dstLibDir = path.join(destLibsDir, fn);
+      const dstSrcArch = path.join(dstLibDir, 'src', 'arch');
       const srcSrcArch = path.join(bundledLibsDir, fn, 'src', 'arch');
-      return fs.existsSync(dstSrcArch) && !fs.existsSync(srcSrcArch);
+      return (
+        (fs.existsSync(dstSrcArch) && !fs.existsSync(srcSrcArch)) ||
+        isBrokenArchIncludeLibrary(dstLibDir)
+      );
     });
 
     const seededAlready = versionMatched && allPresent && brokenArchFolders.length === 0;
@@ -284,11 +383,12 @@ async function syncBundledLibrariesToUserDir(onProgress) {
       for (const fn of foldersToSync) {
         const srcFolder = path.join(bundledLibsDir, fn);
         const dstFolder = path.join(destLibsDir, fn);
-        // Never overwrite user's custom-edited library folder that already has .arduinosim.lib.json
-        if (fs.existsSync(path.join(dstFolder, '.arduinosim.lib.json'))) {
+        const isBrokenTarget = brokenArchFolders.includes(fn) || isBrokenArchIncludeLibrary(dstFolder);
+        // Never overwrite user's healthy custom-edited library folder that already has .arduinosim.lib.json
+        if (fs.existsSync(path.join(dstFolder, '.arduinosim.lib.json')) && !isBrokenTarget) {
           continue;
         }
-        // Clean-replace existing bundled library folder so stale files (e.g. v2.0.0 src/arch) never linger
+        // Clean-replace existing bundled library folder so stale files (e.g. v2.0.0 src/arch or broken Adafruit_SPITFT.h) never linger
         if (fs.existsSync(dstFolder)) {
           try {
             fs.rmSync(dstFolder, { recursive: true, force: true });
@@ -323,6 +423,7 @@ async function syncBundledLibrariesToUserDir(onProgress) {
     }
 
     sanitizeLegacyArchFoldersInDir(destLibsDir);
+    repairBrokenArchLibrariesInDir(destLibsDir, { onProgress });
     return true;
   })().finally(() => {
     activeLibsSeedPromise = null;
@@ -550,18 +651,31 @@ const SEED_MARKER_FILE = '.seeded-bundled-v3';
 
 let lastWrittenYamlKey = '';
 
+function getExistingAdditionalBoardUrls(dataDir) {
+  const allUrls = ADDITIONAL_BOARD_URLS.split(',').filter(Boolean);
+  if (!dataDir || !fs.existsSync(dataDir)) return [];
+  return allUrls.filter((u) => {
+    try {
+      const fileName = path.basename(new URL(u).pathname);
+      return Boolean(fileName && fs.existsSync(path.join(dataDir, fileName)));
+    } catch {
+      return false;
+    }
+  });
+}
+
 function writeCleanArduinoCliYaml(dataDir, downloadsDir, userDir) {
   try {
     const yamlPath = path.join(dataDir, 'arduino-cli.yaml');
-    const sig = `${yamlPath}|${downloadsDir}|${userDir}`;
+    const existingUrls = getExistingAdditionalBoardUrls(dataDir);
+    const sig = `${yamlPath}|${downloadsDir}|${userDir}|${existingUrls.join(',')}`;
     if (lastWrittenYamlKey === sig && fs.existsSync(yamlPath)) return;
-    const urlsYaml = ADDITIONAL_BOARD_URLS.split(',')
-      .map((u) => `    - ${u}`)
-      .join('\n');
+    const urlsYaml =
+      existingUrls.length > 0
+        ? ['board_manager:', '  additional_urls:', ...existingUrls.map((u) => `    - ${u}`)]
+        : ['board_manager:', '  additional_urls: []'];
     const yaml = [
-      'board_manager:',
-      '  additional_urls:',
-      urlsYaml,
+      ...urlsYaml,
       'directories:',
       `  data: ${dataDir}`,
       `  downloads: ${downloadsDir}`,
@@ -676,15 +790,21 @@ async function resolveArduinoCliDataDir({ requireWrite = false, onProgress } = {
   return managed;
 }
 
-async function buildArduinoCliEnv(dataDir) {
+async function buildArduinoCliEnv(dataDir, { includeAllBoardUrls = false } = {}) {
   const downloadsDir = await resolveSpaceFreeDir(getManagedArduinoDownloadsDir(), 'arduino-downloads');
   const userDir = await resolveSpaceFreeDir(path.join(getManagedRootDir(), 'arduino-user'), 'arduino-user');
+  if (!includeAllBoardUrls && dataDir && isDirWritable(dataDir)) {
+    writeCleanArduinoCliYaml(dataDir, downloadsDir, userDir);
+  }
+  const boardUrls = includeAllBoardUrls
+    ? ADDITIONAL_BOARD_URLS
+    : getExistingAdditionalBoardUrls(dataDir).join(',');
   return {
     ...process.env,
     ARDUINO_DIRECTORIES_DATA: dataDir,
     ARDUINO_DIRECTORIES_DOWNLOADS: downloadsDir,
     ARDUINO_DIRECTORIES_USER: userDir,
-    ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: ADDITIONAL_BOARD_URLS,
+    ARDUINO_BOARD_MANAGER_ADDITIONAL_URLS: boardUrls,
     ARDUINO_LIBRARY_ENABLE_UNSAFE_INSTALL: 'true',
     ARDUINO_METRICS_ENABLED: 'false',
     ARDUINO_UPDATER_ENABLE_NOTIFICATION: 'false',
@@ -701,12 +821,16 @@ function syncUserCliLibsIntoSharedDir(userDir, sharedLibsDir) {
       const srcFolder = path.join(cliLibsDir, ent.name);
       const dstFolder = path.join(sharedLibsDir, ent.name);
       try {
+        if (fs.existsSync(dstFolder)) {
+          fs.rmSync(dstFolder, { recursive: true, force: true });
+        }
         fs.cpSync(srcFolder, dstFolder, { recursive: true, force: true });
       } catch {
         // ignore individual copy failure
       }
     }
     sanitizeLegacyArchFoldersInDir(sharedLibsDir);
+    repairBrokenArchLibrariesInDir(sharedLibsDir);
   } catch {
     // ignore
   }
@@ -1422,7 +1546,13 @@ function formatReadableArduinoCliStderr(rawStderr, { fqbn, port, missingCore } =
       return true;
     });
 
-  const joined = lines.join('\n');
+  // Drop benign missing-index initialization noise if real compile/upload lines exist
+  const nonIndexLines = lines.filter(
+    (l) => !/^Error initializing instance:\s*(?:Some indexes could not be updated|Loading index file:.*package_[^\\/\s]+_index\.json)/i.test(l.trim())
+  );
+  const effectiveLines = nonIndexLines.length > 0 ? nonIndexLines : lines;
+
+  const joined = effectiveLines.join('\n');
   const translatedNotices = [];
 
   if (/['"]?arch['"]?\s+folder is no longer supported/i.test(joined)) {
@@ -1456,9 +1586,15 @@ function formatReadableArduinoCliStderr(rawStderr, { fqbn, port, missingCore } =
 
   const missingHeaderMatch = joined.match(/fatal error:\s*([^:\n]+\.(?:h|hpp)):\s*No such file or directory/i);
   if (missingHeaderMatch) {
-    translatedNotices.push(
-      `[Library / Header Hilang] Fail header "${missingHeaderMatch[1]}" tidak ditemui.\nCadangan: Pasang library berkaitan dalam Pengurus Library (.ZIP / Tersuai) atau semak ejaan #include.`
-    );
+    if (/^arch\//i.test(missingHeaderMatch[1])) {
+      translatedNotices.push(
+        `[Struktur Library Rosak (${missingHeaderMatch[1]})] Fail "${missingHeaderMatch[1]}" hilang (biasanya berpunca daripada fail lama Adafruit_GFX_Library v2.0.0 yang tidak serasi).\nCadangan: Klik "Build Recovery & Cuba Semula" untuk memulihkan Adafruit_GFX_Library@1.12.1 dan membersihkan cache binaan.`
+      );
+    } else {
+      translatedNotices.push(
+        `[Library / Header Hilang] Fail header "${missingHeaderMatch[1]}" tidak ditemui.\nCadangan: Pasang library berkaitan dalam Pengurus Library (.ZIP / Tersuai) atau semak ejaan #include.`
+      );
+    }
   }
 
   if (/access is denied|permission denied|could not open port|port.*busy|cannot configure port/i.test(joined)) {
@@ -1493,7 +1629,7 @@ function formatReadableArduinoCliStderr(rawStderr, { fqbn, port, missingCore } =
     );
   }
 
-  const filteredDetail = lines.slice(-24).join('\n');
+  const filteredDetail = effectiveLines.slice(-24).join('\n');
   if (translatedNotices.length === 0) {
     return filteredDetail;
   }
@@ -1817,9 +1953,20 @@ async function compileOrUploadWithArduinoCli({ fqbn, sketchName, files, port, do
   }
 
   let staleWiped = false;
-  if (!proc.ok && /['"]?arch['"]?\s+folder is no longer supported/i.test(String(proc.stderr || ''))) {
-    onProgress?.("Mengesan folder 'arch' lama dalam library — membaiki automatik & mengompil semula...");
+  if (
+    !proc.ok &&
+    (/['"]?arch['"]?\s+folder is no longer supported/i.test(String(proc.stderr || '')) ||
+      /fatal error:\s*arch\/[^:\n]+:\s*No such file or directory/i.test(String(proc.stderr || '')))
+  ) {
+    onProgress?.("Mengesan struktur library 'arch' rosak — membaiki automatik & mengompil semula...");
     sanitizeAllLibraryRoots({ extraDirs: [libsDir], dataDir });
+    repairBrokenArchLibrariesInDir(libsDir, { onProgress });
+    if (/Adafruit_GFX/i.test(String(proc.stderr || '')) && isBrokenArchIncludeLibrary(path.join(libsDir, 'Adafruit_GFX_Library'))) {
+      onProgress?.('Memasang semula Adafruit GFX Library@1.12.1 yang stabil...');
+      await runExecFile(bin, ['lib', 'install', 'Adafruit GFX Library@1.12.1', '--no-deps'], { timeout: 120000, env });
+      syncUserCliLibsIntoSharedDir(env.ARDUINO_DIRECTORIES_USER, getArduinoSimLibrariesDir());
+      repairBrokenArchLibrariesInDir(libsDir, { onProgress });
+    }
     compiledArtifactCache.clear();
     const buildLibsDir = path.join(buildDir, 'libraries');
     if (fs.existsSync(buildLibsDir)) {
@@ -2262,9 +2409,25 @@ function registerIpcHandlers() {
         .replace(/[^a-zA-Z0-9_-]/g, '_')
         .replace(/^_+|_+$/g, '') || 'CustomLib';
     const libDir = path.join(libsDir, rawSlug);
-    fs.mkdirSync(libDir, { recursive: true });
     const lib = payload?.lib || {};
     const files = Array.isArray(lib.files) ? lib.files : [];
+    const hasSrcFiles = files.some((f) => /^src\//i.test(String(f.name || '').replace(/\\/g, '/')));
+    const isFullReplace =
+      files.length > 1 || files.some((f) => /^library\.properties$/i.test(String(f.name || '')));
+    if (isFullReplace && fs.existsSync(libDir)) {
+      try {
+        for (const ent of fs.readdirSync(libDir, { withFileTypes: true })) {
+          if (ent.isDirectory() && /^(src|arch|legacy_arch)$/i.test(ent.name)) {
+            fs.rmSync(path.join(libDir, ent.name), { recursive: true, force: true });
+          } else if (ent.isFile() && /\.(h|hpp|cpp|c)$/i.test(ent.name)) {
+            fs.rmSync(path.join(libDir, ent.name), { force: true });
+          }
+        }
+      } catch {
+        // ignore stale cleanup failure
+      }
+    }
+    fs.mkdirSync(libDir, { recursive: true });
     for (const f of files) {
       let relParts = String(f.name || 'lib.h')
         .replace(/\\/g, '/')
@@ -2272,9 +2435,12 @@ function registerIpcHandlers() {
         .map((p) => p.trim())
         .filter((p) => p && p !== '.' && p !== '..');
       if (relParts.length === 0) continue;
-      // Never write a top-level 'arch' subfolder inside a library (arduino-cli rejects legacy 'arch' folders)
+      // Never write a top-level 'arch' subfolder inside a library (arduino-cli rejects legacy 'arch' folders),
+      // while preserving valid Arduino 1.5 'src/arch/...' headers when present.
       if (/^arch$/i.test(relParts[0])) {
-        relParts = ['extras', 'legacy_arch', ...relParts.slice(1)];
+        relParts = hasSrcFiles
+          ? ['src', ...relParts]
+          : ['extras', 'legacy_arch', ...relParts.slice(1)];
       }
       const destPath = path.join(libDir, ...relParts);
       fs.mkdirSync(path.dirname(destPath), { recursive: true });
@@ -2295,6 +2461,7 @@ function registerIpcHandlers() {
       fs.writeFileSync(path.join(libDir, 'library.properties'), props, 'utf8');
     }
     sanitizeLegacyArchFoldersInDir(libsDir);
+    repairBrokenArchLibrariesInDir(libsDir);
     const metaToSave = { ...lib, folderPath: libDir };
     fs.writeFileSync(
       path.join(libDir, '.arduinosim.lib.json'),
@@ -2461,7 +2628,7 @@ function registerIpcHandlers() {
     const installTask = (async () => {
       // Pastikan config arduino-cli mempunyai URL board ESP32/ESP8266/RP2040
       const dataDir = await resolveArduinoCliDataDir({ requireWrite: true, onProgress: broadcastProgress });
-      const env = await buildArduinoCliEnv(dataDir);
+      const env = await buildArduinoCliEnv(dataDir, { includeAllBoardUrls: true });
       await runExecFile(bin, ['config', 'init'], { timeout: 10000, env });
       await runExecFile(
         bin,
@@ -2509,7 +2676,7 @@ function registerIpcHandlers() {
     const bin = await resolveArduinoCliBinary();
     if (!bin) return { success: false, stderr: 'arduino-cli tidak ditemui pada PC ini.' };
     const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
-    const env = await buildArduinoCliEnv(dataDir);
+    const env = await buildArduinoCliEnv(dataDir, { includeAllBoardUrls: true });
     await runExecFile(bin, ['config', 'init'], { timeout: 10000, env });
     await runExecFile(
       bin,
@@ -2528,7 +2695,7 @@ function registerIpcHandlers() {
     const bin = await resolveArduinoCliBinary();
     if (!bin) return { success: false, installed: [], available: [] };
     const dataDir = await resolveArduinoCliDataDir({ requireWrite: false });
-    const env = await buildArduinoCliEnv(dataDir);
+    const env = await buildArduinoCliEnv(dataDir, { includeAllBoardUrls: true });
     const [listRes, searchRes] = await Promise.all([
       runExecFile(bin, ['core', 'list', '--format', 'json'], { timeout: 15000, env }),
       runExecFile(bin, ['core', 'search', '--additional-urls', ADDITIONAL_BOARD_URLS, '--format', 'json'], { timeout: 20000, env }),
@@ -2558,7 +2725,7 @@ function registerIpcHandlers() {
       return { success: false, stderr: `ID core tidak sah: ${cleanCore}` };
     }
     const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
-    const env = await buildArduinoCliEnv(dataDir);
+    const env = await buildArduinoCliEnv(dataDir, { includeAllBoardUrls: true });
     const res = await runExecFile(
       bin,
       ['core', 'upgrade', cleanCore, '--additional-urls', ADDITIONAL_BOARD_URLS],
@@ -2615,8 +2782,12 @@ function registerIpcHandlers() {
     const bin = await resolveArduinoCliBinary();
     if (!bin) return { success: false, stderr: 'arduino-cli tidak ditemui.' };
     const name = String(payload?.name || '').trim();
-    const version = String(payload?.version || '').trim();
+    let version = String(payload?.version || '').trim();
     if (!name) return { success: false, stderr: 'Nama library diperlukan.' };
+    // Keep Adafruit GFX Library on 1.12.1 unless explicitly requested otherwise, avoiding v2.0.0 src/arch conflicts
+    if (/^Adafruit[\s_]+GFX[\s_]+Library$/i.test(name) && (!version || /^2\./.test(version))) {
+      version = '1.12.1';
+    }
     const target = version ? `${name}@${version}` : name;
     const dataDir = await resolveArduinoCliDataDir({ requireWrite: true });
     const env = await buildArduinoCliEnv(dataDir);
@@ -2636,7 +2807,13 @@ function registerIpcHandlers() {
     const args = ['lib', 'upgrade'];
     if (name && String(name).trim()) args.push(String(name).trim());
     const res = await runExecFile(bin, args, { timeout: 300000, env });
-    syncUserCliLibsIntoSharedDir(env.ARDUINO_DIRECTORIES_USER, getArduinoSimLibrariesDir());
+    const sharedDir = getArduinoSimLibrariesDir();
+    syncUserCliLibsIntoSharedDir(env.ARDUINO_DIRECTORIES_USER, sharedDir);
+    const gfxDir = path.join(sharedDir, 'Adafruit_GFX_Library');
+    if (fs.existsSync(path.join(gfxDir, 'src', 'arch')) || isBrokenArchIncludeLibrary(gfxDir)) {
+      await runExecFile(bin, ['lib', 'install', 'Adafruit GFX Library@1.12.1', '--no-deps'], { timeout: 120000, env });
+      syncUserCliLibsIntoSharedDir(env.ARDUINO_DIRECTORIES_USER, sharedDir);
+    }
     compiledArtifactCache.clear();
     return { success: res.ok, stdout: res.stdout, stderr: res.stderr };
   });
@@ -2734,6 +2911,26 @@ function registerIpcHandlers() {
       doUpload: true,
       onProgress: makeCompileProgressSender(ev, payload?.fqbn),
     });
+  });
+
+  ipcMain.handle('serial:repair-libraries', async () => {
+    const dataDir = await resolveArduinoCliDataDir({ requireWrite: false });
+    const libsDir = getArduinoSimLibrariesDir();
+    const fixedSanitize = sanitizeAllLibraryRoots({ extraDirs: [libsDir], dataDir });
+    const fixedArch = repairBrokenArchLibrariesInDir(libsDir);
+    const bin = await resolveArduinoCliBinary();
+    if (bin && isBrokenArchIncludeLibrary(path.join(libsDir, 'Adafruit_GFX_Library'))) {
+      const env = await buildArduinoCliEnv(dataDir);
+      await runExecFile(bin, ['lib', 'install', 'Adafruit GFX Library@1.12.1', '--no-deps'], { timeout: 120000, env });
+      syncUserCliLibsIntoSharedDir(env.ARDUINO_DIRECTORIES_USER, libsDir);
+      repairBrokenArchLibrariesInDir(libsDir);
+    }
+    compiledArtifactCache.clear();
+    return {
+      ok: true,
+      repairedCount: fixedSanitize + fixedArch,
+      message: 'Library & indeks board disemak dan dibaiki.',
+    };
   });
 
   ipcMain.handle('serial:clear-build-cache', async () => {

@@ -105,6 +105,7 @@ import {
   pickBestUsbPortForBoard,
   pingArduinoBridge,
   readBoardMemoryWebSerial,
+  repairLibrariesViaElectron,
   requestAndRegisterUsbSerialPort,
   requestUsbSerialPort,
   runUsbDriverActionViaElectron,
@@ -7336,7 +7337,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!resp.success && resp.stderr) {
             const firstDiag = diagnoseBuildOrUploadFailure(resp.stderr, { stage: 'COMPILE', fqbn: selectedBoard.fqbn });
             if (firstDiag.code === 'CORRUPT_CACHE' && (await hasNativeElectronCli())) {
-              pushRecoveryLog('RECOVERY', 'WARN', 'Cache binaan rosak dikesan — membersih & mencuba compile semula.');
+              pushRecoveryLog('RECOVERY', 'WARN', 'Cache binaan / struktur library rosak dikesan — membaiki & mencuba compile semula.');
+              await repairLibrariesViaElectron();
               await clearBuildCacheViaElectron();
               const cleanRetry = await compileViaNativeOrBridge(
                 cur.hardware.bridgeUrl,
@@ -8001,6 +8003,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clearBuildCache: async () => {
         const isMs = stateRef.current.lang === 'ms';
         try {
+          await repairLibrariesViaElectron();
           const res = await clearBuildCacheViaElectron();
           verifyCacheRef.current = {
             boardId: '',
@@ -8410,6 +8413,32 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             libraries: stateRef.current.libraries,
             registryEntries: registryEntriesRef.current,
             lang: stateRef.current.lang,
+            onInstallHeaderOrDep: async ({ missingHeader, libName }) => {
+              const latestLibs = stateRef.current.libraries;
+              const match = missingHeader
+                ? findLibraryForHeader(missingHeader, latestLibs)
+                : latestLibs.find((l) => l.name.toLowerCase() === (libName || '').toLowerCase());
+              if (match) {
+                const updated = latestLibs.map((l) =>
+                  l.id === match.id ? { ...l, installed: true } : l
+                );
+                setState((s) => ({ ...s, libraries: updated }));
+                await resolveDependenciesForLib(match);
+                return { installedName: match.name, updatedLibraries: stateRef.current.libraries };
+              }
+              const regMatch = registryEntriesRef.current.find(
+                (r) =>
+                  (missingHeader && r.headers.some((h) => matchesLibraryHeader([h], missingHeader))) ||
+                  (libName && r.name.toLowerCase() === libName.toLowerCase())
+              );
+              if (regMatch) {
+                const installRes = await installRegistryEntryInternal(regMatch);
+                if (installRes.ok) {
+                  return { installedName: regMatch.name, updatedLibraries: stateRef.current.libraries };
+                }
+              }
+              return { installedName: null, updatedLibraries: stateRef.current.libraries };
+            },
           });
           if (latest.backup) {
             setCodeBackups((prev) => [latest.backup!, ...prev].slice(0, 5));
@@ -8429,7 +8458,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }));
         }
 
-        // Always clear stale compile cache before retry
+        // Always repair broken library layouts & clear stale compile cache before retry
+        await repairLibrariesViaElectron();
         await clearBuildCacheViaElectron();
         verifyCacheRef.current = {
           boardId: '',
@@ -8490,25 +8520,99 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return;
         }
 
-        // Compile retry
+        // Compile retry (re-run native arduino-cli compile if Hardware Upload dialog / CLI is active)
         const verifyRes = verifyCode();
+        if (!verifyRes.success) {
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              verifySnapshot: `${verifyRes.errors.length} error(s)`,
+              progress: { phase: 'ERROR', pct: 0, message: verifyRes.errors[0]?.message || 'Semak gagal.' },
+            },
+          }));
+          pushRecoveryLog('COMPILE', 'ERROR', `Build Recovery mendapati ralat baki: ${verifyRes.errors[0]?.message || ''}`);
+          return;
+        }
+
+        const curAfterVerify = stateRef.current;
+        const nativeOrBridgeActive =
+          curAfterVerify.showHardwareUpload &&
+          ((await hasNativeElectronCli()) || Boolean(curAfterVerify.hardware.bridgeOnline));
+
+        if (nativeOrBridgeActive) {
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              isBusy: true,
+              verifySnapshot: `OK (${verifyRes.flashBytes} B)`,
+              progress: {
+                phase: 'CONNECTING',
+                pct: 35,
+                message: `Build Recovery: Mengompil semula ${selectedBoard.name} (${selectedBoard.fqbn})...`,
+              },
+              logs: [...s.hardware.logs, `[Build Recovery] Library & cache dibersihkan. Mengompil semula...`],
+            },
+          }));
+          try {
+            const { resp, via } = await compileViaNativeOrBridge(
+              curAfterVerify.hardware.bridgeUrl,
+              selectedBoard,
+              curAfterVerify.files,
+              curAfterVerify.sketchName
+            );
+            if (!resp.success) {
+              throw new Error(resp.stderr || 'Compile semula gagal.');
+            }
+            const hex = resp.hex ?? null;
+            const bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
+            const fname = resp.fileName || (bin ? `${selectedBoard.id}.bin` : `${selectedBoard.id}.hex`);
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                isBusy: false,
+                missingCore: null,
+                compiledHex: hex,
+                compiledBin: bin,
+                espFlashOffset: resp.binOffset ?? s.hardware.espFlashOffset,
+                customFileName: fname,
+                progress: {
+                  phase: 'DONE',
+                  pct: 100,
+                  message: `Build Recovery berjaya (${via}): ${fname}`,
+                },
+                logs: [...s.hardware.logs, `[Build Recovery OK] ${fname} sedia dimuat naik.`],
+              },
+            }));
+            pushRecoveryLog('COMPILE', 'FIXED', `Build Recovery + Compile berjaya (${fname}).`);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            setLastFailureDiagnosis(diagnoseBuildOrUploadFailure(msg, { stage: 'COMPILE', fqbn: selectedBoard.fqbn }));
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                isBusy: false,
+                progress: { phase: 'ERROR', pct: 0, message: msg },
+                logs: [...s.hardware.logs, `[Build Recovery ERR] ${msg}`],
+              },
+            }));
+            pushRecoveryLog('COMPILE', 'ERROR', msg);
+          }
+          return;
+        }
+
         setState((s) => ({
           ...s,
           hardware: {
             ...s.hardware,
-            verifySnapshot: verifyRes.success ? `OK (${verifyRes.flashBytes} B)` : `${verifyRes.errors.length} error(s)`,
-            progress: verifyRes.success
-              ? { phase: 'DONE', pct: 100, message: `Build Recovery: Cache dibersih & kompilasi berjaya (${verifyRes.flashBytes} B).` }
-              : { phase: 'ERROR', pct: 0, message: verifyRes.errors[0]?.message || 'Semak gagal.' },
+            verifySnapshot: `OK (${verifyRes.flashBytes} B)`,
+            progress: { phase: 'DONE', pct: 100, message: `Build Recovery: Cache dibersih & kompilasi berjaya (${verifyRes.flashBytes} B).` },
           },
         }));
-        pushRecoveryLog(
-          'COMPILE',
-          verifyRes.success ? 'FIXED' : 'ERROR',
-          verifyRes.success
-            ? `Build Recovery berjaya (${verifyRes.flashBytes} B).`
-            : `Build Recovery mendapati ralat baki: ${verifyRes.errors[0]?.message || ''}`
-        );
+        pushRecoveryLog('COMPILE', 'FIXED', `Build Recovery berjaya (${verifyRes.flashBytes} B).`);
       },
 
       clearFailureDiagnosis: () => setLastFailureDiagnosis(null),

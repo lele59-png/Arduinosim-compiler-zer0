@@ -1055,6 +1055,10 @@ export async function parseLibraryZip(file: File): Promise<ArduinoLibrary> {
   let propsText: string | null = null;
   let licenseText: string | null = null;
 
+  const hasLibraryProperties = normalized.some((it) => /^library\.properties$/i.test(it.rel));
+  const hasSrcCodeFiles = normalized.some((it) => /^src\/.+\.(h|hpp|cpp|c)$/i.test(it.rel));
+  const preserveSrcLayout = hasLibraryProperties && hasSrcCodeFiles;
+
   for (const item of normalized) {
     const rel = item.rel;
     if (!rel) continue;
@@ -1079,7 +1083,7 @@ export async function parseLibraryZip(file: File): Promise<ArduinoLibrary> {
     const base = rel.split('/').pop() ?? rel;
     if (/\.(h|hpp|cpp|c)$/i.test(base)) {
       const content = await item.contentPromise();
-      let cleanedRel = rel.replace(/^src\//i, '');
+      let cleanedRel = preserveSrcLayout ? rel : rel.replace(/^src\//i, '');
       // Prevent creating an unsupported top-level 'arch/' folder required to be absent by arduino-cli
       if (/^arch\//i.test(cleanedRel)) {
         const avrMatch = /^arch\/avr\/(.+)$/i.exec(cleanedRel);
@@ -1095,7 +1099,10 @@ export async function parseLibraryZip(file: File): Promise<ArduinoLibrary> {
         extractedFiles.push({ name: cleanedRel, content });
       }
       if (/\.(h|hpp)$/i.test(base)) {
-        headerCandidates.push(cleanedRel);
+        const publicHeader = cleanedRel.replace(/^src\//i, '');
+        if (!/^arch\//i.test(publicHeader)) {
+          headerCandidates.push(publicHeader);
+        }
       }
     } else if (/^library\.properties$/i.test(base)) {
       propsText = (await item.contentPromise()).replace(/\r\n/g, '\n');

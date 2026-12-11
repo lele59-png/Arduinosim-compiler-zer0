@@ -100,6 +100,7 @@ export interface ElectronSerialBridge {
     files: Array<{ name: string; content: string }>;
   }) => Promise<RemoteCompileResponse>;
   selectPortPreference?: (portIdOrLabel: string) => Promise<boolean | { ok: boolean }>;
+  repairLibraries?: () => Promise<{ ok: boolean; repairedCount?: number; message?: string }>;
   clearBuildCache?: () => Promise<{ ok: boolean; clearedPath?: string; message?: string }>;
   installUsbDriver?: (payload: {
     mode: 'auto' | 'pick_file' | 'open_devmgmt' | 'open_download';
@@ -1431,6 +1432,18 @@ export async function runUsbDriverActionViaElectron(
     };
   }
   return es.installUsbDriver({ mode, hint });
+}
+
+export async function repairLibrariesViaElectron(): Promise<{
+  ok: boolean;
+  repairedCount?: number;
+  message?: string;
+}> {
+  const es = getElectronSerial();
+  if (!es?.repairLibraries) {
+    return { ok: true, repairedCount: 0 };
+  }
+  return es.repairLibraries();
 }
 
 export async function clearBuildCacheViaElectron(): Promise<{

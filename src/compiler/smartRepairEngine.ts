@@ -678,6 +678,20 @@ export function diagnoseBuildOrUploadFailure(
 
   const hdrMatch = msg.match(/fatal error:\s*([^:\n]+\.(?:h|hpp)):/i) || msg.match(/Header ['"]([^'"]+)['"]/i);
   if (hdrMatch) {
+    if (/^arch\//i.test(hdrMatch[1])) {
+      return {
+        code: 'CORRUPT_CACHE',
+        stage: 'COMPILE',
+        titleMs: `Struktur Library Rosak ('${hdrMatch[1]}')`,
+        titleEn: `Broken Library Structure ('${hdrMatch[1]}')`,
+        rootCauseMs: `Fail ${hdrMatch[1]} hilang daripada library (selalunya fail sisa Adafruit_GFX_Library v2.0.0 yang rosak). Klik "Build Recovery & Cuba Semula" untuk memulihkan versi stabil 1.12.1.`,
+        rootCauseEn: `Header ${hdrMatch[1]} is missing from the library folder (often caused by corrupted Adafruit_GFX_Library v2.0.0 files). Click "Build Recovery & Retry" to restore stable 1.12.1.`,
+        recoveryAction: 'CLEAR_CACHE_RETRY',
+        recoveryLabelMs: 'Pulihkan Library & Compile Semula',
+        recoveryLabelEn: 'Repair Library & Rebuild',
+        missingHeader: hdrMatch[1],
+      };
+    }
     return {
       code: 'MISSING_HEADER',
       stage: 'COMPILE',
