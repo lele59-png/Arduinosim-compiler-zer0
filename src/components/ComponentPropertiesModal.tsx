@@ -418,7 +418,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
               <div className="font-semibold text-slate-800 dark:text-slate-200">
                 {isMs ? 'Warna LED & Voltan Hadapan' : 'LED Color & Forward Voltage'}
               </div>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                 {LED_COLOR_PRESETS.map((preset) => {
                   const active = ledColor.toLowerCase() === preset.hex.toLowerCase();
                   return (
@@ -497,7 +497,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
               <div className="font-semibold text-slate-800 dark:text-slate-200">
                 {isMs ? 'Konfigurasi Pin Sepunya RGB LED' : 'RGB LED Pin Configuration'}
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {[
                   {
                     cathode: true,
@@ -518,7 +518,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                       onClick={() =>
                         updateComponentParams(comp.instanceId, { commonCathode: opt.cathode })
                       }
-                      className={`py-2 px-3 rounded-md border font-semibold cursor-pointer ${
+                      className={`py-2 px-3 rounded-md border font-semibold text-center leading-tight cursor-pointer ${
                         active
                           ? 'bg-teal-600 border-teal-500 text-white'
                           : 'border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-teal-500'
@@ -775,7 +775,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                   />
                 </label>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {[
                   { pol: true, labelEn: 'Polarized (Electrolytic)', labelMs: 'Berkutub (Elektrolit)' },
                   { pol: false, labelEn: 'Non-Polarized (Ceramic)', labelMs: 'Tidak Berkutub (Seramik)' },
@@ -786,7 +786,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                       key={String(opt.pol)}
                       type="button"
                       onClick={() => updateComponentParams(comp.instanceId, { polarized: opt.pol })}
-                      className={`py-1.5 px-2 rounded-md border text-[11px] font-medium cursor-pointer ${
+                      className={`py-1.5 px-2 rounded-md border text-[11px] font-medium text-center leading-tight cursor-pointer ${
                         active
                           ? 'bg-teal-600 border-teal-500 text-white font-semibold'
                           : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)]'
@@ -966,7 +966,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                 {isMs ? 'Kekutuban Isyarat' : 'Trigger Polarity'}
               </div>
               {model === 'pushbutton' ? (
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {[
                     { val: true, labelEn: 'Active Low (Pull-Up)', labelMs: 'Aktif Rendah (Pull-Up)' },
                     { val: false, labelEn: 'Active High (Pull-Down)', labelMs: 'Aktif Tinggi (Pull-Down)' },
@@ -977,7 +977,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                         key={String(opt.val)}
                         type="button"
                         onClick={() => updateComponentParams(comp.instanceId, { activeLow: opt.val })}
-                        className={`py-1.5 px-2 rounded-md border text-[11px] font-medium cursor-pointer ${
+                        className={`py-1.5 px-2 rounded-md border text-[11px] font-medium text-center leading-tight cursor-pointer ${
                           active
                             ? 'bg-teal-600 border-teal-500 text-white font-semibold'
                             : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)]'
@@ -989,7 +989,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                   })}
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {[
                     { val: true, labelEn: 'Active High', labelMs: 'Aktif Tinggi' },
                     { val: false, labelEn: 'Active Low', labelMs: 'Aktif Rendah' },
@@ -1000,7 +1000,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                         key={String(opt.val)}
                         type="button"
                         onClick={() => updateComponentParams(comp.instanceId, { activeHigh: opt.val })}
-                        className={`py-1.5 px-2 rounded-md border text-[11px] font-medium cursor-pointer ${
+                        className={`py-1.5 px-2 rounded-md border text-[11px] font-medium text-center leading-tight cursor-pointer ${
                           active
                             ? 'bg-teal-600 border-teal-500 text-white font-semibold'
                             : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)]'
@@ -1062,7 +1062,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
               <div className="font-semibold text-slate-800 dark:text-slate-200">
                 {isMs ? 'Saluran Suis DIP (1–4)' : 'DIP Switch Channels (1–4)'}
               </div>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {[0, 1, 2, 3].map((idx) => {
                   const dips = comp.runtimeState.dipStates ?? [false, false, false, false];
                   const active = Boolean(dips[idx]);
@@ -1235,7 +1235,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
               <div className="font-semibold text-slate-800 dark:text-slate-200">
                 {isMs ? 'Mod & Frekuensi Buzzer' : 'Buzzer Type & Frequency'}
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {[
                   { activeVal: true, labelEn: 'Active (Self-Tone)', labelMs: 'Aktif (Nada Terbina)' },
                   { activeVal: false, labelEn: 'Passive (PWM / tone)', labelMs: 'Pasif (PWM / tone)' },
@@ -1246,7 +1246,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                       key={String(opt.activeVal)}
                       type="button"
                       onClick={() => updateComponentParams(comp.instanceId, { active: opt.activeVal })}
-                      className={`py-1.5 px-2 rounded-md border text-[11px] font-medium cursor-pointer ${
+                      className={`py-1.5 px-2 rounded-md border text-[11px] font-medium text-center leading-tight cursor-pointer ${
                         isActive
                           ? 'bg-teal-600 border-teal-500 text-white font-semibold'
                           : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)]'
@@ -1967,7 +1967,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
               <div className="font-semibold text-slate-800 dark:text-slate-200">
                 {isMs ? 'Jenis 7-Segmen' : '7-Segment Common Pin'}
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {[
                   { cathode: true, labelEn: 'Common Cathode (−)', labelMs: 'Katod Sepunya (−)' },
                   { cathode: false, labelEn: 'Common Anode (+)', labelMs: 'Anod Sepunya (+)' },
@@ -1980,7 +1980,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                       onClick={() =>
                         updateComponentParams(comp.instanceId, { commonCathode: opt.cathode })
                       }
-                      className={`py-1.5 px-2 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                      className={`py-1.5 px-2 rounded-md border text-[11px] font-semibold text-center leading-tight cursor-pointer ${
                         active
                           ? 'bg-teal-600 border-teal-500 text-white'
                           : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)]'
@@ -2070,7 +2070,7 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-4 gap-1.5 font-mono-code text-[10.5px]">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 font-mono-code text-[10.5px]">
               <div className="p-1.5 rounded bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]">
                 <div className="text-slate-400">Vdrop</div>
                 <div className="font-bold">{comp.runtimeState.voltageDrop.toFixed(2)}V</div>

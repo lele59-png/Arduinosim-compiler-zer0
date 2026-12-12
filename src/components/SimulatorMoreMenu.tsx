@@ -222,7 +222,7 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({
             <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
               {isMs ? 'Warna Breadboard' : 'Breadboard Color'}
             </div>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
               {BREADBOARD_COLOR_OPTIONS.map((opt) => {
                 const active = state.breadboardColor === opt.id;
                 return (
@@ -230,17 +230,17 @@ export const SimulatorMoreMenu: React.FC<SimulatorMoreMenuProps> = ({
                     key={opt.id}
                     type="button"
                     onClick={() => setBreadboardColor(opt.id)}
-                    className={`py-1 px-1.5 rounded-md border text-[10.5px] font-medium flex flex-col items-center gap-1 cursor-pointer transition-colors ${
+                    className={`py-1.5 px-2 rounded-md border text-[11px] font-medium flex items-center justify-center gap-1.5 text-center leading-tight cursor-pointer transition-colors ${
                       active
                         ? 'border-teal-500 bg-teal-500/15 text-teal-600 dark:text-teal-300 font-semibold'
                         : 'border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-slate-400'
                     }`}
                   >
                     <span
-                      className="w-4 h-4 rounded-full border border-slate-500/40 shrink-0"
+                      className="w-3.5 h-3.5 rounded-full border border-slate-500/40 shrink-0"
                       style={{ backgroundColor: opt.swatchHex }}
                     />
-                    <span className="truncate">{isMs ? opt.labelMs : opt.labelEn}</span>
+                    <span>{isMs ? opt.labelMs : opt.labelEn}</span>
                   </button>
                 );
               })}

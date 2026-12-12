@@ -602,8 +602,9 @@ function offsetToLineCol(code: string, offset: number): { line: number; col: num
 }
 
 /**
- * Finds the matching pair for any bracket (, ), {, }, [, ] immediately adjacent to cursorPos
- * (checks code[cursorPos] then code[cursorPos - 1]), ignoring brackets inside strings/comments.
+ * Finds the matching pair for any bracket (, ), {, }, [, ] either immediately adjacent to cursorPos
+ * (checks code[cursorPos] then code[cursorPos - 1]) OR the innermost enclosing pair containing cursorPos,
+ * ignoring brackets inside strings/comments.
  */
 export function findMatchingBracket(
   code: string,
@@ -614,15 +615,12 @@ export function findMatchingBracket(
   const isBracketChar = (ch: string | undefined): ch is string =>
     Boolean(ch && (ch === '(' || ch === ')' || ch === '{' || ch === '}' || ch === '[' || ch === ']'));
 
-  if (!isBracketChar(code[pos]) && !(pos > 0 && isBracketChar(code[pos - 1]))) {
-    return null;
-  }
-
   const pairOpenToClose: Record<string, string> = { '(': ')', '{': '}', '[': ']' };
   const pairCloseToOpen: Record<string, string> = { ')': '(', '}': '{', ']': '[' };
 
   const stack: Array<{ offset: number; ch: string }> = [];
   const matches = new Map<number, number>();
+  const matchedPairs: Array<{ open: number; close: number }> = [];
   const codeBrackets = new Set<number>();
 
   let inDouble = false;
@@ -700,6 +698,7 @@ export function findMatchingBracket(
           stack.splice(s);
           matches.set(openItem.offset, i);
           matches.set(i, openItem.offset);
+          matchedPairs.push({ open: openItem.offset, close: i });
           break;
         }
       }
@@ -711,6 +710,30 @@ export function findMatchingBracket(
     targetOffset = pos;
   } else if (pos > 0 && isBracketChar(code[pos - 1]) && codeBrackets.has(pos - 1)) {
     targetOffset = pos - 1;
+  } else {
+    // Find innermost enclosing matched bracket pair when cursor is anywhere inside (...), {...}, [...]
+    let bestPair: { open: number; close: number } | null = null;
+    for (const pair of matchedPairs) {
+      if (pair.open < pos && pos <= pair.close) {
+        if (
+          !bestPair ||
+          pair.close - pair.open < bestPair.close - bestPair.open
+        ) {
+          bestPair = pair;
+        }
+      }
+    }
+    if (bestPair) {
+      targetOffset = bestPair.open;
+    } else if (stack.length > 0) {
+      // Unclosed opener enclosing cursor
+      for (let s = stack.length - 1; s >= 0; s--) {
+        if (stack[s].offset < pos) {
+          targetOffset = stack[s].offset;
+          break;
+        }
+      }
+    }
   }
 
   if (targetOffset === null) return null;

@@ -310,7 +310,7 @@ export const ManagersSheet: React.FC = () => {
                     key={fam}
                     type="button"
                     onClick={() => setBoardFamily(fam)}
-                    className={`h-8 px-2.5 rounded-lg text-xs font-mono-code cursor-pointer ${
+                    className={`min-h-8 py-1 px-2.5 rounded-lg text-xs font-mono-code whitespace-nowrap cursor-pointer ${
                       boardFamily === fam
                         ? 'bg-teal-600 text-white font-semibold'
                         : 'bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]'
@@ -354,7 +354,7 @@ export const ManagersSheet: React.FC = () => {
                     type="button"
                     disabled={registryBusy}
                     onClick={() => void refreshBoardPackageIndex()}
-                    className="h-7 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                    className="min-h-7 py-1 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer shrink-0"
                   >
                     <RefreshCw className={`w-3 h-3 ${registryBusy ? 'animate-spin' : ''}`} />
                     <span>{isMs ? 'Kemas Kini Indeks' : 'Update Index'}</span>
@@ -425,7 +425,7 @@ export const ManagersSheet: React.FC = () => {
                                     [pkg.id]: e.target.value,
                                   }))
                                 }
-                                className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-[11px] font-mono-code"
+                                className="min-h-7 py-0.5 px-2 max-w-full min-w-0 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-[11px] font-mono-code"
                               >
                                 {(pkg.availableVersions.length > 0
                                   ? pkg.availableVersions
@@ -436,13 +436,13 @@ export const ManagersSheet: React.FC = () => {
                                   </option>
                                 ))}
                               </select>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 {hasUpgrade && (
                                   <button
                                     type="button"
                                     disabled={registryBusy}
                                     onClick={() => void upgradeBoardPackage(pkg.id)}
-                                    className="h-7 px-2 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold cursor-pointer"
+                                    className="min-h-7 py-1 px-2 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                                   >
                                     {t.update} ({pkg.latestVersion})
                                   </button>
@@ -452,7 +452,7 @@ export const ManagersSheet: React.FC = () => {
                                     type="button"
                                     disabled={registryBusy}
                                     onClick={() => void removeBoardPackage(pkg.id)}
-                                    className="h-7 px-2.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 text-[11px] font-semibold cursor-pointer"
+                                    className="min-h-7 py-1 px-2.5 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                                   >
                                     {t.remove}
                                   </button>
@@ -461,7 +461,7 @@ export const ManagersSheet: React.FC = () => {
                                     type="button"
                                     disabled={registryBusy}
                                     onClick={() => void installBoardPackage(pkg.id, chosenVer)}
-                                    className="h-7 px-2.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold cursor-pointer"
+                                    className="min-h-7 py-1 px-2.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                                   >
                                     {t.install}
                                   </button>
@@ -537,7 +537,7 @@ export const ManagersSheet: React.FC = () => {
                               selectBoard(b.id);
                               setActiveModal(null);
                             }}
-                            className={`px-3 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                            className={`min-h-7 px-3 py-1 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                               active
                                 ? 'bg-teal-600 text-white'
                                 : 'bg-teal-500/15 text-teal-600 dark:text-teal-300 hover:bg-teal-500/25'
@@ -642,7 +642,7 @@ export const ManagersSheet: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => zipInputRef.current?.click()}
-                  className="h-9 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-9 py-1.5 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   <span>{t.uploadZip}</span>
@@ -650,7 +650,7 @@ export const ManagersSheet: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => libFilesInputRef.current?.click()}
-                  className="h-9 px-3 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-9 py-1.5 px-3 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Code2 className="w-3.5 h-3.5" />
                   <span>{isMs ? 'Import .h / .cpp' : 'Import .h / .cpp'}</span>
@@ -670,7 +670,7 @@ export const ManagersSheet: React.FC = () => {
                     }
                     setShowCustomLibForm((v) => !v);
                   }}
-                  className="h-9 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-9 py-1.5 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{isMs ? 'Buat Library Sendiri' : 'Create Custom Library'}</span>
@@ -823,7 +823,7 @@ export const ManagersSheet: React.FC = () => {
                         setShowCustomLibForm(false);
                         setEditingLibId(undefined);
                       }}
-                      className="h-8 px-3.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-8 py-1.5 px-3.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <Save className="w-3.5 h-3.5" />
                       <span>{isMs ? 'Simpan Library ke Folder' : 'Save Library to Folder'}</span>
@@ -861,7 +861,7 @@ export const ManagersSheet: React.FC = () => {
                       setLibMessage(`${t.zipInvalid} ${res.error}`);
                     }
                   }}
-                  className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-8 py-1.5 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   <span>{isMs ? 'Pasang URL / GitHub' : 'Install URL / GitHub'}</span>
@@ -870,7 +870,7 @@ export const ManagersSheet: React.FC = () => {
                   type="button"
                   disabled={registryBusy}
                   onClick={() => void refreshLibraryRegistryIndex()}
-                  className="h-8 px-3 rounded-lg border border-teal-500/40 bg-teal-500/10 hover:bg-teal-500/20 disabled:opacity-45 text-teal-600 dark:text-teal-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-8 py-1.5 px-3 rounded-lg border border-teal-500/40 bg-teal-500/10 hover:bg-teal-500/20 disabled:opacity-45 text-teal-600 dark:text-teal-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${registryBusy ? 'animate-spin' : ''}`} />
                   <span>
@@ -1569,7 +1569,7 @@ export const ManagersSheet: React.FC = () => {
                                   [entry.name]: e.target.value,
                                 }))
                               }
-                              className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-[11px] font-mono-code"
+                              className="min-h-7 py-0.5 px-2 max-w-full min-w-0 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-[11px] font-mono-code"
                             >
                               {entry.versions.map((v) => (
                                 <option key={v} value={v}>
@@ -1592,7 +1592,7 @@ export const ManagersSheet: React.FC = () => {
                                   );
                                 }
                               }}
-                              className={`h-7 px-3 rounded-md text-[11px] font-semibold cursor-pointer ${
+                              className={`min-h-7 py-1 px-3 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                                 localMatch?.installed
                                   ? 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-300'
                                   : 'bg-indigo-600 hover:bg-indigo-500 text-white'
@@ -1640,7 +1640,7 @@ export const ManagersSheet: React.FC = () => {
                       setNewProjectName('');
                       setActiveModal(null);
                     }}
-                    className="h-8 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    className="min-h-8 py-1.5 px-3 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>{t.newSketch}</span>
@@ -1651,7 +1651,7 @@ export const ManagersSheet: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => saveSimulatorToApk()}
-                    className="h-8 px-3 rounded-lg bg-teal-500/15 text-teal-600 dark:text-teal-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-8 py-1.5 px-3 rounded-lg bg-teal-500/15 text-teal-600 dark:text-teal-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     <Smartphone className="w-3.5 h-3.5" />
                     <span>{isMs ? 'Simpan di APK' : 'Save in APK'}</span>
@@ -1659,7 +1659,7 @@ export const ManagersSheet: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => saveSimulatorToStorageFolder()}
-                    className="h-8 px-3 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-8 py-1.5 px-3 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     <Folder className="w-3.5 h-3.5" />
                     <span>{isMs ? 'Simpan di Android/MicroControlSim' : 'Save in Android/MicroControlSim'}</span>
@@ -1667,7 +1667,7 @@ export const ManagersSheet: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void exportCurrentSketchZip()}
-                    className="h-8 px-3 rounded-lg bg-slate-200/70 dark:bg-slate-800/70 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-8 py-1.5 px-3 rounded-lg bg-slate-200/70 dark:bg-slate-800/70 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>{t.exportZip}</span>
@@ -1687,7 +1687,7 @@ export const ManagersSheet: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => sketchZipInputRef.current?.click()}
-                    className="h-8 px-3 rounded-lg bg-slate-200/70 dark:bg-slate-800/70 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-8 py-1.5 px-3 rounded-lg bg-slate-200/70 dark:bg-slate-800/70 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     <span>{t.importZip}</span>
@@ -1953,7 +1953,7 @@ export const ManagersSheet: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
                   <div className="text-xs font-semibold">{t.language}</div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {(
                       [
                         ['ms', 'Bahasa Melayu'],
@@ -1964,7 +1964,7 @@ export const ManagersSheet: React.FC = () => {
                         key={code}
                         type="button"
                         onClick={() => setLang(code)}
-                        className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        className={`flex-1 min-w-[110px] min-h-8 py-1.5 px-2 rounded-lg text-xs font-semibold text-center leading-tight cursor-pointer ${
                           state.lang === code
                             ? 'bg-teal-600 text-white'
                             : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
@@ -1978,7 +1978,7 @@ export const ManagersSheet: React.FC = () => {
 
                 <div className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2">
                   <div className="text-xs font-semibold">{t.theme}</div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {(
                       [
                         ['DARK', t.dark],
@@ -1990,7 +1990,7 @@ export const ManagersSheet: React.FC = () => {
                         key={mode}
                         type="button"
                         onClick={() => setTheme(mode)}
-                        className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                        className={`flex-1 min-w-[84px] min-h-8 py-1.5 px-2 rounded-lg text-xs font-semibold text-center leading-tight cursor-pointer ${
                           state.theme === mode
                             ? 'bg-teal-600 text-white'
                             : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
@@ -2030,7 +2030,7 @@ export const ManagersSheet: React.FC = () => {
                         key={mode}
                         type="button"
                         onClick={() => setLayoutMode(mode)}
-                        className={`flex-1 min-w-[96px] py-1.5 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                        className={`flex-1 min-w-[96px] min-h-8 py-1.5 px-2 rounded-lg text-xs font-semibold text-center leading-tight cursor-pointer ${
                           state.layoutMode === mode
                             ? 'bg-teal-600 text-white'
                             : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
@@ -2054,7 +2054,7 @@ export const ManagersSheet: React.FC = () => {
                           key={opt.id}
                           type="button"
                           onClick={() => setBreadboardColor(opt.id)}
-                          className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer border ${
+                          className={`min-h-8 py-1.5 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 text-center leading-tight cursor-pointer border ${
                             active
                               ? 'bg-teal-600 border-teal-500 text-white'
                               : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] hover:border-teal-500'

@@ -254,9 +254,9 @@ export const HardwareUploadDialog: React.FC = () => {
                   onClick={() => {
                     void scanUsbPorts(true).then(() => refreshHardwareDiagnostics());
                   }}
-                  className="h-7 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-sky-500 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                  className="min-h-7 py-1 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-sky-500 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
                 >
-                  <RefreshCw className="w-3 h-3 text-sky-500" />
+                  <RefreshCw className="w-3 h-3 text-sky-500 shrink-0" />
                   <span>{isMs ? 'Imbas' : 'Scan'}</span>
                 </button>
                 {hw.usbSupported && (
@@ -264,9 +264,9 @@ export const HardwareUploadDialog: React.FC = () => {
                     type="button"
                     disabled={hw.isBusy}
                     onClick={() => void refreshUsbDevices()}
-                    className="h-7 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    className="min-h-7 py-1 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
                   >
-                    <Plus className="w-3 h-3" />
+                    <Plus className="w-3 h-3 shrink-0" />
                     <span>{isMs ? 'Sambung Port USB' : 'Grant USB Port'}</span>
                   </button>
                 )}
@@ -489,12 +489,12 @@ export const HardwareUploadDialog: React.FC = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
               <button
                 type="button"
                 disabled={hw.isBusy}
                 onClick={runHardwareVerifyOnly}
-                className="h-10 px-3 rounded-xl bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] hover:border-emerald-500 font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-10 py-1.5 px-3 rounded-xl bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] hover:border-emerald-500 font-semibold flex items-center justify-center gap-1.5 text-center leading-tight cursor-pointer"
               >
                 <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
                 <span>{isMs ? '1. Semak' : '1. Verify'}</span>
@@ -504,7 +504,7 @@ export const HardwareUploadDialog: React.FC = () => {
                 type="button"
                 disabled={hw.isBusy}
                 onClick={() => void runHardwareCompileOnly()}
-                className="h-10 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-10 py-1.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white font-semibold flex items-center justify-center gap-1.5 text-center leading-tight cursor-pointer"
               >
                 <Wrench className="w-4 h-4 shrink-0" />
                 <span>{isMs ? '2. Compile' : '2. Compile'}</span>
@@ -514,7 +514,7 @@ export const HardwareUploadDialog: React.FC = () => {
                 type="button"
                 disabled={hw.isBusy}
                 onClick={() => void runHardwareUpload('normal')}
-                className="h-10 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-45 text-white font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-10 py-1.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-45 text-white font-semibold flex items-center justify-center gap-1.5 text-center leading-tight cursor-pointer"
               >
                 <Upload className="w-4 h-4 shrink-0" />
                 <span>{isMs ? '3. Upload' : '3. Upload'}</span>
@@ -524,7 +524,7 @@ export const HardwareUploadDialog: React.FC = () => {
                 type="button"
                 disabled={hw.isBusy}
                 onClick={() => void runVerifyCompileAndUpload()}
-                className="h-10 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-bold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                className="min-h-10 py-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-bold flex items-center justify-center gap-1.5 text-center leading-tight shadow-sm cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current shrink-0" />
                 <span>{isMs ? 'Semak + Compile + Upload' : 'Verify + Compile + Upload'}</span>
@@ -558,12 +558,14 @@ export const HardwareUploadDialog: React.FC = () => {
                       : 'Offline APK/Web compiler ready — Verify (1) & Compile (2) build .HEX/.BIN/.UF2 locally; use arduino-cli or Bridge for full desktop toolchain.'}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {hw.cliAvailable && (
                     <span
                       className={`px-2 py-0.5 rounded font-mono-code text-[10.5px] font-semibold ${
                         isRequiredCoreInstalled
                           ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                          : hw.installingCoreId === requiredCore
+                          ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
                           : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
                       }`}
                     >
@@ -571,6 +573,10 @@ export const HardwareUploadDialog: React.FC = () => {
                         ? isMs
                           ? `Core ${requiredCore}: Terpasang`
                           : `Core ${requiredCore}: Installed`
+                        : hw.installingCoreId === requiredCore
+                        ? isMs
+                          ? `Core ${requiredCore}: Sedang memasang...`
+                          : `Core ${requiredCore}: Installing...`
                         : isMs
                         ? `Core ${requiredCore}: Belum dipasang`
                         : `Core ${requiredCore}: Not installed`}
@@ -584,11 +590,15 @@ export const HardwareUploadDialog: React.FC = () => {
                   {hw.cliAvailable && (!isRequiredCoreInstalled || hw.missingCore) && (
                     <button
                       type="button"
-                      disabled={hw.isBusy}
+                      disabled={hw.isBusy || hw.installingCoreId === (hw.missingCore || requiredCore)}
                       onClick={() => void installMissingCore(hw.missingCore || requiredCore)}
-                      className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-[10.5px] cursor-pointer"
+                      className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-[10.5px] whitespace-nowrap cursor-pointer"
                     >
-                      {isMs
+                      {hw.installingCoreId === (hw.missingCore || requiredCore)
+                        ? isMs
+                          ? `Memasang ${hw.missingCore || requiredCore}...`
+                          : `Installing ${hw.missingCore || requiredCore}...`
+                        : isMs
                         ? `Pasang Core ${hw.missingCore || requiredCore}`
                         : `Install Core ${hw.missingCore || requiredCore}`}
                     </button>
@@ -596,11 +606,17 @@ export const HardwareUploadDialog: React.FC = () => {
                   {hw.cliAvailable && (!isEsp32CoreInstalled || hw.missingDriverHints.length > 0) && (
                     <button
                       type="button"
-                      disabled={hw.isBusy}
+                      disabled={hw.isBusy || hw.installingCoreId === 'esp32:esp32'}
                       onClick={() => void setupEsp32Ready()}
-                      className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold text-[10.5px] cursor-pointer"
+                      className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold text-[10.5px] whitespace-nowrap cursor-pointer"
                     >
-                      {isMs ? 'Pasang Sedia Pemacu + ESP32' : 'Pre-Install ESP32 + Driver'}
+                      {hw.installingCoreId === 'esp32:esp32'
+                        ? isMs
+                          ? 'Sedang Memasang ESP32...'
+                          : 'Installing ESP32...'
+                        : isMs
+                        ? 'Pasang Sedia Pemacu + ESP32'
+                        : 'Pre-Install ESP32 + Driver'}
                     </button>
                   )}
                   {!hw.cliAvailable && !hw.bridgeOnline && (

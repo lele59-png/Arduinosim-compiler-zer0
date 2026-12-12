@@ -647,7 +647,7 @@ export const IdeTopBar: React.FC = () => {
                     : 'Simulator zoom level'
                 }
                 aria-label={isMs ? 'Pilih tahap zum' : 'Select zoom level'}
-                className="h-6 px-1 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-mono-code font-semibold text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none focus:border-teal-500"
+                className="min-h-7 py-0.5 px-1.5 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-mono-code font-semibold text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none focus:border-teal-500"
               >
                 {!hasExact && <option value={String(displayZoomPct)}>{displayZoomPct}%</option>}
                 {presets.map((p) => (
@@ -684,7 +684,7 @@ export const IdeTopBar: React.FC = () => {
         type="button"
         onClick={() => verifyCode()}
         title={`${t.verify} (Ctrl+R)`}
-        className={`h-8 px-2.5 rounded-lg text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer border ${
+        className={`min-h-8 py-1 px-2.5 rounded-lg text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer border ${
           state.compileResult?.success
             ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-500'
             : 'bg-slate-200/70 dark:bg-slate-800/80 border-transparent hover:border-teal-500/40'
@@ -704,7 +704,7 @@ export const IdeTopBar: React.FC = () => {
             ? 'Padam folder build-cache dan bersihkan cache kompilasi'
             : 'Delete build-cache folder and clear build cache'
         }
-        className="h-8 px-2.5 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-rose-500/15 hover:text-rose-500 dark:hover:text-rose-300 border border-transparent hover:border-rose-500/35 disabled:opacity-50 text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+        className="min-h-8 py-1 px-2.5 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-rose-500/15 hover:text-rose-500 dark:hover:text-rose-300 border border-transparent hover:border-rose-500/35 disabled:opacity-50 text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer transition-colors"
       >
         <Trash2 className="w-3.5 h-3.5" />
         <span>{isMs ? 'Bersihkan Cache Build' : 'Clear Build Cache'}</span>
@@ -714,7 +714,7 @@ export const IdeTopBar: React.FC = () => {
       <button
         type="button"
         onClick={toggleAutoSyncCircuit}
-        className={`h-8 px-2.5 rounded-lg text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer ${
+        className={`min-h-8 py-1 px-2.5 rounded-lg text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer ${
           state.autoSyncCircuit
             ? 'bg-teal-600 text-white'
             : 'bg-slate-200/70 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300'
@@ -737,7 +737,7 @@ export const IdeTopBar: React.FC = () => {
         type="button"
         onClick={() => setShowHardwareUpload(true)}
         title={`${t.uploadBoard} (Ctrl+U)`}
-        className="h-8 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+        className="min-h-8 py-1 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
       >
         <Usb className="w-3.5 h-3.5" />
         <span className="hidden sm:inline">{t.uploadBoard}</span>
@@ -748,7 +748,7 @@ export const IdeTopBar: React.FC = () => {
         type="button"
         onClick={() => (isActivelyRunning ? pauseSimulation() : runSimulator())}
         title={`${isActivelyRunning ? t.pauseSim : t.runSim} (Ctrl+Shift+R)`}
-        className={`h-8 px-3 rounded-lg text-white text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer ${
+        className={`min-h-8 py-1 px-3 rounded-lg text-white text-xs font-mono-code font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer ${
           isActivelyRunning
             ? 'bg-emerald-500 hover:bg-emerald-400'
             : 'bg-teal-600 hover:bg-teal-500'
@@ -774,7 +774,7 @@ export const IdeTopBar: React.FC = () => {
         type="button"
         onClick={toggleFullscreenLandscape}
         title={t.fullscreenLandscape}
-        className="h-8 px-2.5 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-slate-300/70 dark:hover:bg-slate-700/80 text-xs font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+        className="min-h-8 py-1 px-2.5 rounded-lg bg-slate-200/70 dark:bg-slate-800/80 hover:bg-slate-300/70 dark:hover:bg-slate-700/80 text-xs font-semibold flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer"
       >
         <Maximize2 className="w-3.5 h-3.5" />
         <span className="hidden lg:inline">{t.fullscreenLandscape}</span>
@@ -817,7 +817,7 @@ export const IdeTopBar: React.FC = () => {
               : 'Find in Project (Ctrl+Shift+F)'
           }
           aria-label={isMs ? 'Cari dalam Projek' : 'Find in Project'}
-          className={`h-8 px-2 rounded-lg flex items-center gap-1.5 cursor-pointer border text-xs font-mono-code font-semibold transition-colors ${
+          className={`min-h-8 py-1 px-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap cursor-pointer border text-xs font-mono-code font-semibold transition-colors ${
             searchOpen || trimmedQuery
               ? 'bg-teal-500/15 border-teal-500/40 text-teal-600 dark:text-teal-300'
               : 'bg-slate-200/70 dark:bg-slate-800/80 border-[var(--ide-border-subtle)] text-slate-700 dark:text-slate-200 hover:border-teal-500/40'
@@ -974,7 +974,7 @@ export const IdeTopBar: React.FC = () => {
               ? 'Ringkasan Projek Masa Nyata (Baris Kod, Komponen, Memori)'
               : 'Real-Time Project Overview (LOC, Components, Memory)'
           }
-          className={`h-8 px-2 rounded-lg border text-xs font-mono-code font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+          className={`min-h-8 py-1 px-2 rounded-lg border text-xs font-mono-code font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
             overviewOpen
               ? 'bg-teal-500/15 border-teal-500/50 text-teal-600 dark:text-teal-300'
               : 'bg-slate-200/70 dark:bg-slate-800/80 border-[var(--ide-border-subtle)] text-slate-700 dark:text-slate-200 hover:border-teal-500/40'

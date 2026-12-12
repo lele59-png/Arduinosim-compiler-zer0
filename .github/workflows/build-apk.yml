@@ -352,23 +352,24 @@ jobs:
       - name: Pasang sedia core AVR dalam installer Windows (kekal saiz selamat NSIS)
         run: |
           WIN_ROOT="$(pwd -W)"
+          export ARDUINO_CONFIG_FILE="${WIN_ROOT}/build/bin/arduino-data/arduino-cli.yaml"
           export ARDUINO_DIRECTORIES_DATA="${WIN_ROOT}/build/bin/arduino-data"
           export ARDUINO_DIRECTORIES_DOWNLOADS="${WIN_ROOT}/build/tmp-arduino-downloads"
           export ARDUINO_DIRECTORIES_USER="${WIN_ROOT}/build/tmp-arduino-user"
           mkdir -p build/bin/arduino-data build/tmp-arduino-downloads build/tmp-arduino-user
 
           URLS="https://espressif.github.io/arduino-esp32/package_esp32_index.json,https://arduino.esp8266.com/stable/package_esp8266com_index.json,https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json"
-          ./build/bin/arduino-cli.exe config init --overwrite
+          ./build/bin/arduino-cli.exe config init --overwrite --dest-file "${ARDUINO_CONFIG_FILE}"
           ./build/bin/arduino-cli.exe config add board_manager.additional_urls \
             "https://espressif.github.io/arduino-esp32/package_esp32_index.json" \
             "https://arduino.esp8266.com/stable/package_esp8266com_index.json" \
             "https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json"
 
           # Nota: Jangan bundel esp32:esp32 (>3 GB) dalam installer NSIS kerana NSIS mempunyai had 2 GB
-          # yang menyebabkan ralat "Installer integrity check has failed". ESP32 dipasang automatik pada pelancaran pertama.
+          # yang menyebabkan ralat "Installer integrity check has failed". Indeks ESP32 disimpan sedia & core dipasang automatik pada pelancaran pertama.
           OK=0
           for i in 1 2 3; do
-            if ./build/bin/arduino-cli.exe core update-index \
+            if ./build/bin/arduino-cli.exe core update-index --additional-urls "${URLS}" \
               && ./build/bin/arduino-cli.exe core install arduino:avr; then
               OK=1
               break
@@ -380,6 +381,7 @@ jobs:
 
           ./build/bin/arduino-cli.exe core list
           ./build/bin/arduino-cli.exe core list | grep -q "arduino:avr"
+          ls -lh build/bin/arduino-data/package_*index.json || true
 
           # Buang fail arkib muat turun sementara & dokumentasi AVR (share/doc/man/info, examples) supaya saiz .exe kekal optimum & selamat untuk NSIS
           rm -rf build/tmp-arduino-downloads build/tmp-arduino-user build/bin/arduino-data/staging build/bin/arduino-data/tmp
@@ -389,12 +391,12 @@ jobs:
       - name: Pasang sedia semua library Arduino dalam installer Windows (.exe)
         run: |
           WIN_ROOT="$(pwd -W)"
+          export ARDUINO_CONFIG_FILE="${WIN_ROOT}/build/bin/arduino-data/arduino-cli.yaml"
           export ARDUINO_DIRECTORIES_DATA="${WIN_ROOT}/build/bin/arduino-data"
           export ARDUINO_DIRECTORIES_DOWNLOADS="${WIN_ROOT}/build/tmp-arduino-lib-downloads"
           export ARDUINO_DIRECTORIES_USER="${WIN_ROOT}/build/tmp-arduino-lib-user"
           mkdir -p build/bin/bundled-libraries build/tmp-arduino-lib-downloads build/tmp-arduino-lib-user
 
-          ./build/bin/arduino-cli.exe config init --overwrite
           ./build/bin/arduino-cli.exe lib update-index
 
           ESSENTIAL_LIBS=(

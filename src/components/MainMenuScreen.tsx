@@ -962,11 +962,11 @@ export const MainMenuScreen: React.FC = () => {
               </section>
 
               {/* Sort Row: Date Modified ↑ / ↓ */}
-              <div className="flex items-center justify-between gap-2 px-0.5 pt-0.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 pt-0.5">
                 <button
                   type="button"
                   onClick={() => setSortAsc((v) => !v)}
-                  className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer py-1"
+                  className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer py-1 shrink-0"
                 >
                   <Clock className="w-3.5 h-3.5" />
                   <span className="font-medium">
@@ -982,10 +982,10 @@ export const MainMenuScreen: React.FC = () => {
                 <button
                   type="button"
                   onClick={returnToMainWorkspace}
-                  className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  className="min-w-0 max-w-full sm:max-w-xs min-h-8 py-1 px-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-xs"
                 >
-                  <Play className="w-3 h-3 fill-current" />
-                  <span>
+                  <Play className="w-3 h-3 fill-current shrink-0" />
+                  <span className="truncate">
                     {isMs
                       ? `Kembali ke Ruang Kerja: ${state.sketchName}${state.hasUnsaved ? '*' : ''}`
                       : `Back to Workspace: ${state.sketchName}${state.hasUnsaved ? '*' : ''}`}
@@ -1012,7 +1012,7 @@ export const MainMenuScreen: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setCreateModalOpen(true)}
-                        className="h-9 px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-9 py-1.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                       >
                         <Plus className="w-4 h-4" />
                         <span>{isMs ? 'Projek Baharu' : 'New Project'}</span>
@@ -1442,7 +1442,7 @@ export const MainMenuScreen: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => requestLoadExample(BUILTIN_EXAMPLES[0], chosenExampleBoard.id)}
-                      className="h-9 px-3.5 rounded-lg bg-[var(--ide-accent)] text-white text-xs font-semibold cursor-pointer"
+                      className="min-h-9 py-1.5 px-3.5 rounded-lg bg-[var(--ide-accent)] text-white text-xs font-semibold cursor-pointer"
                     >
                       {isMs ? 'Buka Blink LED pada Board Ini' : 'Open LED Blink on This Board'}
                     </button>
@@ -1491,11 +1491,11 @@ export const MainMenuScreen: React.FC = () => {
                             )}
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--ide-border-subtle)]">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--ide-border-subtle)]">
                             <button
                               type="button"
                               onClick={() => setPreviewExampleId(showCode ? null : ex.id)}
-                              className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                              className="min-h-9 py-1.5 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                             >
                               <Code2 className="w-3.5 h-3.5" />
                               <span>{showCode ? (isMs ? 'Tutup Kod' : 'Hide Code') : (isMs ? 'Lihat Kod' : 'View Code')}</span>
@@ -1504,7 +1504,7 @@ export const MainMenuScreen: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => requestLoadExample(ex, chosenExampleBoard.id)}
-                              className="h-9 px-3.5 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                              className="min-h-9 py-1.5 px-3.5 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                             >
                               <Play className="w-3.5 h-3.5 fill-current" />
                               <span>{isMs ? 'Buka di Simulator' : 'Open in Simulator'}</span>
@@ -1597,7 +1597,7 @@ export const MainMenuScreen: React.FC = () => {
                         type="button"
                         disabled={state.githubAuth.connecting || !patInput.trim()}
                         onClick={() => void connectGithub(patInput, rememberPat)}
-                        className="h-9 px-4 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-9 py-1.5 px-4 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                       >
                         <Github className="w-4 h-4" />
                         <span>
@@ -1615,7 +1615,7 @@ export const MainMenuScreen: React.FC = () => {
                         href="https://github.com/settings/tokens/new?scopes=repo&description=MicroControlSim"
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center gap-1.5"
+                        className="min-h-9 py-1.5 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                         <span>{isMs ? 'Cipta Token GitHub' : 'Create Token'}</span>
@@ -1808,7 +1808,7 @@ export const MainMenuScreen: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-1 sm:grid-cols-[1fr_110px] gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_110px] gap-2">
                     <select
                       value={state.githubAuth.selectedRepo}
                       onChange={(e) => {
@@ -1817,7 +1817,7 @@ export const MainMenuScreen: React.FC = () => {
                         setGithubUploadTarget(val, found?.defaultBranch || state.githubAuth.branch || 'main');
                       }}
                       disabled={state.githubAuth.repos.length === 0}
-                      className="h-9 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs"
+                      className="min-w-0 w-full h-9 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code text-xs"
                     >
                       {state.githubAuth.repos.length === 0 ? (
                         <option value="">
@@ -2381,7 +2381,7 @@ export const MainMenuScreen: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3.5 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] space-y-2">
                   <div className="text-xs font-semibold">{t.language}</div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {(
                       [
                         ['ms', 'Bahasa Melayu'],
@@ -2392,7 +2392,7 @@ export const MainMenuScreen: React.FC = () => {
                         key={code}
                         type="button"
                         onClick={() => setLang(code)}
-                        className={`flex-1 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                        className={`flex-1 min-w-[110px] min-h-9 py-2 px-2 rounded-lg text-xs font-semibold text-center leading-tight cursor-pointer ${
                           state.lang === code
                             ? 'bg-[var(--ide-accent)] text-white'
                             : 'bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]'
@@ -2406,7 +2406,7 @@ export const MainMenuScreen: React.FC = () => {
 
                 <div className="p-3.5 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] space-y-2">
                   <div className="text-xs font-semibold">{t.theme}</div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {(
                       [
                         ['DARK', t.dark],
@@ -2418,7 +2418,7 @@ export const MainMenuScreen: React.FC = () => {
                         key={mode}
                         type="button"
                         onClick={() => setTheme(mode)}
-                        className={`flex-1 py-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                        className={`flex-1 min-w-[84px] min-h-9 py-2 px-2 rounded-lg text-xs font-semibold text-center leading-tight cursor-pointer ${
                           state.theme === mode
                             ? 'bg-[var(--ide-accent)] text-white'
                             : 'bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]'
@@ -2458,7 +2458,7 @@ export const MainMenuScreen: React.FC = () => {
                         key={mode}
                         type="button"
                         onClick={() => setLayoutMode(mode)}
-                        className={`flex-1 min-w-[96px] py-2 px-2 rounded-lg text-xs font-semibold cursor-pointer ${
+                        className={`flex-1 min-w-[96px] min-h-9 py-2 px-2 rounded-lg text-xs font-semibold text-center leading-tight cursor-pointer ${
                           state.layoutMode === mode
                             ? 'bg-[var(--ide-accent)] text-white'
                             : 'bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]'
@@ -2482,7 +2482,7 @@ export const MainMenuScreen: React.FC = () => {
                           key={opt.id}
                           type="button"
                           onClick={() => setBreadboardColor(opt.id)}
-                          className={`py-2 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer border ${
+                          className={`min-h-9 py-2 px-2.5 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 text-center leading-tight cursor-pointer border ${
                             active
                               ? 'bg-[var(--ide-accent)] border-[var(--ide-accent)] text-white'
                               : 'bg-[var(--ide-header-surface)] border-[var(--ide-border-subtle)] hover:border-[var(--ide-accent)]'
@@ -2516,14 +2516,14 @@ export const MainMenuScreen: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => saveSimulatorToApk()}
-                  className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold cursor-pointer"
+                  className="min-h-9 py-1.5 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold text-center leading-tight cursor-pointer"
                 >
                   {isMs ? 'Simpan Sesi dalam App' : 'Save Session in App'}
                 </button>
                 <button
                   type="button"
                   onClick={() => saveSimulatorToStorageFolder()}
-                  className="h-9 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold cursor-pointer"
+                  className="min-h-9 py-1.5 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold text-center leading-tight cursor-pointer"
                 >
                   {isMs ? 'Simpan Sesi ke Android/MicroControlSim' : 'Save to Android/MicroControlSim'}
                 </button>
@@ -2799,9 +2799,9 @@ export const MainMenuScreen: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => importInputRef.current?.click()}
-                  className="h-9 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="min-h-9 py-1.5 px-2 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center justify-center gap-1.5 text-center leading-tight cursor-pointer"
                 >
-                  <Upload className="w-3.5 h-3.5" />
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
                   <span>{isMs ? 'Import .ino / .zip' : 'Import .ino / .zip'}</span>
                 </button>
                 <button
@@ -2811,9 +2811,9 @@ export const MainMenuScreen: React.FC = () => {
                     setSelectedExampleBoardId(newBoardId);
                     setMainMenuSection('EXAMPLES');
                   }}
-                  className="h-9 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="min-h-9 py-1.5 px-2 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] text-xs font-semibold flex items-center justify-center gap-1.5 text-center leading-tight cursor-pointer"
                 >
-                  <BookOpen className="w-3.5 h-3.5" />
+                  <BookOpen className="w-3.5 h-3.5 shrink-0" />
                   <span>{isMs ? 'Semua Contoh' : 'All Examples'}</span>
                 </button>
               </div>
@@ -2936,13 +2936,13 @@ export const MainMenuScreen: React.FC = () => {
                     disabled={ollamaPowerBusy}
                     onClick={() => void toggleOllamaEnabled()}
                     aria-pressed={state.ollamaEnabled}
-                    className={`w-full h-9 rounded-lg border text-xs font-mono-code font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-55 ${
+                    className={`w-full min-h-9 py-1.5 px-2 rounded-lg border text-xs font-mono-code font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-55 ${
                       state.ollamaEnabled
                         ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-500 text-white'
                         : 'bg-slate-200/80 dark:bg-slate-800 border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300'
                     }`}
                   >
-                    <Power className="w-4 h-4" />
+                    <Power className="w-4 h-4 shrink-0" />
                     <span>{state.ollamaEnabled ? 'Ollama: ON' : 'Ollama: OFF'}</span>
                   </button>
                   <button
@@ -2951,9 +2951,9 @@ export const MainMenuScreen: React.FC = () => {
                       setDrawerOpen(false);
                       setActiveScreen('AI_CHATBOT');
                     }}
-                    className="w-full h-10 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full min-h-10 py-2 px-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold flex items-center justify-center gap-2 text-center leading-tight cursor-pointer"
                   >
-                    <Bot className="w-4 h-4" />
+                    <Bot className="w-4 h-4 shrink-0" />
                     <span>{isMs ? 'Chatbot AI Offline (.exe)' : 'Offline AI Chatbot (.exe)'}</span>
                   </button>
                 </div>
@@ -2964,7 +2964,7 @@ export const MainMenuScreen: React.FC = () => {
                   setDrawerOpen(false);
                   setActiveScreen('IDE');
                 }}
-                className="w-full h-10 rounded-lg bg-[var(--ide-accent)] text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full min-h-10 py-2 px-2 rounded-lg bg-[var(--ide-accent)] text-white text-xs font-semibold flex items-center justify-center gap-2 text-center leading-tight cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span>{isMs ? 'Buka Ruang Kerja Simulator' : 'Open Simulator Workspace'}</span>

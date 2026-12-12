@@ -395,7 +395,7 @@ export const SerialConsolePane: React.FC = () => {
           value={state.baudRate}
           onChange={(e) => setBaudRate(Number(e.target.value))}
           aria-label={t.baudRate}
-          className="h-7 px-1.5 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-xs font-mono-code text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
+          className="min-h-7 py-0.5 px-1.5 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-xs font-mono-code text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
         >
           {BAUD_OPTIONS.map((b) => (
             <option key={b} value={b}>
@@ -413,7 +413,7 @@ export const SerialConsolePane: React.FC = () => {
             onFocus={() => void scanUsbPorts(true)}
             aria-label="Port USB / COM"
             title={state.hardware.connectedPortLabel || 'Port USB / COM'}
-            className="h-7 max-w-[155px] px-1.5 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-[11px] font-mono-code text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
+            className="min-h-7 py-0.5 max-w-[175px] min-w-0 px-1.5 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-[11px] font-mono-code text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
           >
             {state.hardware.usbDevices.map((dev) => (
               <option key={dev.id} value={dev.id}>
@@ -1280,35 +1280,35 @@ export const SerialConsolePane: React.FC = () => {
                 />
                 <button
                   type="submit"
-                  className="h-7 px-2.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold cursor-pointer"
+                  className="min-h-7 py-1 px-2.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer"
                 >
                   {isMs ? 'Hantar RX Maya' : 'Inject Virtual RX'}
                 </button>
                 <button
                   type="button"
                   onClick={() => injectGsmSms('+60123456789', 'STATUS')}
-                  className="h-7 px-2 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[11px] font-semibold cursor-pointer"
+                  className="min-h-7 py-1 px-2 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
                 >
                   +SMS
                 </button>
                 <button
                   type="button"
                   onClick={() => injectLoraRx('NODE2:TEMP=28.4', -61)}
-                  className="h-7 px-2 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 text-[11px] font-semibold cursor-pointer"
+                  className="min-h-7 py-1 px-2 rounded bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
                 >
                   +LoRa
                 </button>
                 <button
                   type="button"
                   onClick={() => injectHttpTestRequest('GET', '/status')}
-                  className="h-7 px-2 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold cursor-pointer"
+                  className="min-h-7 py-1 px-2 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
                 >
                   HTTP GET /
                 </button>
                 <button
                   type="button"
                   onClick={clearWirelessPackets}
-                  className="h-7 px-2 rounded bg-slate-200/70 dark:bg-slate-800/70 text-[11px] cursor-pointer"
+                  className="min-h-7 py-1 px-2 rounded bg-slate-200/70 dark:bg-slate-800/70 text-[11px] whitespace-nowrap cursor-pointer"
                 >
                   {t.clear}
                 </button>
@@ -1332,7 +1332,7 @@ export const SerialConsolePane: React.FC = () => {
                     <select
                       value={newPeerProto}
                       onChange={(e) => setNewPeerProto(e.target.value as MultiEspPeerNode['protocol'])}
-                      className="h-6 px-1.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-[10.5px]"
+                      className="min-h-6 py-0.5 px-1.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-[10.5px]"
                     >
                       <option value="ESPNOW">ESP-NOW</option>
                       <option value="MQTT">MQTT</option>
@@ -1341,7 +1341,7 @@ export const SerialConsolePane: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => addEspPeer(newPeerName, newPeerProto)}
-                      className="h-6 px-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                      className="min-h-6 py-0.5 px-2 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10.5px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer"
                     >
                       <Plus className="w-3 h-3" />
                       <span>{isMs ? 'Nod' : 'Peer'}</span>

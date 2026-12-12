@@ -59,7 +59,7 @@ export const EditorAndAutoSaveSettings: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowThemeCustomizer(true)}
-              className="h-7 px-2.5 rounded-lg border border-teal-500/45 bg-teal-500/12 hover:bg-teal-500/20 text-teal-500 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+              className="min-h-7 py-1 px-2.5 rounded-lg border border-teal-500/45 bg-teal-500/12 hover:bg-teal-500/20 text-teal-500 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Palette className="w-3.5 h-3.5" />
               <span>{isMs ? 'Sesuaikan Warna' : 'Customize Colors'}</span>
@@ -183,7 +183,7 @@ export const EditorAndAutoSaveSettings: React.FC = () => {
                 saveSimulatorToApk();
               }
             }}
-            className="h-7 px-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+            className="min-h-7 py-1 px-2.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
           >
             <Save className="w-3.5 h-3.5" />
             <span>{isMs ? 'Simpan Sekarang' : 'Save Now'}</span>

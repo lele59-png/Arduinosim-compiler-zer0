@@ -1157,6 +1157,7 @@ export interface HardwareUploadUiState {
   bridgeOnline: boolean | null;
   missingDriverHints: string[];
   missingCore: string | null;
+  installingCoreId?: string | null;
   installedCores: string[];
   buildCacheStats: BuildCacheStats | null;
 }

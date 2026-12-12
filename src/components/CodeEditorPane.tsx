@@ -535,7 +535,7 @@ const PAREN_ARGS_BY_CALLEE: Record<string, string[]> = {
 function tokenClassName(type: HighlightTokenType): string {
   switch (type) {
     case 'keyword':
-      return 'text-[var(--prism-keyword)] font-semibold';
+      return 'text-[var(--prism-keyword)]';
     case 'type':
       return 'text-[var(--prism-type)]';
     case 'api':
@@ -547,7 +547,7 @@ function tokenClassName(type: HighlightTokenType): string {
     case 'string':
       return 'text-[var(--prism-string)]';
     case 'comment':
-      return 'text-[var(--prism-comment)] italic';
+      return 'text-[var(--prism-comment)]';
     case 'number':
       return 'text-[var(--prism-number)]';
     case 'operator':
@@ -706,7 +706,7 @@ export const CodeEditorPane: React.FC = () => {
 
   const activeFile = state.files[state.activeFileIndex] ?? state.files[0];
   const mainFile = state.files[0];
-  const code = activeFile?.content ?? '';
+  const code = useMemo(() => (activeFile?.content ?? '').replace(/\r\n?/g, '\n'), [activeFile?.content]);
   const isPython = Boolean(activeFile?.name.toLowerCase().endsWith('.py'));
   const isMs = state.lang === 'ms';
 
@@ -767,9 +767,9 @@ export const CodeEditorPane: React.FC = () => {
   const [extractNameDraft, setExtractNameDraft] = useState('helperTask');
   const [refactorFeedback, setRefactorFeedback] = useState<string | null>(null);
 
-  // Autocomplete Popup State
+  // Autocomplete Popup State (start dismissed so plain line clicks never jump the editor height)
   const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState(0);
-  const [popupDismissed, setPopupDismissed] = useState(false);
+  const [popupDismissed, setPopupDismissed] = useState(true);
   const [scrollState, setScrollState] = useState({ top: 0, left: 0 });
   const [editorViewportSize, setEditorViewportSize] = useState({ w: 480, h: 320 });
 
@@ -832,7 +832,7 @@ export const CodeEditorPane: React.FC = () => {
     handledKeyDownAutoPairRef.current = false;
     setFoldedStarts([]);
     setQuickFixLine(null);
-    setPopupDismissed(false);
+    setPopupDismissed(true);
   }, [state.activeFileIndex, state.sketchId]);
 
   const lines = useMemo(() => code.split('\n'), [code]);
@@ -940,13 +940,19 @@ export const CodeEditorPane: React.FC = () => {
     syncScroll();
   }, [code, syncScroll]);
 
-  const syncCursorFromTextarea = useCallback((ta: HTMLTextAreaElement | null) => {
-    if (!ta) return;
-    const s = ta.selectionStart ?? 0;
-    const e = ta.selectionEnd ?? s;
-    setCursorPos(s);
-    setSelectionRange({ start: s, end: e });
-  }, []);
+  const syncCursorFromTextarea = useCallback(
+    (ta: HTMLTextAreaElement | null, dismissAutocomplete = false) => {
+      if (!ta) return;
+      if (dismissAutocomplete) {
+        setPopupDismissed(true);
+      }
+      const s = ta.selectionStart ?? 0;
+      const e = ta.selectionEnd ?? s;
+      setCursorPos(s);
+      setSelectionRange({ start: s, end: e });
+    },
+    []
+  );
 
   const revealMatchAt = useCallback(
     (idx: number, focusTextarea = false) => {
@@ -999,7 +1005,8 @@ export const CodeEditorPane: React.FC = () => {
   }, [state.jumpToLine, syncScroll]);
 
   const applyCodeUpdate = useCallback(
-    (nextCode: string, nextCursorStart?: number, nextCursorEnd?: number) => {
+    (rawNextCode: string, nextCursorStart?: number, nextCursorEnd?: number) => {
+      const nextCode = rawNextCode.replace(/\r\n?/g, '\n');
       setPopupDismissed(false);
       popupNavigatedRef.current = false;
       const curStart = textareaRef.current?.selectionStart ?? cursorPos;
@@ -3380,7 +3387,7 @@ export const CodeEditorPane: React.FC = () => {
               return (
                 <div
                   key={ln}
-                  style={{ height: `${lineHeightPx}px` }}
+                  style={{ height: `${lineHeightPx}px`, lineHeight: `${lineHeightPx}px` }}
                   title={diagTooltip}
                   className={`px-1 flex items-center justify-between gap-0.5 ${
                     isPausedBp
@@ -3391,6 +3398,8 @@ export const CodeEditorPane: React.FC = () => {
                       ? 'bg-rose-500/20 text-rose-500 font-bold'
                       : isWarn
                       ? 'bg-amber-500/15 text-amber-500 font-semibold'
+                      : ln === cursorLine
+                      ? 'bg-slate-500/10 text-slate-700 dark:text-slate-200 font-semibold'
                       : isHiddenBody
                       ? 'text-slate-400/40 dark:text-slate-500/40'
                       : 'text-slate-400 dark:text-slate-500'
@@ -3469,6 +3478,7 @@ export const CodeEditorPane: React.FC = () => {
                 </div>
               );
             })}
+            <div className="h-10 shrink-0" aria-hidden="true" />
           </div>
         )}
 
@@ -3477,61 +3487,70 @@ export const CodeEditorPane: React.FC = () => {
           <div
             ref={overlayRef}
             aria-hidden="true"
-            className="absolute inset-0 py-2 px-3 font-mono-code whitespace-pre pointer-events-none overflow-hidden text-[var(--syntax-editor-text)]"
+            className="absolute inset-0 font-mono-code whitespace-pre pointer-events-none overflow-hidden text-[var(--syntax-editor-text)]"
             style={{
               fontSize: `${state.fontSize}px`,
               lineHeight: `${lineHeightPx}px`,
+              fontVariantLigatures: 'none',
+              fontKerning: 'none',
+              letterSpacing: '0px',
+              tabSize: 2,
             }}
           >
-            {lines.map((_, idx) => {
-              const ln = idx + 1;
-              const isHiddenBody = hiddenLinesSet.has(ln);
-              const isSim = state.activeSimLine === ln;
-              const isErr = errorLineSet.has(ln);
-              const isWarn = !isErr && warningLineSet.has(ln);
-              const spans = highlightedLines[idx] ?? [];
-              const renderedSpans = splitLineTokensForBracketHighlight(
-                spans,
-                lineStartOffsets[idx] ?? 0,
-                matchingBracket?.activeOffset ?? null,
-                matchingBracket?.partnerOffset ?? null,
-                matchingBracket?.matched ?? true
-              );
-              return (
-                <div
-                  key={ln}
-                  style={{ height: `${lineHeightPx}px` }}
-                  className={`${
-                    isSim
-                      ? 'bg-[#00979D]/12 -mx-3 px-3'
-                      : isErr
-                      ? 'bg-rose-500/12 -mx-3 px-3 underline decoration-wavy decoration-rose-500/70'
-                      : isWarn
-                      ? 'bg-amber-500/10 -mx-3 px-3 underline decoration-wavy decoration-amber-500/60'
-                      : ''
-                  } ${isHiddenBody ? 'opacity-35' : ''}`}
-                >
-                  {renderedSpans.length === 0
-                    ? ' '
-                    : renderedSpans.map((sp, sIdx) => {
-                        const bracketCls =
-                          sp.bracketRole !== null
-                            ? sp.matched
-                              ? 'bg-teal-400/30 text-teal-950 dark:text-teal-100 font-bold rounded-[2px] shadow-[inset_0_0_0_1.5px_rgba(20,184,166,0.92)]'
-                              : 'bg-rose-500/30 text-rose-950 dark:text-rose-100 font-bold rounded-[2px] shadow-[inset_0_0_0_1.5px_rgba(244,63,94,0.95)]'
-                            : '';
-                        return (
-                          <span
-                            key={sIdx}
-                            className={`${tokenClassName(sp.type)} ${bracketCls}`.trim()}
-                          >
-                            {sp.text}
-                          </span>
-                        );
-                      })}
-                </div>
-              );
-            })}
+            <div className="min-w-full w-max box-border pt-2 pb-10 px-3 pr-8">
+              {lines.map((_, idx) => {
+                const ln = idx + 1;
+                const isHiddenBody = hiddenLinesSet.has(ln);
+                const isSim = state.activeSimLine === ln;
+                const isErr = errorLineSet.has(ln);
+                const isWarn = !isErr && warningLineSet.has(ln);
+                const isCurrentLn = ln === cursorLine;
+                const spans = highlightedLines[idx] ?? [];
+                const renderedSpans = splitLineTokensForBracketHighlight(
+                  spans,
+                  lineStartOffsets[idx] ?? 0,
+                  matchingBracket?.activeOffset ?? null,
+                  matchingBracket?.partnerOffset ?? null,
+                  matchingBracket?.matched ?? true
+                );
+                return (
+                  <div
+                    key={ln}
+                    style={{ height: `${lineHeightPx}px`, lineHeight: `${lineHeightPx}px` }}
+                    className={`overflow-hidden ${
+                      isSim
+                        ? 'bg-[#00979D]/12 rounded-xs'
+                        : isErr
+                        ? 'bg-rose-500/12 rounded-xs underline decoration-wavy decoration-rose-500/70'
+                        : isWarn
+                        ? 'bg-amber-500/10 rounded-xs underline decoration-wavy decoration-amber-500/60'
+                        : isCurrentLn
+                        ? 'bg-slate-500/6 rounded-xs'
+                        : ''
+                    } ${isHiddenBody ? 'opacity-35' : ''}`}
+                  >
+                    {renderedSpans.length === 0
+                      ? ' '
+                      : renderedSpans.map((sp, sIdx) => {
+                          const bracketCls =
+                            sp.bracketRole !== null
+                              ? sp.matched
+                                ? 'bg-teal-400/30 text-teal-950 dark:text-teal-100 rounded-[2px] shadow-[inset_0_0_0_1.5px_rgba(20,184,166,0.92)]'
+                                : 'bg-rose-500/30 text-rose-950 dark:text-rose-100 rounded-[2px] shadow-[inset_0_0_0_1.5px_rgba(244,63,94,0.95)]'
+                              : '';
+                          return (
+                            <span
+                              key={sIdx}
+                              className={`${tokenClassName(sp.type)} ${bracketCls}`.trim()}
+                            >
+                              {sp.text}
+                            </span>
+                          );
+                        })}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <textarea
@@ -3567,9 +3586,26 @@ export const CodeEditorPane: React.FC = () => {
 
               applyCodeUpdate(nextVal, caretStart, caretEnd);
             }}
-            onClick={(e) => syncCursorFromTextarea(e.target as HTMLTextAreaElement)}
-            onSelect={(e) => syncCursorFromTextarea(e.target as HTMLTextAreaElement)}
-            onKeyUp={(e) => syncCursorFromTextarea(e.target as HTMLTextAreaElement)}
+            onMouseDown={() => setPopupDismissed(true)}
+            onMouseUp={(e) => {
+              const el = e.currentTarget;
+              syncCursorFromTextarea(el, true);
+              window.requestAnimationFrame(() => syncCursorFromTextarea(textareaRef.current, true));
+            }}
+            onTouchEnd={(e) => {
+              const el = e.currentTarget;
+              window.requestAnimationFrame(() => syncCursorFromTextarea(el, true));
+            }}
+            onClick={(e) => syncCursorFromTextarea(e.currentTarget, true)}
+            onFocus={(e) => syncCursorFromTextarea(e.currentTarget, true)}
+            onSelect={(e) => syncCursorFromTextarea(e.currentTarget, false)}
+            onKeyUp={(e) => {
+              if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End' || e.key === 'PageUp' || e.key === 'PageDown') {
+                syncCursorFromTextarea(e.currentTarget, true);
+              } else {
+                syncCursorFromTextarea(e.currentTarget, false);
+              }
+            }}
             onKeyDown={(e) => {
               const ta = e.currentTarget;
               const start = ta.selectionStart ?? 0;
@@ -3873,10 +3909,14 @@ export const CodeEditorPane: React.FC = () => {
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
-            className="relative z-10 w-full h-full py-2 px-3 bg-transparent text-transparent caret-[var(--syntax-editor-caret)] font-mono-code whitespace-pre resize-none focus:outline-none overflow-auto selection:bg-[#00979D]/25"
+            className="relative z-10 w-full h-full pt-2 pb-10 px-3 pr-8 bg-transparent text-transparent caret-[var(--syntax-editor-caret)] font-mono-code whitespace-pre resize-none focus:outline-none overflow-auto selection:bg-[#00979D]/25"
             style={{
               fontSize: `${state.fontSize}px`,
               lineHeight: `${lineHeightPx}px`,
+              fontVariantLigatures: 'none',
+              fontKerning: 'none',
+              letterSpacing: '0px',
+              tabSize: 2,
             }}
           />
 
@@ -4085,7 +4125,7 @@ export const CodeEditorPane: React.FC = () => {
       </div>
 
       {/* Autocomplete Chips Strip (scrollable horizontally for touch & quick access) */}
-      {suggestionContext && suggestionContext.items.length > 0 && (
+      {suggestionContext && suggestionContext.items.length > 0 && !popupDismissed && (
         <div
           onWheel={(e) => {
             const el = e.currentTarget;

@@ -699,7 +699,7 @@ export const BluetoothRemoteModal: React.FC = () => {
                       </button>
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono">
                       <div className="p-2 rounded-lg bg-slate-900/50 border border-[var(--ide-border-subtle)]">
                         <div className="text-[10px] text-slate-400">ACCEL (m/s²)</div>
                         <div>X: {sensorData.accelX.toFixed(2)}</div>
@@ -757,7 +757,7 @@ export const BluetoothRemoteModal: React.FC = () => {
                     </div>
 
                     {/* Switches & Pushbuttons */}
-                    <div className="grid grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       {(['D2', 'D3'] as const).map((sw) => (
                         <button
                           key={sw}
@@ -1137,7 +1137,7 @@ export const BluetoothRemoteModal: React.FC = () => {
                         : 'Waiting for remote control or sensor packets...')}
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-center text-[11px]">
                     <div className="p-2 rounded-lg bg-slate-900/50 border border-[var(--ide-border-subtle)]">
                       <div className="text-[10px] text-slate-400">ARUS</div>
                       <div className="font-mono font-bold text-amber-300">

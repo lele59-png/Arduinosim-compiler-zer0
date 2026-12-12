@@ -371,7 +371,7 @@ export const ExportConfigModal: React.FC = () => {
                       : `${scaleMultiplier}x Supersampled`}
                   </span>
                 </div>
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {SCALE_OPTIONS.map((opt) => (
                     <button
                       key={opt.scale}
@@ -403,7 +403,7 @@ export const ExportConfigModal: React.FC = () => {
                     </span>
                   )}
                 </div>
-                <div className="grid grid-cols-5 gap-1.5">
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                   {DPI_OPTIONS.map((val) => (
                     <button
                       key={val}
@@ -505,7 +505,7 @@ export const ExportConfigModal: React.FC = () => {
                     {formattedJsonBytes}
                   </span>
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {(
                     [
                       { id: 'PRETTY_2', en: 'Pretty (2 spaces)', ms: 'Cantik (2 ruang)' },
@@ -608,15 +608,15 @@ export const ExportConfigModal: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowExportConfig(false)}
-            className="h-8 px-3 rounded-lg border border-[var(--ide-border-subtle)] text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 cursor-pointer"
+            className="min-h-8 py-1 px-3 rounded-lg border border-[var(--ide-border-subtle)] text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800/50 whitespace-nowrap cursor-pointer"
           >
             {isMs ? 'Tutup' : 'Close'}
           </button>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleExportJson}
-              className="h-8 px-3 rounded-lg border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="min-h-8 py-1 px-3 rounded-lg border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{isMs ? 'Eksport JSON' : 'Export JSON'}</span>
@@ -625,7 +625,7 @@ export const ExportConfigModal: React.FC = () => {
               type="button"
               disabled={pngBusy}
               onClick={() => void handleExportPng()}
-              className="h-8 px-3.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="min-h-8 py-1 px-3.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Camera className="w-3.5 h-3.5" />
               <span>

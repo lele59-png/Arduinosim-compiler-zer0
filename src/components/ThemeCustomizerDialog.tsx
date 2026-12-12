@@ -233,7 +233,7 @@ export const ThemeCustomizerDialog: React.FC = () => {
                 setHexDrafts({});
                 resetCustomThemeColors();
               }}
-              className="h-8 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] hover:border-rose-500/50 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+              className="min-h-8 py-1 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] hover:border-rose-500/50 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>{isMs ? 'Set Semula Semua' : 'Reset All'}</span>
@@ -260,7 +260,7 @@ export const ThemeCustomizerDialog: React.FC = () => {
               value={state.theme}
               onChange={(e) => setTheme(e.target.value as typeof state.theme)}
               aria-label={t.theme}
-              className="h-7 px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-xs font-semibold cursor-pointer"
+              className="min-h-7 py-0.5 px-2 max-w-full min-w-0 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-xs font-semibold cursor-pointer"
             >
               <option value="DARK">{t.dark}</option>
               <option value="BLACK_RED">{t.blackRed}</option>
@@ -270,7 +270,7 @@ export const ThemeCustomizerDialog: React.FC = () => {
               value={state.syntaxTheme}
               onChange={(e) => setSyntaxTheme(e.target.value as typeof state.syntaxTheme)}
               aria-label={isMs ? 'Tema Sintaks Asas' : 'Base Syntax Theme'}
-              className="h-7 px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-xs font-semibold cursor-pointer"
+              className="min-h-7 py-0.5 px-2 max-w-full min-w-0 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-xs font-semibold cursor-pointer"
             >
               {SYNTAX_THEME_OPTIONS.map((opt) => (
                 <option key={opt.id} value={opt.id}>
@@ -290,7 +290,7 @@ export const ThemeCustomizerDialog: React.FC = () => {
                 key={preset.id}
                 type="button"
                 onClick={() => handleApplyPreset(preset.colors)}
-                className="h-7 px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-[var(--ide-accent)] text-[11px] font-semibold cursor-pointer transition-colors"
+                className="min-h-7 py-1 px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-[var(--ide-accent)] text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
               >
                 {isMs ? preset.labelMs : preset.labelEn}
               </button>
@@ -304,11 +304,11 @@ export const ThemeCustomizerDialog: React.FC = () => {
           <div className="lg:col-span-7 flex flex-col gap-3 min-h-0">
             {/* Group Switcher */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 p-1 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)]">
+              <div className="flex flex-wrap items-center gap-1.5 p-1 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)]">
                 <button
                   type="button"
                   onClick={() => setActiveGroup('SYNTAX')}
-                  className={`h-7 px-3 rounded-lg font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`min-h-7 py-1 px-3 rounded-lg font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                     activeGroup === 'SYNTAX'
                       ? 'bg-[var(--ide-accent)] text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
@@ -320,7 +320,7 @@ export const ThemeCustomizerDialog: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setActiveGroup('WORKSPACE')}
-                  className={`h-7 px-3 rounded-lg font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  className={`min-h-7 py-1 px-3 rounded-lg font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                     activeGroup === 'WORKSPACE'
                       ? 'bg-[var(--ide-accent)] text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
@@ -338,7 +338,7 @@ export const ThemeCustomizerDialog: React.FC = () => {
                     setHexDrafts({});
                     resetCustomThemeColors(activeGroup);
                   }}
-                  className="h-7 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] hover:border-amber-500/60 text-[11px] font-semibold flex items-center gap-1 text-amber-500 cursor-pointer"
+                  className="min-h-7 py-1 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] hover:border-amber-500/60 text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap text-amber-500 cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>

@@ -1134,6 +1134,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bridgeOnline: null,
       missingDriverHints: [],
       missingCore: null,
+      installingCoreId: null,
       installedCores: [],
       buildCacheStats: null,
     },
@@ -3335,6 +3336,34 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const autoEnsuredEsp32Ref = useRef(false);
+
+  // Always stream arduino-cli core install progress into hardware logs/progress (including auto-setup on launch)
+  useEffect(() => {
+    if (!getElectronSerial()) return;
+    return subscribeCoreInstallProgress(({ coreId, line }) => {
+      const cleanLine = String(line || '').trim();
+      if (!cleanLine) return;
+      setState((s) => {
+        const lastLog = s.hardware.logs[s.hardware.logs.length - 1];
+        const formatted = `[${coreId}] ${cleanLine}`;
+        const nextLogs =
+          lastLog === formatted ? s.hardware.logs : [...s.hardware.logs.slice(-110), formatted];
+        return {
+          ...s,
+          hardware: {
+            ...s.hardware,
+            progress: {
+              phase: 'SYNC',
+              pct: 55,
+              message: `Memasang ${coreId}: ${cleanLine.slice(0, 96)}`,
+            },
+            logs: nextLogs,
+          },
+        };
+      });
+    });
+  }, []);
+
   useEffect(() => {
     if (!getElectronSerial()) return;
     let cancelled = false;
@@ -3362,11 +3391,18 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...s,
           hardware: {
             ...s.hardware,
+            installingCoreId: 'esp32:esp32',
+            progress: {
+              phase: 'SYNC',
+              pct: 20,
+              message: 'Memasang sedia core esp32:esp32 secara automatik...',
+            },
             logs: [...s.hardware.logs, 'Core esp32:esp32 belum ditemui — memasang sedia secara automatik...'],
           },
         }));
         const res = await installBoardCoreViaElectron('esp32:esp32');
-        if (!cancelled && res.success) {
+        if (cancelled) return;
+        if (res.success) {
           const updated =
             res.installedCores && res.installedCores.length > 0
               ? res.installedCores
@@ -3375,8 +3411,34 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             hardware: {
               ...s.hardware,
+              installingCoreId: null,
+              missingCore: s.hardware.missingCore === 'esp32:esp32' ? null : s.hardware.missingCore,
               installedCores: updated,
+              progress: {
+                phase: 'DONE',
+                pct: 100,
+                message: 'Core esp32:esp32 kini sedia dipasang di MicroControlSim.',
+              },
               logs: [...s.hardware.logs, 'Core esp32:esp32 kini sedia dipasang di MicroControlSim.'],
+            },
+          }));
+        } else {
+          const errDetail = (res.stderr || res.stdout || 'Semak sambungan internet untuk muat turun core ESP32.').trim();
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              installingCoreId: null,
+              installedCores:
+                res.installedCores && res.installedCores.length > 0
+                  ? res.installedCores
+                  : s.hardware.installedCores,
+              progress: {
+                phase: 'ERROR',
+                pct: 0,
+                message: `Auto-pasang esp32:esp32 gagal: ${errDetail.slice(0, 120)}`,
+              },
+              logs: [...s.hardware.logs, `ERR auto-pasang esp32:esp32: ${errDetail}`],
             },
           }));
         }
@@ -3412,34 +3474,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [state.activeScreen, state.showHardwareUpload, scanUsbPorts, refreshHardwareDiagnostics]);
 
-  // Auto-detect USB ports, stream core installation progress & check CLI/Bridge readiness while dialog is open
+  // Auto-detect USB ports, stream compile progress & check CLI/Bridge readiness while dialog is open
   useEffect(() => {
     if (!state.showHardwareUpload) return;
     void scanUsbPorts(true).then(() => refreshHardwareDiagnostics());
     const unsub = subscribeUsbHotplug(() => {
       void scanUsbPorts(true).then(() => refreshHardwareDiagnostics());
-    });
-    const unsubCoreProgress = subscribeCoreInstallProgress(({ coreId, line }) => {
-      const cleanLine = String(line || '').trim();
-      if (!cleanLine) return;
-      setState((s) => {
-        const lastLog = s.hardware.logs[s.hardware.logs.length - 1];
-        const formatted = `[${coreId}] ${cleanLine}`;
-        const nextLogs =
-          lastLog === formatted ? s.hardware.logs : [...s.hardware.logs.slice(-110), formatted];
-        return {
-          ...s,
-          hardware: {
-            ...s.hardware,
-            progress: {
-              phase: 'SYNC',
-              pct: 55,
-              message: `Memasang ${coreId}: ${cleanLine.slice(0, 96)}`,
-            },
-            logs: nextLogs,
-          },
-        };
-      });
     });
     const unsubCompileProgress = subscribeCompileProgress(({ line }) => {
       const cleanLine = String(line || '').trim();
@@ -3518,7 +3558,6 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : null;
     return () => {
       unsub();
-      unsubCoreProgress();
       unsubCompileProgress();
       if (pollId !== null) window.clearInterval(pollId);
     };
@@ -6992,6 +7031,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           hardware: {
             ...s.hardware,
             isBusy: true,
+            installingCoreId: coreId,
             progress: {
               phase: 'SYNC',
               pct: 25,
@@ -7010,6 +7050,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             hardware: {
               ...s.hardware,
               isBusy: false,
+              installingCoreId: null,
               missingCore: null,
               installedCores:
                 res.installedCores && res.installedCores.length > 0
@@ -7031,6 +7072,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             hardware: {
               ...s.hardware,
               isBusy: false,
+              installingCoreId: null,
               progress: { phase: 'ERROR', pct: 0, message: msg },
               logs: [...s.hardware.logs, `ERR Core: ${msg}`],
             },
@@ -7043,6 +7085,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           hardware: {
             ...s.hardware,
             isBusy: true,
+            installingCoreId: 'esp32:esp32',
             progress: {
               phase: 'SYNC',
               pct: 15,
@@ -7100,6 +7143,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             hardware: {
               ...s.hardware,
               isBusy: false,
+              installingCoreId: null,
               missingCore: null,
               installedCores: updatedCores,
               progress: {
@@ -7118,6 +7162,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             hardware: {
               ...s.hardware,
               isBusy: false,
+              installingCoreId: null,
               progress: { phase: 'ERROR', pct: 0, message: msg },
               logs: [...s.hardware.logs, `ERR Persediaan ESP32: ${msg}`],
             },
