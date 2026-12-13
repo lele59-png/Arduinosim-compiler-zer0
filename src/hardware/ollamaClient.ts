@@ -74,9 +74,110 @@ export interface OllamaChatMessage {
   content: string;
 }
 
+export interface OllamaRamGpuConfig {
+  numCtx: number;
+  numGpu: number; // -1 = Auto GPU/CPU, 0 = CPU Only, >0 = GPU layers
+  numThread: number; // 0 = Auto CPU threads
+  lowVram: boolean;
+  numBatch: number;
+  maxLoadedModels: number;
+}
+
+export const DEFAULT_OLLAMA_RAM_GPU_CONFIG: OllamaRamGpuConfig = {
+  numCtx: 4096,
+  numGpu: -1,
+  numThread: 0,
+  lowVram: false,
+  numBatch: 256,
+  maxLoadedModels: 1,
+};
+
+export const OLLAMA_RAM_GPU_PRESETS: Array<{
+  id: 'low_ram' | 'balanced' | 'high_gpu';
+  labelMs: string;
+  labelEn: string;
+  descMs: string;
+  descEn: string;
+  config: OllamaRamGpuConfig;
+}> = [
+  {
+    id: 'low_ram',
+    labelMs: 'Jimat RAM (4 GB / CPU)',
+    labelEn: 'Low RAM (4 GB / CPU)',
+    descMs: 'Konteks 2048, CPU sahaja (num_gpu=0), Low VRAM aktif.',
+    descEn: '2048 context, CPU-only (num_gpu=0), Low VRAM enabled.',
+    config: {
+      numCtx: 2048,
+      numGpu: 0,
+      numThread: 4,
+      lowVram: true,
+      numBatch: 128,
+      maxLoadedModels: 1,
+    },
+  },
+  {
+    id: 'balanced',
+    labelMs: 'Seimbang (8 GB RAM)',
+    labelEn: 'Balanced (8 GB RAM)',
+    descMs: 'Konteks 4096, GPU/CPU automatik, batch 256.',
+    descEn: '4096 context, automatic GPU/CPU split, batch 256.',
+    config: { ...DEFAULT_OLLAMA_RAM_GPU_CONFIG },
+  },
+  {
+    id: 'high_gpu',
+    labelMs: 'Prestasi Tinggi (GPU / 12+ GB)',
+    labelEn: 'High Performance (GPU / 12+ GB)',
+    descMs: 'Konteks 8192, muat penuh lapisan ke GPU (num_gpu=99).',
+    descEn: '8192 context, full GPU offload (num_gpu=99).',
+    config: {
+      numCtx: 8192,
+      numGpu: 99,
+      numThread: 0,
+      lowVram: false,
+      numBatch: 512,
+      maxLoadedModels: 1,
+    },
+  },
+];
+
+const STORAGE_OLLAMA_RAM_GPU_KEY = 'arduinosim_ollama_ram_gpu_v1';
+
+export function loadSavedOllamaRamGpuConfig(): OllamaRamGpuConfig {
+  try {
+    const raw = localStorage.getItem(STORAGE_OLLAMA_RAM_GPU_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        numCtx: Number(parsed?.numCtx) || DEFAULT_OLLAMA_RAM_GPU_CONFIG.numCtx,
+        numGpu: typeof parsed?.numGpu === 'number' ? parsed.numGpu : DEFAULT_OLLAMA_RAM_GPU_CONFIG.numGpu,
+        numThread: typeof parsed?.numThread === 'number' ? parsed.numThread : DEFAULT_OLLAMA_RAM_GPU_CONFIG.numThread,
+        lowVram: Boolean(parsed?.lowVram),
+        numBatch: Number(parsed?.numBatch) || DEFAULT_OLLAMA_RAM_GPU_CONFIG.numBatch,
+        maxLoadedModels: Number(parsed?.maxLoadedModels) || DEFAULT_OLLAMA_RAM_GPU_CONFIG.maxLoadedModels,
+      };
+    }
+  } catch {
+    // ignore invalid localStorage entry
+  }
+  return { ...DEFAULT_OLLAMA_RAM_GPU_CONFIG };
+}
+
+export function saveOllamaRamGpuConfigLocal(cfg: OllamaRamGpuConfig): void {
+  try {
+    localStorage.setItem(STORAGE_OLLAMA_RAM_GPU_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export interface ElectronOllamaBridge {
   isElectron?: boolean;
   getStatus: () => Promise<OllamaStatus>;
+  getSettings?: () => Promise<{ ok: boolean; enabled?: boolean; ramGpu?: OllamaRamGpuConfig }>;
+  saveSettings?: (payload: {
+    ramGpu: OllamaRamGpuConfig;
+    restartIfRunning?: boolean;
+  }) => Promise<{ ok: boolean; enabled?: boolean; ramGpu?: OllamaRamGpuConfig; status?: OllamaStatus }>;
   startServer: () => Promise<{ ok: boolean; status?: OllamaStatus; error?: string }>;
   stopServer: () => Promise<{ ok: boolean; status?: OllamaStatus; error?: string }>;
   setEnabled: (enabled: boolean) => Promise<{ ok: boolean; status?: OllamaStatus; error?: string }>;
@@ -94,6 +195,7 @@ export interface ElectronOllamaBridge {
     requestId: string;
     model: string;
     messages: OllamaChatMessage[];
+    options?: Partial<OllamaRamGpuConfig>;
   }) => Promise<{ ok: boolean; content?: string; error?: string }>;
   stopChat: (requestId: string) => Promise<{ ok: boolean }>;
   onInstallProgress: (cb: (data: { message: string; pct?: number }) => void) => () => void;
@@ -556,3 +658,24 @@ export function buildChatbotProjectContextBlock(params: {
 
   return sections.join('\n\n');
 }
+
+export function buildCircuitAdvisorPrompt(params: {
+  board: BoardDefinition;
+  components: PlacedComponent[];
+  wires: WireConnection[];
+  isMs: boolean;
+}): string {
+  const { board, components, wires, isMs } = params;
+  const partList =
+    components.length > 0
+      ? components.map((c) => `${c.label || c.defId} (${c.defId})`).join(', ')
+      : isMs
+      ? 'Tiada komponen diletakkan lagi'
+      : 'No components placed yet';
+
+  if (isMs) {
+    return `Bantu saya membina litar lengkap untuk board ${board.name} (${board.mcu}, ${board.voltage}V).\nKomponen semasa di kanvas (${components.length}): ${partList}. Jumlah wayar: ${wires.length}.\n\nSila berikan:\n1. Senarai komponen & nilai perintang yang disyorkan (cth. 220 ohm untuk LED).\n2. Jadual sambungan pin dari board ${board.name} ke setiap pin komponen (elakkan pin strapping/boot ESP32 jika guna ESP32).\n3. Kod C++ lengkap dalam blok \`\`\`cpp\`\`\` dengan definisi pin \`#define\` atau \`const int\` yang jelas supaya Auto Circuit Builder boleh mengesan dan membina sambungan secara automatik.`;
+  }
+  return `Help me build a complete circuit for ${board.name} (${board.mcu}, ${board.voltage}V).\nCurrent placed components (${components.length}): ${partList}. Current wire count: ${wires.length}.\n\nPlease provide:\n1. Recommended component list & resistor values (e.g. 220 ohm for LEDs).\n2. Exact pin-to-pin wiring table for ${board.name} (avoiding boot/strapping conflicts on ESP32).\n3. Complete \`\`\`cpp\`\`\` code with clear \`#define\` or \`const int\` pin declarations so the Auto Circuit Builder can automatically wire the circuit.`;
+}
+

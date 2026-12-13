@@ -1,5 +1,5 @@
 export type LanguageCode = 'ms' | 'en';
-export type ThemeMode = 'DARK' | 'LIGHT' | 'BLACK_RED';
+export type ThemeMode = 'DARK' | 'LIGHT';
 export type SyntaxThemeId =
   | 'DEFAULT'
   | 'MONOKAI'
@@ -145,6 +145,7 @@ export type SerialTab =
   | 'OSCILLOSCOPE'
   | 'BUS_SNIFFER'
   | 'I2C_TELEMETRY'
+  | 'VIRTUAL_ESP32'
   | 'WIRELESS'
   | 'GPIO'
   | 'DEBUG'
@@ -550,6 +551,8 @@ export interface PlacedComponent {
   instanceId: string;
   defId: string;
   label?: string;
+  groupId?: string;
+  groupLabel?: string;
   x: number;
   y: number;
   rotation: number;
@@ -951,6 +954,57 @@ export interface DebugWatchVar {
   scope: 'global' | 'local';
 }
 
+export type McsWpModule =
+  | 'SYSTEM'
+  | 'FILE_TRANSFER'
+  | 'GYRO_MOUSE'
+  | 'MUSIC_PLAYER'
+  | 'BOT_CONTROLLER'
+  | 'GAME_CONTROLLER'
+  | 'SERIAL_TERMINAL';
+
+export type McsWpTransport = 'WIFI_WS' | 'RFCOMM' | 'BLE' | 'VIRTUAL' | 'COM';
+
+export interface McsWpEnvelope<T = unknown> {
+  version: '1.0';
+  protocol: 'MCS-WP';
+  sessionId: string;
+  module: McsWpModule;
+  type: string;
+  sequenceNumber: number;
+  timestamp: number;
+  payload: T;
+  checksum: string;
+  ackRequired?: boolean;
+}
+
+export interface McsWpPacketLogEntry {
+  id: string;
+  direction: 'TX' | 'RX';
+  transport: McsWpTransport;
+  module: McsWpModule;
+  type: string;
+  seq: number;
+  checksum: string;
+  ackStatus: 'ACKED' | 'PENDING' | 'NACK' | 'NONE';
+  retries: number;
+  timestamp: number;
+  summary: string;
+}
+
+export interface VirtualEsp32StorageFile {
+  id: string;
+  path: string;
+  name: string;
+  mime: string;
+  sizeBytes: number;
+  checksum: string;
+  createdAt: number;
+  sourceTransport: McsWpTransport | 'LOCAL';
+  dataUrl?: string;
+  textContent?: string;
+}
+
 export type BtRemoteMode = 'REMOTE_CONTROL' | 'REMOTE_SENSOR' | 'FULL_LAB';
 
 export type BtRemotePacketType =
@@ -977,7 +1031,7 @@ export interface BtRemoteClientInfo {
   clientId: string;
   name: string;
   address: string;
-  transport: 'RFCOMM' | 'BLE' | 'COM';
+  transport: 'RFCOMM' | 'BLE' | 'COM' | 'WIFI_WS' | 'VIRTUAL';
   mode: BtRemoteMode;
   connectedAt: number;
   lastHeartbeatAt: number;
@@ -1438,27 +1492,19 @@ const BASE_WORKSPACE_TOKENS: Record<ThemeMode, Record<
   string
 >> = {
   LIGHT: {
-    '--ide-app-bg': '#f1f5f9',
+    '--ide-app-bg': '#f6faf7',
     '--ide-panel-surface': '#ffffff',
-    '--ide-header-surface': '#f8fafc',
-    '--ide-border-subtle': '#cbd5e1',
-    '--ide-canvas-bench': '#e2e8f0',
-    '--ide-accent': '#0d9488',
+    '--ide-header-surface': '#edf7f0',
+    '--ide-border-subtle': '#b7dfc4',
+    '--ide-canvas-bench': '#eef6f0',
+    '--ide-accent': '#16a34a',
   },
   DARK: {
-    '--ide-app-bg': '#0b111c',
-    '--ide-panel-surface': '#111927',
-    '--ide-header-surface': '#162032',
-    '--ide-border-subtle': '#243249',
-    '--ide-canvas-bench': '#0a101b',
-    '--ide-accent': '#14b8a6',
-  },
-  BLACK_RED: {
-    '--ide-app-bg': '#09090b',
-    '--ide-panel-surface': '#121216',
-    '--ide-header-surface': '#1a1215',
-    '--ide-border-subtle': '#3f1d24',
-    '--ide-canvas-bench': '#08080a',
+    '--ide-app-bg': '#050507',
+    '--ide-panel-surface': '#0d0d11',
+    '--ide-header-surface': '#160a0d',
+    '--ide-border-subtle': '#421720',
+    '--ide-canvas-bench': '#060608',
     '--ide-accent': '#dc2626',
   },
 };
@@ -1481,48 +1527,33 @@ const BASE_DEFAULT_SYNTAX_TOKENS: Record<ThemeMode, Record<
 >> = {
   LIGHT: {
     '--syntax-editor-bg': '#ffffff',
-    '--syntax-editor-text': '#1e293b',
-    '--syntax-editor-caret': '#0d9488',
-    '--syntax-gutter-bg': '#f1f5f9',
-    '--prism-keyword': '#7c3aed',
-    '--prism-type': '#0891b2',
-    '--prism-function': '#0284c7',
-    '--prism-constant': '#d97706',
-    '--prism-macro': '#e11d48',
-    '--prism-string': '#059669',
-    '--prism-comment': '#94a3b8',
-    '--prism-number': '#ea580c',
-    '--prism-operator': '#64748b',
+    '--syntax-editor-text': '#09090b',
+    '--syntax-editor-caret': '#16a34a',
+    '--syntax-gutter-bg': '#f0f9f2',
+    '--prism-keyword': '#15803d',
+    '--prism-type': '#047857',
+    '--prism-function': '#0f766e',
+    '--prism-constant': '#b45309',
+    '--prism-macro': '#be123c',
+    '--prism-string': '#166534',
+    '--prism-comment': '#6b7280',
+    '--prism-number': '#c2410c',
+    '--prism-operator': '#374151',
   },
   DARK: {
-    '--syntax-editor-bg': '#0d1522',
-    '--syntax-editor-text': '#e2e8f0',
-    '--syntax-editor-caret': '#2dd4bf',
-    '--syntax-gutter-bg': '#0a101b',
-    '--prism-keyword': '#c084fc',
-    '--prism-type': '#22d3ee',
-    '--prism-function': '#38bdf8',
-    '--prism-constant': '#fbbf24',
-    '--prism-macro': '#fb7185',
-    '--prism-string': '#34d399',
-    '--prism-comment': '#64748b',
-    '--prism-number': '#fb923c',
-    '--prism-operator': '#94a3b8',
-  },
-  BLACK_RED: {
-    '--syntax-editor-bg': '#0c0c0f',
-    '--syntax-editor-text': '#f4f4f5',
-    '--syntax-editor-caret': '#f87171',
-    '--syntax-gutter-bg': '#100b0e',
-    '--prism-keyword': '#c084fc',
-    '--prism-type': '#2dd4bf',
-    '--prism-function': '#38bdf8',
+    '--syntax-editor-bg': '#08080b',
+    '--syntax-editor-text': '#ffffff',
+    '--syntax-editor-caret': '#ef4444',
+    '--syntax-gutter-bg': '#10080b',
+    '--prism-keyword': '#f87171',
+    '--prism-type': '#fca5a5',
+    '--prism-function': '#ffffff',
     '--prism-constant': '#facc15',
-    '--prism-macro': '#f87171',
-    '--prism-string': '#4ade80',
-    '--prism-comment': '#71717a',
+    '--prism-macro': '#ef4444',
+    '--prism-string': '#86efac',
+    '--prism-comment': '#9ca3af',
     '--prism-number': '#fb923c',
-    '--prism-operator': '#a1a1aa',
+    '--prism-operator': '#d4d4d8',
   },
 };
 

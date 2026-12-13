@@ -44,6 +44,7 @@ import { BusProtocolSnifferPane } from './BusProtocolSnifferPane';
 import { I2cTelemetryChartPane } from './I2cTelemetryChartPane';
 import { GpioMonitorPane } from './GpioMonitorPane';
 import { DebugCheckerPane } from './DebugCheckerPane';
+import { VirtualEsp32Pane } from './VirtualEsp32Pane';
 
 const BAUD_OPTIONS = [
   300,
@@ -116,6 +117,7 @@ export const SerialConsolePane: React.FC = () => {
     restoreCodeBackup,
     runBuildRecoveryAndRetry,
     clearBuildCache,
+    virtualEsp32Files,
   } = useIde();
 
   const [panelHeight, setPanelHeight] = useState(190);
@@ -376,6 +378,24 @@ export const SerialConsolePane: React.FC = () => {
         >
           <Radio className="w-3.5 h-3.5" />
           <span>{t.wirelessTitle}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSerialTab('VIRTUAL_ESP32')}
+          className={`h-7 px-2.5 rounded-md flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer ${
+            state.serialTab === 'VIRTUAL_ESP32'
+              ? 'bg-teal-600/20 text-teal-600 dark:text-teal-400 font-semibold'
+              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
+          }`}
+        >
+          <Cpu className="w-3.5 h-3.5" />
+          <span>Virtual ESP32</span>
+          {virtualEsp32Files.length > 0 && (
+            <span className="px-1 rounded bg-emerald-500/20 text-emerald-500 text-[10px] font-bold">
+              {virtualEsp32Files.length}
+            </span>
+          )}
         </button>
 
         <button
@@ -1449,6 +1469,8 @@ export const SerialConsolePane: React.FC = () => {
               </div>
             </div>
           )}
+
+          {state.serialTab === 'VIRTUAL_ESP32' && <VirtualEsp32Pane />}
 
           {state.serialTab === 'STATS' && <ProjectStatsTab />}
         </div>

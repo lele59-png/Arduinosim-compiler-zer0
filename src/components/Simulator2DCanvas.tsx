@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Box,
+  BoxSelect,
   Cable,
   Camera,
   Check,
@@ -14,13 +16,17 @@ import {
   Crosshair,
   FileJson,
   Grid3x3,
+  Group,
   Hand,
+  History,
   LayoutGrid,
+  LocateFixed,
   Maximize2,
   Mic,
   Minimize2,
   MoreHorizontal,
   Pencil,
+  PlugZap,
   Plus,
   Redo2,
   RotateCcw,
@@ -33,6 +39,7 @@ import {
   Tag,
   Trash2,
   Undo2,
+  Ungroup,
   Zap,
   ZoomIn,
   ZoomOut,
@@ -53,8 +60,10 @@ import {
   getRotatedComponentPinPos,
   GRID_ORIGIN_X,
   GRID_ORIGIN_Y,
+  SNAP_GRID_PITCHES,
   snapComponentToBreadboardGrid,
   type PinAlignmentInfo,
+  type SnapGridPitch,
 } from '../sim/breadboardLayout';
 import { resolveComponentLabels } from '../sim/componentLabels';
 import { getComponentSimCapability } from '../sim/autoComponentFactory';
@@ -163,7 +172,15 @@ export const Simulator2DCanvas: React.FC = () => {
     pasteComponentAt,
     duplicateComponent,
     moveComponent,
+    moveComponentsDelta,
     snapComponentToHole,
+    snapComponentsBlockToGrid,
+    alignAllComponentsToGrid,
+    groupComponents,
+    ungroupComponents,
+    duplicateComponentGroup,
+    removeComponentGroup,
+    wireGroupBlock,
     rotateComponent,
     transformComponent,
     removeComponent,
@@ -183,9 +200,18 @@ export const Simulator2DCanvas: React.FC = () => {
     canRedoCircuit,
     undoCircuit,
     redoCircuit,
+    undoCircuitSteps,
+    redoCircuitSteps,
     pushCircuitUndoSnapshot,
     setShowExportConfig,
+    uncertainConnections,
+    dismissUncertainConnection,
+    dismissAllUncertainConnections,
+    replaceUncertainComponent,
+    jumpToCodeLine,
   } = useIde();
+
+  const [uncertainDrawerOpen, setUncertainDrawerOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -207,7 +233,30 @@ export const Simulator2DCanvas: React.FC = () => {
   const [wireMode, setWireMode] = useState(false);
   const [wireInspectorMode, setWireInspectorMode] = useState(false);
   const [noteMode, setNoteMode] = useState(false);
-  const [snapGridEnabled, setSnapGridEnabled] = useState(true);
+  const [snapGridEnabled, setSnapGridEnabled] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem('microcontrolsim_2d_snap_grid_v1');
+      return stored === null ? true : stored === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [snapGridPitch, setSnapGridPitch] = useState<SnapGridPitch>(() => {
+    try {
+      const n = Number(localStorage.getItem('microcontrolsim_2d_snap_pitch_v1'));
+      return SNAP_GRID_PITCHES.includes(n as SnapGridPitch) ? (n as SnapGridPitch) : 16;
+    } catch {
+      return 16;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('microcontrolsim_2d_snap_grid_v1', String(snapGridEnabled));
+      localStorage.setItem('microcontrolsim_2d_snap_pitch_v1', String(snapGridPitch));
+    } catch {
+      // ignore storage errors
+    }
+  }, [snapGridEnabled, snapGridPitch]);
   const [spacePanActive, setSpacePanActive] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const isPointerInsideCanvasRef = useRef(false);
@@ -216,6 +265,15 @@ export const Simulator2DCanvas: React.FC = () => {
   const [wiringFromRef, setWiringFromRef] = useState<string | null>(null);
   const [wiringCursorWorld, setWiringCursorWorld] = useState<[number, number] | null>(null);
   const [selectedCompId, setSelectedCompId] = useState<string | null>(null);
+  const [selectedCompIds, setSelectedCompIds] = useState<string[]>([]);
+  const [marqueeMode, setMarqueeMode] = useState(false);
+  const [marqueeRectWorld, setMarqueeRectWorld] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+  const [showHistoryPopover, setShowHistoryPopover] = useState(false);
   const [selectedWireId, setSelectedWireId] = useState<string | null>(null);
   const [hoveredWireId, setHoveredWireId] = useState<string | null>(null);
   const [inspectorCallout, setInspectorCallout] = useState<{
@@ -391,7 +449,7 @@ export const Simulator2DCanvas: React.FC = () => {
   }, [update2dToolbarScroll]);
 
   const pointerDragRef = useRef<{
-    mode: 'NONE' | 'PAN' | 'COMP' | 'ROTATE' | 'RESIZE' | 'NOTE' | 'NOTE_RESIZE';
+    mode: 'NONE' | 'PAN' | 'COMP' | 'ROTATE' | 'RESIZE' | 'NOTE' | 'NOTE_RESIZE' | 'MARQUEE';
     startScreenX: number;
     startScreenY: number;
     startPanX: number;
@@ -399,6 +457,11 @@ export const Simulator2DCanvas: React.FC = () => {
     compId?: string;
     compStartX?: number;
     compStartY?: number;
+    movingCompIds?: string[];
+    lastDeltaX?: number;
+    lastDeltaY?: number;
+    marqueeStartX?: number;
+    marqueeStartY?: number;
     noteId?: string;
     noteStartX?: number;
     noteStartY?: number;
@@ -411,7 +474,12 @@ export const Simulator2DCanvas: React.FC = () => {
     startCornerDist?: number;
     compStartScale?: number;
     handleId?: TransformHandleId;
-    beforeCircuit?: { components: PlacedComponent[]; wires: WireConnection[]; notes: CircuitNote[] };
+    beforeCircuit?: {
+      components: PlacedComponent[];
+      wires: WireConnection[];
+      notes: CircuitNote[];
+      actionLabel?: string;
+    };
     moved: boolean;
   }>({ mode: 'NONE', startScreenX: 0, startScreenY: 0, startPanX: 0, startPanY: 0, moved: false });
 
@@ -728,6 +796,121 @@ export const Simulator2DCanvas: React.FC = () => {
     [state.definitions, selectedComp]
   );
 
+  const selectedIdsSet = useMemo(() => {
+    const s = new Set<string>(selectedCompIds);
+    if (selectedCompId) s.add(selectedCompId);
+    return s;
+  }, [selectedCompId, selectedCompIds]);
+
+  const activeSelectedComps = useMemo(
+    () => state.components.filter((c) => selectedIdsSet.has(c.instanceId)),
+    [selectedIdsSet, state.components]
+  );
+
+  const activeGroupId = useMemo(() => {
+    if (activeSelectedComps.length < 2) return null;
+    const gids = new Set(activeSelectedComps.map((c) => c.groupId).filter(Boolean));
+    if (gids.size !== 1) return null;
+    const candidateGid = Array.from(gids)[0] as string;
+    const totalInGroup = state.components.filter((c) => c.groupId === candidateGid).length;
+    return totalInGroup === activeSelectedComps.length ? candidateGid : null;
+  }, [activeSelectedComps, state.components]);
+
+  const activeGroupLabel = useMemo(() => {
+    if (!activeGroupId) return null;
+    return activeSelectedComps.find((c) => c.groupLabel)?.groupLabel ?? 'Block';
+  }, [activeGroupId, activeSelectedComps]);
+
+  const canGroupSelection = activeSelectedComps.length >= 2 && !activeGroupId;
+
+  const componentGroups = useMemo(() => {
+    const byGroup = new Map<string, PlacedComponent[]>();
+    for (const c of state.components) {
+      if (!c.groupId) continue;
+      const list = byGroup.get(c.groupId) ?? [];
+      list.push(c);
+      byGroup.set(c.groupId, list);
+    }
+    const result: Array<{
+      groupId: string;
+      label: string;
+      members: PlacedComponent[];
+      minX: number;
+      minY: number;
+      maxX: number;
+      maxY: number;
+      freePinCount: number;
+    }> = [];
+    for (const [groupId, members] of byGroup.entries()) {
+      if (members.length < 2) continue;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let freePinCount = 0;
+      for (const comp of members) {
+        const def = state.definitions.find((d) => d.id === comp.defId);
+        if (!def) continue;
+        minX = Math.min(minX, comp.x);
+        minY = Math.min(minY, comp.y);
+        maxX = Math.max(maxX, comp.x + def.width);
+        maxY = Math.max(maxY, comp.y + def.height);
+        for (const p of def.pins) {
+          const ref = `${comp.instanceId}:${p.name}`;
+          if (!state.wires.some((w) => w.fromRef === ref || w.toRef === ref)) {
+            freePinCount += 1;
+          }
+        }
+      }
+      if (!Number.isFinite(minX)) continue;
+      result.push({
+        groupId,
+        label: members.find((m) => m.groupLabel)?.groupLabel ?? 'Block',
+        members,
+        minX,
+        minY,
+        maxX,
+        maxY,
+        freePinCount,
+      });
+    }
+    return result;
+  }, [state.components, state.definitions, state.wires]);
+
+  const selectCompWithGroup = useCallback(
+    (compId: string, opts?: { shiftKey?: boolean; altKey?: boolean }) => {
+      const comp = state.components.find((c) => c.instanceId === compId);
+      if (!comp) return;
+      const groupMembers =
+        !opts?.altKey && comp.groupId
+          ? state.components.filter((c) => c.groupId === comp.groupId).map((c) => c.instanceId)
+          : [compId];
+      if (opts?.shiftKey) {
+        setSelectedCompIds((prev) => {
+          const base = new Set(prev.length > 0 ? prev : selectedCompId ? [selectedCompId] : []);
+          const allPresent = groupMembers.every((id) => base.has(id));
+          if (allPresent) {
+            groupMembers.forEach((id) => base.delete(id));
+          } else {
+            groupMembers.forEach((id) => base.add(id));
+          }
+          const arr = Array.from(base);
+          setSelectedCompId(arr.length > 0 ? arr[arr.length - 1] : null);
+          return arr;
+        });
+      } else {
+        setSelectedCompIds(groupMembers);
+        setSelectedCompId(compId);
+      }
+    },
+    [selectedCompId, state.components]
+  );
+
+  const clearCompSelection = useCallback(() => {
+    setSelectedCompId(null);
+    setSelectedCompIds([]);
+  }, []);
+
   useEffect(() => {
     if (selectedComp && selectedDef?.model === 'resistor') {
       setResistorDraft(String(selectedComp.params.resistanceOhm ?? selectedDef.params.resistanceOhm ?? 220));
@@ -735,11 +918,16 @@ export const Simulator2DCanvas: React.FC = () => {
   }, [selectedComp, selectedDef]);
 
   useEffect(() => {
-    if (selectedCompId && !state.components.some((c) => c.instanceId === selectedCompId)) {
+    const validIds = new Set(state.components.map((c) => c.instanceId));
+    if (selectedCompId && !validIds.has(selectedCompId)) {
       setSelectedCompId(null);
       setShowCompMenu(false);
     }
-    if (editingPropsCompId && !state.components.some((c) => c.instanceId === editingPropsCompId)) {
+    setSelectedCompIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+    if (editingPropsCompId && !validIds.has(editingPropsCompId)) {
       setEditingPropsCompId(null);
     }
   }, [editingPropsCompId, selectedCompId, state.components]);
@@ -1145,33 +1333,34 @@ export const Simulator2DCanvas: React.FC = () => {
     ctx.clearRect(0, 0, canvasSize.w, canvasSize.h);
 
     const isDark = state.theme !== 'LIGHT';
-    ctx.fillStyle = isDark ? '#060b18' : '#eff4f9';
+    ctx.fillStyle = isDark ? '#060608' : '#f4faf5';
     ctx.fillRect(0, 0, canvasSize.w, canvasSize.h);
 
     ctx.translate(pan.x, pan.y);
     ctx.scale(zoom, zoom);
 
-    // Breadboard-aligned 16px snapping grid (major lines every 5 columns / 80px)
+    // Breadboard-aligned snapping grid (8px fine / 16px hole pitch / 32px coarse; major lines every 5 steps)
+    const activePitch = snapGridPitch || BB_PITCH;
     const minorStartX =
-      GRID_ORIGIN_X + Math.floor((WORLD_MIN_X - 200 - GRID_ORIGIN_X) / BB_PITCH) * BB_PITCH;
+      GRID_ORIGIN_X + Math.floor((WORLD_MIN_X - 200 - GRID_ORIGIN_X) / activePitch) * activePitch;
     const minorStartY =
-      GRID_ORIGIN_Y + Math.floor((WORLD_MIN_Y - 200 - GRID_ORIGIN_Y) / BB_PITCH) * BB_PITCH;
+      GRID_ORIGIN_Y + Math.floor((WORLD_MIN_Y - 200 - GRID_ORIGIN_Y) / activePitch) * activePitch;
     ctx.lineWidth = 1 / zoom;
-    for (let gx = minorStartX; gx < WORLD_MAX_X + 200; gx += BB_PITCH) {
-      const colStep = Math.round((gx - GRID_ORIGIN_X) / BB_PITCH);
+    for (let gx = minorStartX; gx < WORLD_MAX_X + 200; gx += activePitch) {
+      const colStep = Math.round((gx - GRID_ORIGIN_X) / activePitch);
       const isMajor = colStep % 5 === 0;
       ctx.strokeStyle = snapGridEnabled
         ? isMajor
           ? isDark
-            ? 'rgba(45,212,191,0.11)'
-            : 'rgba(13,148,136,0.12)'
+            ? 'rgba(220,38,38,0.18)'
+            : 'rgba(22,163,74,0.16)'
           : isDark
-          ? 'rgba(148,163,184,0.065)'
-          : 'rgba(15,23,42,0.05)'
+          ? 'rgba(255,255,255,0.06)'
+          : 'rgba(9,9,11,0.055)'
         : isMajor
         ? isDark
-          ? 'rgba(148,163,184,0.045)'
-          : 'rgba(15,23,42,0.04)'
+          ? 'rgba(220,38,38,0.08)'
+          : 'rgba(22,163,74,0.06)'
         : 'transparent';
       if (ctx.strokeStyle === 'transparent') continue;
       ctx.beginPath();
@@ -1179,17 +1368,17 @@ export const Simulator2DCanvas: React.FC = () => {
       ctx.lineTo(gx, WORLD_MAX_Y + 200);
       ctx.stroke();
     }
-    for (let gy = minorStartY; gy < WORLD_MAX_Y + 200; gy += BB_PITCH) {
-      const rowStep = Math.round((gy - GRID_ORIGIN_Y) / BB_PITCH);
+    for (let gy = minorStartY; gy < WORLD_MAX_Y + 200; gy += activePitch) {
+      const rowStep = Math.round((gy - GRID_ORIGIN_Y) / activePitch);
       const isMajor = rowStep % 5 === 0;
       ctx.strokeStyle = snapGridEnabled
         ? isMajor
           ? isDark
-            ? 'rgba(45,212,191,0.11)'
-            : 'rgba(13,148,136,0.12)'
+            ? 'rgba(45,212,191,0.12)'
+            : 'rgba(13,148,136,0.13)'
           : isDark
-          ? 'rgba(148,163,184,0.065)'
-          : 'rgba(15,23,42,0.05)'
+          ? 'rgba(148,163,184,0.07)'
+          : 'rgba(15,23,42,0.055)'
         : isMajor
         ? isDark
           ? 'rgba(148,163,184,0.045)'
@@ -1212,14 +1401,62 @@ export const Simulator2DCanvas: React.FC = () => {
     );
     drawMcuBoard(ctx, selectedBoard, state.pinStates, state.netlist, hoveredRef, wiringFromRef);
 
+    // Draw component group block frames behind placed components
+    for (const grp of componentGroups) {
+      const isActiveGrp = activeGroupId === grp.groupId || grp.members.some((m) => selectedIdsSet.has(m.instanceId));
+      const padX = 10;
+      const padTop = 18;
+      const padBot = 10;
+      const bx = grp.minX - padX;
+      const by = grp.minY - padTop;
+      const bw = grp.maxX - grp.minX + padX * 2;
+      const bh = grp.maxY - grp.minY + padTop + padBot;
+      ctx.save();
+      ctx.fillStyle = isActiveGrp
+        ? isDark
+          ? 'rgba(20, 184, 166, 0.09)'
+          : 'rgba(13, 148, 136, 0.08)'
+        : isDark
+        ? 'rgba(56, 189, 248, 0.045)'
+        : 'rgba(2, 132, 199, 0.04)';
+      ctx.strokeStyle = isActiveGrp ? '#14b8a6' : isDark ? 'rgba(56, 189, 248, 0.45)' : 'rgba(2, 132, 199, 0.42)';
+      ctx.lineWidth = (isActiveGrp ? 1.8 : 1.2) / Math.max(0.5, zoom);
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Group block header tag
+      const tagText = `${grp.label} · ${grp.members.length}${state.lang === 'ms' ? ' kom.' : 'p'}`;
+      ctx.font = 'bold 9px "JetBrains Mono", monospace';
+      const tw = ctx.measureText(tagText).width;
+      const pillW = tw + 10;
+      const pillH = 14;
+      ctx.fillStyle = isActiveGrp ? '#0f766e' : isDark ? 'rgba(15, 23, 42, 0.92)' : 'rgba(241, 245, 249, 0.96)';
+      ctx.strokeStyle = isActiveGrp ? '#2dd4bf' : isDark ? 'rgba(56, 189, 248, 0.6)' : 'rgba(2, 132, 199, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(bx + 6, by - 7, pillW, pillH, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = isActiveGrp ? '#ffffff' : isDark ? '#e0f2fe' : '#0f172a';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(tagText, bx + 11, by);
+      ctx.restore();
+    }
+
     for (const comp of state.components) {
       const def = state.definitions.find((d) => d.id === comp.defId);
       if (!def) continue;
+      const isSelectedItem = selectedIdsSet.has(comp.instanceId);
       drawPlacedComponent(
         ctx,
         comp,
         def,
-        comp.instanceId === selectedCompId,
+        isSelectedItem,
         state.netlist,
         hoveredRef,
         wiringFromRef,
@@ -1240,6 +1477,27 @@ export const Simulator2DCanvas: React.FC = () => {
       hoveredWireId
     );
 
+    // Highlight unconnected block pins when a group block is active
+    if (activeGroupId) {
+      for (const comp of activeSelectedComps) {
+        const def = state.definitions.find((d) => d.id === comp.defId);
+        if (!def) continue;
+        for (const p of def.pins) {
+          const ref = `${comp.instanceId}:${p.name}`;
+          const alreadyWired = state.wires.some((w) => w.fromRef === ref || w.toRef === ref);
+          if (alreadyWired) continue;
+          const [px, py] = getRotatedComponentPinPos(comp, def, p.name);
+          ctx.save();
+          ctx.strokeStyle = '#2dd4bf';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(px, py, 5.2, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
     // Component Auto-Labels (e.g. R1, LED1, BTN1)
     if (state.showComponentLabels) {
       for (const comp of state.components) {
@@ -1251,7 +1509,7 @@ export const Simulator2DCanvas: React.FC = () => {
           comp,
           def,
           designator,
-          comp.instanceId === selectedCompId,
+          selectedIdsSet.has(comp.instanceId),
           isDark
         );
       }
@@ -1478,7 +1736,7 @@ export const Simulator2DCanvas: React.FC = () => {
               .slice(0, 3)
               .map((p) => `${p.pinName}:${p.holeLabel}`)
               .join(' · ') + (activeSnapPreview.pinAlignments.length > 3 ? ' …' : '')
-          : 'Grid 16px';
+          : `Grid ${snapGridPitch}px`;
       ctx.font = 'bold 9.5px "JetBrains Mono", monospace';
       const tw = ctx.measureText(badgeLabel).width;
       const bw = tw + 12;
@@ -1591,31 +1849,52 @@ export const Simulator2DCanvas: React.FC = () => {
       }
     }
 
+    // Marquee multi-selection rectangle
+    if (marqueeRectWorld) {
+      const rx = Math.min(marqueeRectWorld.x1, marqueeRectWorld.x2);
+      const ry = Math.min(marqueeRectWorld.y1, marqueeRectWorld.y2);
+      const rw = Math.abs(marqueeRectWorld.x2 - marqueeRectWorld.x1);
+      const rh = Math.abs(marqueeRectWorld.y2 - marqueeRectWorld.y1);
+      ctx.save();
+      ctx.fillStyle = 'rgba(20, 184, 166, 0.14)';
+      ctx.strokeStyle = '#14b8a6';
+      ctx.lineWidth = 1.5 / Math.max(0.5, zoom);
+      ctx.setLineDash([5, 3]);
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.restore();
+    }
+
     ctx.restore();
   }, [
+    activeGroupId,
     activeHandle,
+    activeSelectedComps,
     activeSnapPreview,
     autoConnectMode,
     canvasSize,
+    componentGroups,
     componentLabelMap,
     dropPreview,
     formatPinRefLabel,
     hoveredHandle,
     hoveredRef,
     hoveredWireId,
+    marqueeRectWorld,
     pan,
     previewAutoRoute,
     pulsePhase,
     routedWirePaths,
     selectedBoard,
     selectedComp,
-    selectedCompId,
     selectedDef,
+    selectedIdsSet,
     selectedNoteId,
     selectedWire,
     selectedWireColor,
     selectedWireId,
     snapGridEnabled,
+    snapGridPitch,
     state.breadboardColor,
     state.components,
     state.definitions,
@@ -1749,6 +2028,17 @@ export const Simulator2DCanvas: React.FC = () => {
           setHoveredWireId(null);
           return;
         }
+        if (showHistoryPopover) {
+          e.preventDefault();
+          setShowHistoryPopover(false);
+          return;
+        }
+        if (marqueeMode) {
+          e.preventDefault();
+          setMarqueeMode(false);
+          setMarqueeRectWorld(null);
+          return;
+        }
         if (wireMode) {
           e.preventDefault();
           setWireMode(false);
@@ -1779,6 +2069,25 @@ export const Simulator2DCanvas: React.FC = () => {
             redoCircuit();
             return;
           }
+          if (key === 'a' && !e.shiftKey && state.components.length > 0) {
+            e.preventDefault();
+            const allIds = state.components.map((c) => c.instanceId);
+            setSelectedCompIds(allIds);
+            setSelectedCompId(allIds[allIds.length - 1] ?? null);
+            setSelectedWireId(null);
+            setSelectedNoteId(null);
+            return;
+          }
+          if (key === 'g' && !e.shiftKey && canGroupSelection) {
+            e.preventDefault();
+            groupComponents(activeSelectedComps.map((c) => c.instanceId));
+            return;
+          }
+          if (key === 'g' && e.shiftKey && activeGroupId) {
+            e.preventDefault();
+            ungroupComponents(activeGroupId);
+            return;
+          }
           if (key === 'c' && !e.shiftKey && selectedCompId) {
             e.preventDefault();
             copyComponent(selectedCompId);
@@ -1787,7 +2096,7 @@ export const Simulator2DCanvas: React.FC = () => {
           if (key === 'x' && !e.shiftKey && selectedCompId) {
             e.preventDefault();
             cutComponent(selectedCompId);
-            setSelectedCompId(null);
+            clearCompSelection();
             setShowCompMenu(false);
             return;
           }
@@ -1796,18 +2105,32 @@ export const Simulator2DCanvas: React.FC = () => {
             const pastedId = pasteComponent();
             if (pastedId) {
               setSelectedCompId(pastedId);
+              setSelectedCompIds([pastedId]);
               setSelectedWireId(null);
             }
             return;
           }
-          if (key === 'd' && !e.shiftKey && selectedCompId) {
-            e.preventDefault();
-            const dupId = duplicateComponent(selectedCompId);
-            if (dupId) {
-              setSelectedCompId(dupId);
-              setSelectedWireId(null);
+          if (key === 'd' && !e.shiftKey) {
+            if (activeGroupId) {
+              e.preventDefault();
+              const ids = duplicateComponentGroup(activeGroupId);
+              if (ids.length > 0) {
+                setSelectedCompIds(ids);
+                setSelectedCompId(ids[0]);
+                setSelectedWireId(null);
+              }
+              return;
             }
-            return;
+            if (selectedCompId) {
+              e.preventDefault();
+              const dupId = duplicateComponent(selectedCompId);
+              if (dupId) {
+                setSelectedCompId(dupId);
+                setSelectedCompIds([dupId]);
+                setSelectedWireId(null);
+              }
+              return;
+            }
           }
         }
 
@@ -1818,10 +2141,17 @@ export const Simulator2DCanvas: React.FC = () => {
             setSelectedNoteId(null);
             return;
           }
+          if (activeSelectedComps.length > 1) {
+            e.preventDefault();
+            removeComponentGroup(activeSelectedComps.map((c) => c.instanceId));
+            clearCompSelection();
+            setShowCompMenu(false);
+            return;
+          }
           if (selectedCompId) {
             e.preventDefault();
             removeComponent(selectedCompId);
-            setSelectedCompId(null);
+            clearCompSelection();
             setShowCompMenu(false);
             return;
           }
@@ -1829,6 +2159,47 @@ export const Simulator2DCanvas: React.FC = () => {
             e.preventDefault();
             removeWire(selectedWireId);
             setSelectedWireId(null);
+            return;
+          }
+        }
+
+        if (
+          activeSelectedComps.length > 0 &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          (e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight' ||
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown')
+        ) {
+          e.preventDefault();
+          const step = e.altKey ? 1 : snapGridEnabled ? snapGridPitch : 4;
+          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+          const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+          if (activeSelectedComps.length > 1) {
+            moveComponentsDelta(
+              activeSelectedComps.map((c) => c.instanceId),
+              dx,
+              dy
+            );
+            return;
+          }
+          const comp = activeSelectedComps[0];
+          const def = state.definitions.find((d) => d.id === comp.defId);
+          if (comp && def) {
+            const rawX = comp.x + dx;
+            const rawY = comp.y + dy;
+            if (snapGridEnabled && !e.altKey) {
+              const snap = snapComponentToBreadboardGrid(
+                { ...comp, x: rawX, y: rawY },
+                def,
+                24,
+                snapGridPitch
+              );
+              moveComponent(comp.instanceId, snap.x, snap.y);
+            } else {
+              moveComponent(comp.instanceId, rawX, rawY);
+            }
             return;
           }
         }
@@ -1855,29 +2226,45 @@ export const Simulator2DCanvas: React.FC = () => {
       window.removeEventListener('blur', onBlur);
     };
   }, [
+    activeGroupId,
+    activeSelectedComps,
+    canGroupSelection,
+    clearCompSelection,
     copyComponent,
     cutComponent,
     duplicateComponent,
+    duplicateComponentGroup,
     editingNoteId,
     editingPropsCompId,
+    groupComponents,
     inspectorCallout,
+    marqueeMode,
+    moveComponent,
+    moveComponentsDelta,
     noteMode,
     pasteComponent,
     redoCircuit,
     removeComponent,
+    removeComponentGroup,
     removeNote,
     removeWire,
     selectedCompId,
     selectedNoteId,
     selectedWireId,
+    showHistoryPopover,
+    snapGridEnabled,
+    snapGridPitch,
     state.activeModal,
     state.clipboardComponent,
+    state.components,
+    state.definitions,
     state.pendingUnsavedAction,
     state.showHardwareUpload,
     state.showKeyboardShortcuts,
     state.showSyntaxThemePreview,
     state.showThemeCustomizer,
     undoCircuit,
+    ungroupComponents,
     wireInspectorMode,
     wireMode,
     wiringFromRef,
@@ -2063,6 +2450,16 @@ export const Simulator2DCanvas: React.FC = () => {
         pushBtnPressRef.current = { compId, downAt: performance.now() };
         updateComponentRuntime(compId, (rt) => ({ ...rt, pressed: true }));
       }
+      let movingCompIds: string[] = [compId];
+      if (!e.altKey) {
+        if (comp?.groupId) {
+          movingCompIds = state.components
+            .filter((c) => c.groupId === comp.groupId)
+            .map((c) => c.instanceId);
+        } else if (selectedIdsSet.has(compId) && selectedIdsSet.size > 1) {
+          movingCompIds = Array.from(selectedIdsSet);
+        }
+      }
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
@@ -2077,7 +2474,30 @@ export const Simulator2DCanvas: React.FC = () => {
         compId,
         compStartX: comp?.x ?? 0,
         compStartY: comp?.y ?? 0,
+        movingCompIds,
+        lastDeltaX: 0,
+        lastDeltaY: 0,
         beforeCircuit: snapshotCurrentCircuit(),
+        moved: false,
+      };
+      return;
+    }
+
+    if (marqueeMode || e.shiftKey) {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      setMarqueeRectWorld({ x1: wx, y1: wy, x2: wx, y2: wy });
+      pointerDragRef.current = {
+        mode: 'MARQUEE',
+        startScreenX: sx,
+        startScreenY: sy,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        marqueeStartX: wx,
+        marqueeStartY: wy,
         moved: false,
       };
       return;
@@ -2108,6 +2528,13 @@ export const Simulator2DCanvas: React.FC = () => {
     const [wx, wy] = screenToWorld(sx, sy);
 
     const drag = pointerDragRef.current;
+    if (drag.mode === 'MARQUEE' && drag.marqueeStartX !== undefined && drag.marqueeStartY !== undefined) {
+      if (Math.hypot(sx - drag.startScreenX, sy - drag.startScreenY) > 3) {
+        drag.moved = true;
+      }
+      setMarqueeRectWorld({ x1: drag.marqueeStartX, y1: drag.marqueeStartY, x2: wx, y2: wy });
+      return;
+    }
     if (drag.mode === 'NOTE_RESIZE' && drag.noteId) {
       const dx = (sx - drag.startScreenX) / zoom;
       const dy = (sy - drag.startScreenY) / zoom;
@@ -2191,12 +2618,53 @@ export const Simulator2DCanvas: React.FC = () => {
         }
       }
       if (drag.moved) {
-        const rawX = (drag.compStartX ?? 0) + dx / zoom;
-        const rawY = (drag.compStartY ?? 0) + dy / zoom;
+        const rawDx = dx / zoom;
+        const rawDy = dy / zoom;
+        const rawX = (drag.compStartX ?? 0) + rawDx;
+        const rawY = (drag.compStartY ?? 0) + rawDy;
         const comp = state.components.find((c) => c.instanceId === drag.compId);
         const def = comp ? state.definitions.find((d) => d.id === comp.defId) : undefined;
+
+        if (drag.movingCompIds && drag.movingCompIds.length > 1) {
+          let targetDx = rawDx;
+          let targetDy = rawDy;
+          if (comp && def && snapGridEnabled && !e.altKey) {
+            const snap = snapComponentToBreadboardGrid(
+              { ...comp, x: rawX, y: rawY },
+              def,
+              24,
+              snapGridPitch
+            );
+            targetDx = snap.x - (drag.compStartX ?? 0);
+            targetDy = snap.y - (drag.compStartY ?? 0);
+            setActiveSnapPreview({
+              x: snap.x,
+              y: snap.y,
+              w: def.width,
+              h: def.height,
+              snappedToHoles: snap.snappedToHoles,
+              pinAlignments: snap.pinAlignments,
+            });
+          } else {
+            setActiveSnapPreview(null);
+          }
+          const incDx = targetDx - (drag.lastDeltaX ?? 0);
+          const incDy = targetDy - (drag.lastDeltaY ?? 0);
+          if (Math.abs(incDx) > 0.001 || Math.abs(incDy) > 0.001) {
+            moveComponentsDelta(drag.movingCompIds, incDx, incDy, { skipHistory: true });
+            drag.lastDeltaX = targetDx;
+            drag.lastDeltaY = targetDy;
+          }
+          return;
+        }
+
         if (comp && def && snapGridEnabled && !e.altKey) {
-          const snap = snapComponentToBreadboardGrid({ ...comp, x: rawX, y: rawY }, def, 24);
+          const snap = snapComponentToBreadboardGrid(
+            { ...comp, x: rawX, y: rawY },
+            def,
+            24,
+            snapGridPitch
+          );
           moveComponent(drag.compId, snap.x, snap.y, { skipHistory: true });
           setActiveSnapPreview({
             x: snap.x,
@@ -2268,6 +2736,7 @@ export const Simulator2DCanvas: React.FC = () => {
     }
     setActiveHandle(null);
     setActiveSnapPreview(null);
+    setMarqueeRectWorld(null);
     setIsPanning(false);
     pointerDragRef.current = {
       mode: 'NONE',
@@ -2291,28 +2760,71 @@ export const Simulator2DCanvas: React.FC = () => {
     pointerDragRef.current = { mode: 'NONE', startScreenX: 0, startScreenY: 0, startPanX: 0, startPanY: 0, moved: false };
     setActiveHandle(null);
     setActiveSnapPreview(null);
+    setMarqueeRectWorld(null);
     setIsPanning(false);
     if (pinchRef.current) return;
 
+    if (drag.mode === 'MARQUEE' && drag.marqueeStartX !== undefined && drag.marqueeStartY !== undefined) {
+      if (drag.moved) {
+        const minX = Math.min(drag.marqueeStartX, wx);
+        const maxX = Math.max(drag.marqueeStartX, wx);
+        const minY = Math.min(drag.marqueeStartY, wy);
+        const maxY = Math.max(drag.marqueeStartY, wy);
+        const hitIds = new Set<string>();
+        for (const comp of state.components) {
+          const def = state.definitions.find((d) => d.id === comp.defId);
+          if (!def) continue;
+          const cx1 = comp.x;
+          const cy1 = comp.y;
+          const cx2 = comp.x + def.width;
+          const cy2 = comp.y + def.height;
+          if (cx2 >= minX && cx1 <= maxX && cy2 >= minY && cy1 <= maxY) {
+            hitIds.add(comp.instanceId);
+            if (comp.groupId) {
+              state.components
+                .filter((m) => m.groupId === comp.groupId)
+                .forEach((m) => hitIds.add(m.instanceId));
+            }
+          }
+        }
+        const arr = Array.from(hitIds);
+        setSelectedCompIds(arr);
+        setSelectedCompId(arr.length > 0 ? arr[arr.length - 1] : null);
+        setSelectedWireId(null);
+        setSelectedNoteId(null);
+        if (!e.shiftKey) setMarqueeMode(false);
+      } else {
+        clearCompSelection();
+      }
+      return;
+    }
+
     if (drag.mode === 'NOTE_RESIZE' && drag.noteId) {
       if (drag.moved && drag.beforeCircuit) {
-        pushCircuitUndoSnapshot(drag.beforeCircuit);
+        pushCircuitUndoSnapshot({
+          ...drag.beforeCircuit,
+          actionLabel: isMs ? 'Saiz Semula Nota' : 'Resize Note',
+        });
       }
       return;
     }
 
     if (drag.mode === 'NOTE' && drag.noteId) {
       if (drag.moved && drag.beforeCircuit) {
-        pushCircuitUndoSnapshot(drag.beforeCircuit);
+        pushCircuitUndoSnapshot({
+          ...drag.beforeCircuit,
+          actionLabel: isMs ? 'Alih Nota' : 'Move Note',
+        });
       }
       setSelectedNoteId(drag.noteId);
-      setSelectedCompId(null);
+      clearCompSelection();
       setSelectedWireId(null);
       setShowCompMenu(false);
       return;
     }
 
     if (drag.mode === 'ROTATE' && drag.compId) {
+      const rotComp = state.components.find((c) => c.instanceId === drag.compId);
       if (!drag.moved) {
         rotateComponent(drag.compId);
       } else {
@@ -2321,31 +2833,60 @@ export const Simulator2DCanvas: React.FC = () => {
           { snapIfAligned: snapGridEnabled && !e.altKey },
           { skipHistory: true }
         );
-        if (drag.beforeCircuit) pushCircuitUndoSnapshot(drag.beforeCircuit);
+        if (drag.beforeCircuit) {
+          pushCircuitUndoSnapshot({
+            ...drag.beforeCircuit,
+            actionLabel: `${isMs ? 'Putar' : 'Rotate'} ${rotComp?.label || 'Part'}`,
+          });
+        }
       }
       return;
     }
 
     if (drag.mode === 'RESIZE' && drag.compId) {
+      const resComp = state.components.find((c) => c.instanceId === drag.compId);
       if (drag.moved) {
         transformComponent(
           drag.compId,
           { snapIfAligned: snapGridEnabled && !e.altKey },
           { skipHistory: true }
         );
-        if (drag.beforeCircuit) pushCircuitUndoSnapshot(drag.beforeCircuit);
+        if (drag.beforeCircuit) {
+          pushCircuitUndoSnapshot({
+            ...drag.beforeCircuit,
+            actionLabel: `${isMs ? 'Ubah Saiz' : 'Resize'} ${resComp?.label || 'Part'}`,
+          });
+        }
       }
       return;
     }
 
     if (drag.mode === 'COMP' && drag.moved && drag.compId) {
-      if (snapGridEnabled && !e.altKey) {
-        snapComponentToHole(drag.compId, { skipHistory: true });
+      const movedComp = state.components.find((c) => c.instanceId === drag.compId);
+      if (drag.movingCompIds && drag.movingCompIds.length > 1) {
+        if (snapGridEnabled && !e.altKey) {
+          snapComponentsBlockToGrid(drag.movingCompIds, drag.compId, snapGridPitch, { skipHistory: true });
+        }
+        if (drag.beforeCircuit) {
+          pushCircuitUndoSnapshot({
+            ...drag.beforeCircuit,
+            actionLabel: isMs
+              ? `Alih Blok (${drag.movingCompIds.length} kom.)`
+              : `Move Block (${drag.movingCompIds.length} parts)`,
+          });
+        }
+      } else {
+        if (snapGridEnabled && !e.altKey) {
+          snapComponentToHole(drag.compId, { skipHistory: true, gridPitch: snapGridPitch });
+        }
+        if (drag.beforeCircuit) {
+          pushCircuitUndoSnapshot({
+            ...drag.beforeCircuit,
+            actionLabel: `${isMs ? 'Alih' : 'Move'} ${movedComp?.label || 'Part'}`,
+          });
+        }
       }
-      if (drag.beforeCircuit) {
-        pushCircuitUndoSnapshot(drag.beforeCircuit);
-      }
-      setSelectedCompId(drag.compId);
+      selectCompWithGroup(drag.compId, { altKey: e.altKey });
       setSelectedWireId(null);
       setSelectedNoteId(null);
       return;
@@ -2468,7 +3009,7 @@ export const Simulator2DCanvas: React.FC = () => {
           return { ...rt, rotaryPos: next, rotaryPhaseA: pa, rotaryPhaseB: pb };
         });
       }
-      setSelectedCompId(compId);
+      selectCompWithGroup(compId, { shiftKey: e.shiftKey, altKey: e.altKey });
       setSelectedWireId(null);
       setInspectorCallout(null);
       setSelectedNoteId(null);
@@ -2487,7 +3028,7 @@ export const Simulator2DCanvas: React.FC = () => {
       return;
     }
 
-    setSelectedCompId(null);
+    clearCompSelection();
     setSelectedWireId(null);
     setInspectorCallout(null);
     setSelectedNoteId(null);
@@ -2601,15 +3142,17 @@ export const Simulator2DCanvas: React.FC = () => {
     const wireId = noteId || compId ? undefined : findWireAtWorld(wx, wy) ?? undefined;
     if (noteId) {
       setSelectedNoteId(noteId);
-      setSelectedCompId(null);
+      clearCompSelection();
       setSelectedWireId(null);
     } else if (compId) {
-      setSelectedCompId(compId);
+      if (!selectedIdsSet.has(compId)) {
+        selectCompWithGroup(compId);
+      }
       setSelectedWireId(null);
       setSelectedNoteId(null);
     } else if (wireId) {
       setSelectedWireId(wireId);
-      setSelectedCompId(null);
+      clearCompSelection();
       setSelectedNoteId(null);
     } else if (!isInsideBoardOrBreadboard(wx, wy)) {
       // Right-clicking outside the Breadboard & Microcontroller returns to Code + Below-Code + Simulator view
@@ -2651,7 +3194,7 @@ export const Simulator2DCanvas: React.FC = () => {
         runtimeState: defaultRuntimeState(def.params),
       };
       if (snapGridEnabled) {
-        const snap = snapComponentToBreadboardGrid(candidate, def, 28);
+        const snap = snapComponentToBreadboardGrid(candidate, def, 28, snapGridPitch);
         x = snap.x;
         y = snap.y;
         snapped = snap.snappedToHoles;
@@ -2666,7 +3209,7 @@ export const Simulator2DCanvas: React.FC = () => {
       }
       return { defId, x, y, snapped: false, holeRefs: [], pinAlignments: [] };
     },
-    [screenToWorld, snapGridEnabled, state.definitions]
+    [screenToWorld, snapGridEnabled, snapGridPitch, state.definitions]
   );
 
   const commitPaletteDropAtClient = useCallback(
@@ -2691,15 +3234,17 @@ export const Simulator2DCanvas: React.FC = () => {
         worldX: wx,
         worldY: wy,
         snapToBreadboard: snapGridEnabled,
+        gridPitch: snapGridPitch,
       });
       if (newId) {
         setSelectedCompId(newId);
+        setSelectedCompIds([newId]);
         setSelectedWireId(null);
         setShowCompMenu(false);
       }
       return true;
     },
-    [addComponent, screenToWorld, snapGridEnabled, state.definitions]
+    [addComponent, screenToWorld, snapGridEnabled, snapGridPitch, state.definitions]
   );
 
   const isComponentDragEvent = (dt: DataTransfer) => {
@@ -3050,7 +3595,7 @@ export const Simulator2DCanvas: React.FC = () => {
           </button>
         </div>
 
-        {/* Snap-to-Grid, Component Labels, Sticky Note & Breadboard Undo / Redo */}
+        {/* Snap-to-Grid Alignment Controls, Box Select, Grouping & Command History */}
         <div className="flex items-center gap-1 px-1.5 border-l border-[var(--ide-border-subtle)] shrink-0">
           <button
             type="button"
@@ -3058,8 +3603,8 @@ export const Simulator2DCanvas: React.FC = () => {
             aria-pressed={snapGridEnabled}
             title={
               isMs
-                ? 'Grid Snap: sejajarkan komponen ke lubang breadboard (tahan Alt untuk alih bebas)'
-                : 'Snap to Breadboard Grid: align parts precisely to holes (hold Alt while dragging to bypass)'
+                ? 'Snap-to-Grid: sejajarkan komponen ke grid & lubang breadboard (tahan Alt untuk alih bebas)'
+                : 'Snap-to-Grid: align parts cleanly to grid & breadboard holes (hold Alt while dragging to bypass)'
             }
             className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
               snapGridEnabled
@@ -3070,6 +3615,132 @@ export const Simulator2DCanvas: React.FC = () => {
             <Grid3x3 className="w-3.5 h-3.5" />
             <span>{isMs ? 'Snap' : 'Snap'}</span>
           </button>
+
+          <select
+            value={snapGridPitch}
+            onChange={(e) => setSnapGridPitch(Number(e.target.value) as SnapGridPitch)}
+            aria-label={isMs ? 'Saiz Grid Snap' : 'Snap Grid Size'}
+            title={isMs ? 'Saiz grid penjajaran (px)' : 'Grid alignment spacing (px)'}
+            className="h-7 px-1.5 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-[10.5px] text-slate-700 dark:text-slate-200 cursor-pointer"
+          >
+            {SNAP_GRID_PITCHES.map((pitch) => (
+              <option key={pitch} value={pitch}>
+                {pitch}px
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            disabled={state.components.length === 0}
+            onClick={() => {
+              if (activeSelectedComps.length > 1) {
+                snapComponentsBlockToGrid(
+                  activeSelectedComps.map((c) => c.instanceId),
+                  selectedCompId ?? undefined,
+                  snapGridPitch
+                );
+              } else if (selectedCompId) {
+                snapComponentToHole(selectedCompId, { gridPitch: snapGridPitch });
+              } else {
+                alignAllComponentsToGrid(snapGridPitch);
+              }
+            }}
+            title={
+              selectedCompId
+                ? isMs
+                  ? 'Sejajarkan komponen/blok dipilih ke grid sekarang'
+                  : 'Snap selected component/block to grid now'
+                : isMs
+                ? 'Sejajarkan semua komponen ke grid untuk pendawaian kemas'
+                : 'Align all components to grid for clean wiring'
+            }
+            className="h-7 px-2 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-teal-500 disabled:opacity-40 text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1 cursor-pointer transition-colors"
+          >
+            <LocateFixed className="w-3.5 h-3.5 text-teal-500" />
+            <span>{isMs ? 'Sejajar' : 'Align'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMarqueeMode((v) => {
+                const next = !v;
+                if (next) {
+                  setWireMode(false);
+                  setWireInspectorMode(false);
+                  setPanMode(false);
+                  setNoteMode(false);
+                }
+                return next;
+              });
+            }}
+            aria-pressed={marqueeMode}
+            title={
+              isMs
+                ? 'Pilih Kotak: seret di atas komponen untuk pilih & kumpul sebagai satu blok (atau tahan Shift+Seret)'
+                : 'Box Select: drag across components to select & group into a block (or Shift+Drag)'
+            }
+            className={`h-7 px-2 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+              marqueeMode
+                ? 'bg-sky-500/20 border-sky-500 text-sky-600 dark:text-sky-300'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-sky-500'
+            }`}
+          >
+            <BoxSelect className="w-3.5 h-3.5" />
+            <span>{isMs ? 'Pilih Blok' : 'Select'}</span>
+          </button>
+
+          {canGroupSelection && (
+            <button
+              type="button"
+              onClick={() => groupComponents(activeSelectedComps.map((c) => c.instanceId))}
+              title={
+                isMs
+                  ? 'Kumpul komponen dipilih menjadi satu blok (Ctrl+G)'
+                  : 'Group selected components into a single block (Ctrl+G)'
+              }
+              className="h-7 px-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <Group className="w-3.5 h-3.5" />
+              <span>
+                {isMs ? `Kumpul (${activeSelectedComps.length})` : `Group (${activeSelectedComps.length})`}
+              </span>
+            </button>
+          )}
+
+          {activeGroupId && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  wireGroupBlock(activeGroupId, {
+                    connectPower: true,
+                    connectSignals: true,
+                    wireColor: selectedWireColor,
+                  })
+                }
+                title={
+                  isMs
+                    ? 'Sambung kuasa (GND/VCC) & pin isyarat seluruh blok secara automatik'
+                    : 'Auto-wire block GND/VCC power rails & free signal pins as one block'
+                }
+                className="h-7 px-2 rounded-md bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <PlugZap className="w-3.5 h-3.5" />
+                <span>{isMs ? 'Wayar Blok' : 'Wire Block'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => ungroupComponents(activeGroupId)}
+                title={isMs ? 'Pisahkan kumpulan blok ini (Ctrl+Shift+G)' : 'Ungroup this block (Ctrl+Shift+G)'}
+                className="h-7 px-2 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-amber-500 text-[11px] font-semibold text-amber-600 dark:text-amber-300 flex items-center gap-1 cursor-pointer transition-colors"
+              >
+                <Ungroup className="w-3.5 h-3.5" />
+                <span>{isMs ? 'Pisah' : 'Ungroup'}</span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -3099,6 +3770,7 @@ export const Simulator2DCanvas: React.FC = () => {
                   setWireMode(false);
                   setWireInspectorMode(false);
                   setPanMode(false);
+                  setMarqueeMode(false);
                   setInspectorCallout(null);
                   setWiringFromRef(null);
                   setWiringCursorWorld(null);
@@ -3122,27 +3794,70 @@ export const Simulator2DCanvas: React.FC = () => {
             <span>{isMs ? 'Nota' : 'Note'}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={undoCircuit}
-            disabled={!canUndoCircuit}
-            title={isMs ? 'Buat Asal breadboard (Ctrl+Z)' : 'Undo breadboard action (Ctrl+Z)'}
-            aria-label={isMs ? 'Buat Asal breadboard' : 'Undo breadboard action'}
-            className="h-7 w-7 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center cursor-pointer"
-          >
-            <Undo2 className="w-3.5 h-3.5" />
-          </button>
+          {/* Undo / Redo Command History Cluster */}
+          <div className="flex items-center gap-0.5 pl-1 border-l border-[var(--ide-border-subtle)]">
+            <button
+              type="button"
+              onClick={undoCircuit}
+              disabled={!canUndoCircuit}
+              title={
+                canUndoCircuit
+                  ? `${isMs ? 'Buat Asal' : 'Undo'}: ${state.circuitUndoStack[state.circuitUndoStack.length - 1]?.actionLabel ?? (isMs ? 'Tindakan terakhir' : 'Last action')} (Ctrl+Z)`
+                  : isMs
+                  ? 'Tiada sejarah Buat Asal (Ctrl+Z)'
+                  : 'Nothing to Undo (Ctrl+Z)'
+              }
+              aria-label={isMs ? 'Buat Asal breadboard' : 'Undo breadboard action'}
+              className="h-7 px-2 rounded-l-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-teal-500 disabled:opacity-40 disabled:pointer-events-none flex items-center gap-1 cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>{isMs ? 'Asal' : 'Undo'}</span>
+              {state.circuitUndoStack.length > 0 && (
+                <span className="font-mono-code text-[10px] text-teal-600 dark:text-teal-300">
+                  ({state.circuitUndoStack.length})
+                </span>
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={redoCircuit}
-            disabled={!canRedoCircuit}
-            title={isMs ? 'Buat Semula breadboard (Ctrl+Y)' : 'Redo breadboard action (Ctrl+Y)'}
-            aria-label={isMs ? 'Buat Semula breadboard' : 'Redo breadboard action'}
-            className="h-7 w-7 rounded-md bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500 disabled:opacity-40 disabled:pointer-events-none flex items-center justify-center cursor-pointer"
-          >
-            <Redo2 className="w-3.5 h-3.5" />
-          </button>
+            <button
+              type="button"
+              onClick={redoCircuit}
+              disabled={!canRedoCircuit}
+              title={
+                canRedoCircuit
+                  ? `${isMs ? 'Buat Semula' : 'Redo'}: ${state.circuitRedoStack[state.circuitRedoStack.length - 1]?.actionLabel ?? (isMs ? 'Tindakan' : 'Action')} (Ctrl+Y)`
+                  : isMs
+                  ? 'Tiada sejarah Buat Semula (Ctrl+Y)'
+                  : 'Nothing to Redo (Ctrl+Y)'
+              }
+              aria-label={isMs ? 'Buat Semula breadboard' : 'Redo breadboard action'}
+              className="h-7 px-2 bg-[var(--ide-panel-surface)] border-y border-r border-[var(--ide-border-subtle)] text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-teal-500 disabled:opacity-40 disabled:pointer-events-none flex items-center gap-1 cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+              <span>{isMs ? 'Semula' : 'Redo'}</span>
+              {state.circuitRedoStack.length > 0 && (
+                <span className="font-mono-code text-[10px] text-amber-600 dark:text-amber-300">
+                  ({state.circuitRedoStack.length})
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowHistoryPopover((v) => !v)}
+              aria-pressed={showHistoryPopover}
+              title={isMs ? 'Lihat sejarah arahan penempatan & pendawaian' : 'View placement & wiring command history'}
+              aria-label={isMs ? 'Sejarah Arahan Litar' : 'Circuit Command History'}
+              className={`h-7 px-1.5 rounded-r-md border-y border-r text-[11px] font-semibold flex items-center gap-0.5 cursor-pointer transition-colors ${
+                showHistoryPopover
+                  ? 'bg-teal-500/20 border-teal-500 text-teal-600 dark:text-teal-300'
+                  : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-teal-500'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <ChevronDown className="w-3 h-3" />
+            </button>
+          </div>
         </div>
 
         {/* Gated Component Menu + Quick Paste */}
@@ -3228,6 +3943,17 @@ export const Simulator2DCanvas: React.FC = () => {
                 >
                   <RotateCw className="w-3.5 h-3.5" />
                   <span>{t.rotateComponent}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    snapComponentToHole(selectedComp.instanceId, { gridPitch: snapGridPitch });
+                    setShowCompMenu(false);
+                  }}
+                  className="w-full px-3 py-1.5 flex items-center gap-2 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer"
+                >
+                  <Grid3x3 className="w-3.5 h-3.5 text-teal-500" />
+                  <span>{isMs ? 'Sejajar ke Grid' : 'Snap to Grid'}</span>
                 </button>
                 <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
                 <button
@@ -3354,6 +4080,101 @@ export const Simulator2DCanvas: React.FC = () => {
         <div className="shrink-0 px-3 py-1 bg-rose-500/20 border-b border-rose-500/40 text-rose-500 text-xs font-semibold flex items-center gap-2">
           <Zap className="w-4 h-4 shrink-0" />
           <span>{t.shortCircuitWarning}</span>
+        </div>
+      )}
+
+      {uncertainConnections.length > 0 && (
+        <div className="shrink-0 bg-amber-500/12 border-b border-amber-500/35 text-xs">
+          <div className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-2 font-semibold text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>
+                {isMs
+                  ? `Auto Circuit Builder: ${uncertainConnections.length} sambungan/komponen tidak pasti untuk disemak.`
+                  : `Auto Circuit Builder: ${uncertainConnections.length} uncertain connection(s) need user review.`}
+              </span>
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setUncertainDrawerOpen((v) => !v)}
+                className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold cursor-pointer"
+              >
+                {uncertainDrawerOpen
+                  ? isMs
+                    ? 'Tutup Semakan'
+                    : 'Hide Review'
+                  : isMs
+                  ? 'Semak Sambungan'
+                  : 'Review Connections'}
+              </button>
+              <button
+                type="button"
+                onClick={dismissAllUncertainConnections}
+                className="px-2 py-0.5 rounded border border-amber-500/40 text-amber-700 dark:text-amber-200 hover:bg-amber-500/15 font-semibold cursor-pointer"
+              >
+                {isMs ? 'Sahkan Semua' : 'Confirm All'}
+              </button>
+            </div>
+          </div>
+
+          {uncertainDrawerOpen && (
+            <div className="px-3 pb-2.5 pt-1 max-h-48 overflow-y-auto space-y-1.5 border-t border-amber-500/25">
+              {uncertainConnections.map((u) => (
+                <div
+                  key={u.id}
+                  className="p-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] flex flex-wrap items-start justify-between gap-2"
+                >
+                  <div className="space-y-1 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-300 font-mono-code text-[10px]">
+                        Pin {u.pin}
+                      </span>
+                      <span className="text-[11px]">{u.componentLabel}</span>
+                      {u.lineNumber !== null && (
+                        <button
+                          type="button"
+                          onClick={() => jumpToCodeLine(u.lineNumber!)}
+                          className="text-[10px] font-mono-code text-sky-500 hover:underline cursor-pointer"
+                        >
+                          {isMs ? `Baris ${u.lineNumber}` : `Line ${u.lineNumber}`}
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      {isMs ? u.reasonMs : u.reasonEn}
+                    </p>
+                    {u.alternatives.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                        <span className="text-[10px] text-slate-500">
+                          {isMs ? 'Tukar kepada:' : 'Swap to:'}
+                        </span>
+                        {u.alternatives.map((alt) => (
+                          <button
+                            key={alt.defId}
+                            type="button"
+                            onClick={() => replaceUncertainComponent(u.id, alt.defId)}
+                            className="px-1.5 py-0.5 rounded border border-[var(--ide-border-subtle)] hover:border-[var(--ide-accent)] text-[10px] font-semibold cursor-pointer"
+                          >
+                            {alt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => dismissUncertainConnection(u.id)}
+                    title={isMs ? 'Sahkan sambungan ini' : 'Confirm this connection'}
+                    className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>{isMs ? 'Sah' : 'Confirm'}</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -3494,7 +4315,30 @@ export const Simulator2DCanvas: React.FC = () => {
         </div>
       )}
 
-      {/* Canvas + Component Palette Drawer */}
+        {marqueeMode && (
+          <div className="shrink-0 px-3 py-1 bg-sky-500/15 border-b border-sky-500/35 text-sky-600 dark:text-sky-300 text-xs flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 truncate">
+              <BoxSelect className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {isMs
+                  ? 'Mod Pilih Blok: seret kotak di atas beberapa komponen untuk kumpul atau alih sebagai satu blok.'
+                  : 'Box Select Active: drag a rectangle around components to group or move them as a single block.'}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setMarqueeMode(false);
+                setMarqueeRectWorld(null);
+              }}
+              className="px-2 py-0.5 rounded bg-slate-900/20 hover:bg-slate-900/35 font-semibold cursor-pointer shrink-0"
+            >
+              {isMs ? 'Selesai' : 'Done'}
+            </button>
+          </div>
+        )}
+
+        {/* Canvas + Component Palette Drawer */}
       <div
         ref={containerRef}
         onDragEnter={handleCanvasDragEnter}
@@ -3541,11 +4385,102 @@ export const Simulator2DCanvas: React.FC = () => {
               ? 'cursor-nesw-resize'
               : hoveredRef || (wireInspectorMode && hoveredWireId)
               ? 'cursor-pointer'
+              : marqueeMode
+              ? 'cursor-crosshair'
               : wireInspectorMode
               ? 'cursor-crosshair'
               : 'cursor-crosshair'
           }`}
         />
+
+        {/* Undo / Redo Command History Popover */}
+        {showHistoryPopover && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute top-2 right-2 z-40 w-72 max-h-80 flex flex-col rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] shadow-2xl overflow-hidden text-xs"
+          >
+            <div className="px-3 py-2 flex items-center justify-between gap-2 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
+              <span className="font-bold flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5 text-teal-500" />
+                <span>{isMs ? 'Sejarah Arahan Litar' : 'Command History'}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowHistoryPopover(false)}
+                aria-label={isMs ? 'Tutup sejarah' : 'Close history'}
+                className="w-5 h-5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800/70 font-bold text-slate-400 cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
+              {state.circuitRedoStack.length > 0 && (
+                <div className="space-y-0.5 pb-1 border-b border-[var(--ide-border-subtle)]">
+                  <div className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-300">
+                    {isMs ? 'Buat Semula (Redo)' : 'Redo Stack'}
+                  </div>
+                  {[...state.circuitRedoStack].reverse().slice(0, 8).map((entry, idx) => (
+                    <button
+                      key={`redo_${idx}`}
+                      type="button"
+                      onClick={() => {
+                        redoCircuitSteps(idx + 1);
+                        setShowHistoryPopover(false);
+                      }}
+                      className="w-full px-2 py-1 rounded-md text-left hover:bg-amber-500/15 flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300 cursor-pointer"
+                    >
+                      <span className="truncate flex items-center gap-1.5">
+                        <Redo2 className="w-3 h-3 text-amber-500 shrink-0" />
+                        <span className="truncate">{entry.actionLabel || (isMs ? 'Tindakan litar' : 'Circuit edit')}</span>
+                      </span>
+                      <span className="text-[10px] font-mono-code text-slate-400 shrink-0">
+                        {entry.components.length}c · {entry.wires.length}w
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="px-2 py-1 rounded-md bg-teal-500/12 border border-teal-500/30 font-semibold text-teal-700 dark:text-teal-300 flex items-center justify-between gap-2">
+                <span>{isMs ? 'Keadaan Semasa' : 'Current State'}</span>
+                <span className="font-mono-code text-[10px]">
+                  {state.components.length}c · {state.wires.length}w
+                </span>
+              </div>
+
+              {state.circuitUndoStack.length === 0 ? (
+                <div className="px-2 py-3 text-center text-[11px] text-slate-500">
+                  {isMs ? 'Belum ada perubahan direkodkan.' : 'No placement or wiring history yet.'}
+                </div>
+              ) : (
+                <div className="space-y-0.5 pt-0.5">
+                  <div className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    {isMs ? 'Buat Asal (Undo)' : 'Undo Stack'}
+                  </div>
+                  {[...state.circuitUndoStack].reverse().slice(0, 15).map((entry, idx) => (
+                    <button
+                      key={`undo_${idx}`}
+                      type="button"
+                      onClick={() => {
+                        undoCircuitSteps(idx + 1);
+                        setShowHistoryPopover(false);
+                      }}
+                      className="w-full px-2 py-1 rounded-md text-left hover:bg-teal-500/15 flex items-center justify-between gap-2 text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      <span className="truncate flex items-center gap-1.5">
+                        <Undo2 className="w-3 h-3 text-teal-500 shrink-0" />
+                        <span className="truncate">{entry.actionLabel || (isMs ? 'Tindakan litar' : 'Circuit edit')}</span>
+                      </span>
+                      <span className="text-[10px] font-mono-code text-slate-400 shrink-0">
+                        {entry.components.length}c · {entry.wires.length}w
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Desktop Right-Click Context Menu */}
         {contextMenu && (
@@ -3558,6 +4493,73 @@ export const Simulator2DCanvas: React.FC = () => {
           >
             {contextMenu.compId && (
               <>
+                {(canGroupSelection || activeGroupId) && (
+                  <>
+                    {canGroupSelection && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          groupComponents(activeSelectedComps.map((c) => c.instanceId));
+                          setContextMenu(null);
+                        }}
+                        className="w-full px-3 py-1.5 text-left font-semibold text-emerald-600 dark:text-emerald-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
+                      >
+                        <Group className="w-3.5 h-3.5" />
+                        <span>
+                          {isMs
+                            ? `Kumpul Blok (${activeSelectedComps.length})`
+                            : `Group Block (${activeSelectedComps.length})`}
+                        </span>
+                      </button>
+                    )}
+                    {activeGroupId && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            wireGroupBlock(activeGroupId, {
+                              connectPower: true,
+                              connectSignals: true,
+                              wireColor: selectedWireColor,
+                            });
+                            setContextMenu(null);
+                          }}
+                          className="w-full px-3 py-1.5 text-left font-semibold text-teal-600 dark:text-teal-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
+                        >
+                          <PlugZap className="w-3.5 h-3.5" />
+                          <span>{isMs ? 'Wayar Blok Automatik' : 'Wire Group Block'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const ids = duplicateComponentGroup(activeGroupId);
+                            if (ids.length > 0) {
+                              setSelectedCompIds(ids);
+                              setSelectedCompId(ids[0]);
+                            }
+                            setContextMenu(null);
+                          }}
+                          className="w-full px-3 py-1.5 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
+                        >
+                          <CopyPlus className="w-3.5 h-3.5 text-teal-500" />
+                          <span>{isMs ? 'Pendua Blok' : 'Duplicate Block'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            ungroupComponents(activeGroupId);
+                            setContextMenu(null);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-amber-600 dark:text-amber-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
+                        >
+                          <Ungroup className="w-3.5 h-3.5" />
+                          <span>{isMs ? 'Pisah Blok' : 'Ungroup Block'}</span>
+                        </button>
+                      </>
+                    )}
+                    <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -3585,7 +4587,7 @@ export const Simulator2DCanvas: React.FC = () => {
                   type="button"
                   onClick={() => {
                     cutComponent(contextMenu.compId!);
-                    setSelectedCompId(null);
+                    clearCompSelection();
                     setContextMenu(null);
                   }}
                   className="w-full px-3 py-1.5 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
@@ -3598,7 +4600,10 @@ export const Simulator2DCanvas: React.FC = () => {
                   disabled={!state.clipboardComponent}
                   onClick={() => {
                     const id = pasteComponentAt(contextMenu.worldX, contextMenu.worldY);
-                    if (id) setSelectedCompId(id);
+                    if (id) {
+                      setSelectedCompId(id);
+                      setSelectedCompIds([id]);
+                    }
                     setContextMenu(null);
                   }}
                   className="w-full px-3 py-1.5 text-left disabled:opacity-40 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
@@ -3610,7 +4615,10 @@ export const Simulator2DCanvas: React.FC = () => {
                   type="button"
                   onClick={() => {
                     const id = duplicateComponent(contextMenu.compId!);
-                    if (id) setSelectedCompId(id);
+                    if (id) {
+                      setSelectedCompId(id);
+                      setSelectedCompIds([id]);
+                    }
                     setContextMenu(null);
                   }}
                   className="w-full px-3 py-1.5 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
@@ -3629,18 +4637,41 @@ export const Simulator2DCanvas: React.FC = () => {
                   <RotateCw className="w-3.5 h-3.5 text-slate-400" />
                   <span>{t.rotateComponent}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    snapComponentToHole(contextMenu.compId!, { gridPitch: snapGridPitch });
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer flex items-center gap-2"
+                >
+                  <Grid3x3 className="w-3.5 h-3.5 text-teal-500" />
+                  <span>{isMs ? 'Sejajar ke Grid' : 'Snap to Grid'}</span>
+                </button>
                 <div className="my-1 border-t border-[var(--ide-border-subtle)]" />
                 <button
                   type="button"
                   onClick={() => {
-                    removeComponent(contextMenu.compId!);
-                    setSelectedCompId(null);
+                    if (activeGroupId) {
+                      removeComponentGroup(activeGroupId);
+                    } else {
+                      removeComponent(contextMenu.compId!);
+                    }
+                    clearCompSelection();
                     setContextMenu(null);
                   }}
                   className="w-full px-3 py-1.5 text-left text-rose-500 hover:bg-rose-500/15 cursor-pointer flex items-center gap-2 font-semibold"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>{isMs ? 'Padam' : t.removeComponent}</span>
+                  <span>
+                    {activeGroupId
+                      ? isMs
+                        ? 'Padam Blok'
+                        : 'Delete Block'
+                      : isMs
+                      ? 'Padam'
+                      : t.removeComponent}
+                  </span>
                 </button>
               </>
             )}
@@ -4323,8 +5354,157 @@ export const Simulator2DCanvas: React.FC = () => {
         </div>
       </div>
 
+      {/* Bottom Multi-Component Selection / Grouped Block Controls & Pin Bus Wiring */}
+      {activeSelectedComps.length >= 2 && (
+        <div className="shrink-0 max-h-40 overflow-auto border-t border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] px-3 py-2 space-y-1.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Group className="w-4 h-4 text-teal-500 shrink-0" />
+              <span className="font-bold text-slate-900 dark:text-slate-100">
+                {activeGroupId
+                  ? `${activeGroupLabel} · ${activeSelectedComps.length} ${isMs ? 'Komponen' : 'Parts'}`
+                  : `${activeSelectedComps.length} ${isMs ? 'Komponen Dipilih' : 'Components Selected'}`}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {canGroupSelection && (
+                <button
+                  type="button"
+                  onClick={() => groupComponents(activeSelectedComps.map((c) => c.instanceId))}
+                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Group className="w-3 h-3" />
+                  <span>{isMs ? 'Kumpul Sebagai Blok' : 'Group as Block'}</span>
+                </button>
+              )}
+              {activeGroupId && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      wireGroupBlock(activeGroupId, {
+                        connectPower: true,
+                        connectSignals: true,
+                        wireColor: selectedWireColor,
+                      })
+                    }
+                    className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <PlugZap className="w-3 h-3" />
+                    <span>{isMs ? 'Auto-Wayar Blok' : 'Auto-Wire Block'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      wireGroupBlock(activeGroupId, {
+                        connectPower: true,
+                        connectSignals: false,
+                      })
+                    }
+                    className="px-2 py-1 rounded bg-slate-200/75 dark:bg-slate-800/75 hover:border-teal-500 border border-[var(--ide-border-subtle)] text-[11px] font-medium cursor-pointer"
+                  >
+                    <span>{isMs ? 'Wayar Kuasa Sahaja' : 'Wire Power Bus'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ids = duplicateComponentGroup(activeGroupId);
+                      if (ids.length > 0) {
+                        setSelectedCompIds(ids);
+                        setSelectedCompId(ids[0]);
+                      }
+                    }}
+                    className="px-2 py-1 rounded bg-slate-200/75 dark:bg-slate-800/75 hover:border-teal-500 border border-[var(--ide-border-subtle)] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                  >
+                    <CopyPlus className="w-3 h-3" />
+                    <span>{isMs ? 'Pendua Blok' : 'Duplicate'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => ungroupComponents(activeGroupId)}
+                    className="px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Ungroup className="w-3 h-3" />
+                    <span>{isMs ? 'Pisah' : 'Ungroup'}</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  snapComponentsBlockToGrid(
+                    activeSelectedComps.map((c) => c.instanceId),
+                    selectedCompId ?? undefined,
+                    snapGridPitch
+                  )
+                }
+                className="px-2 py-1 rounded bg-slate-200/75 dark:bg-slate-800/75 border border-[var(--ide-border-subtle)] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Grid3x3 className="w-3 h-3 text-teal-500" />
+                <span>{isMs ? 'Sejajar Blok' : 'Snap Block'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  removeComponentGroup(activeSelectedComps.map((c) => c.instanceId));
+                  clearCompSelection();
+                }}
+                className="px-2 py-1 rounded bg-rose-500/15 text-rose-500 hover:bg-rose-500/25 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>{isMs ? 'Padam' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
+
+          {activeGroupId && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              <span className="text-[10.5px] font-semibold text-slate-500">
+                {isMs ? 'Klik pin untuk sambung wayar blok:' : 'Click block pin to start wire:'}
+              </span>
+              {activeSelectedComps.flatMap((comp) => {
+                const def = state.definitions.find((d) => d.id === comp.defId);
+                if (!def) return [];
+                const designator = componentLabelMap.get(comp.instanceId) || def.name;
+                return def.pins.map((p) => {
+                  const ref = `${comp.instanceId}:${p.name}`;
+                  const info = state.netlist.getRefInfo(ref);
+                  const isStart = wiringFromRef === ref;
+                  return (
+                    <button
+                      key={ref}
+                      type="button"
+                      onClick={() => {
+                        setWireMode(true);
+                        setWiringFromRef(ref);
+                      }}
+                      title={
+                        info.connected
+                          ? `${designator}:${p.name} (${info.netId})`
+                          : isMs
+                          ? `Mula wayar dari ${designator}:${p.name}`
+                          : `Start wire from ${designator}:${p.name}`
+                      }
+                      className={`px-1.5 py-0.5 rounded font-mono-code text-[10px] border cursor-pointer transition-colors ${
+                        isStart
+                          ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold'
+                          : info.connected
+                          ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-[var(--ide-panel-surface)] border-teal-500/40 text-teal-600 dark:text-teal-300 hover:bg-teal-500/15'
+                      }`}
+                    >
+                      {designator}:{p.name}
+                    </button>
+                  );
+                });
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Bottom Component Properties & Live Pin Status Inspector */}
-      {selectedComp && selectedDef && (
+      {selectedComp && selectedDef && activeSelectedComps.length <= 1 && (
         <div className="shrink-0 max-h-48 overflow-auto border-t border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] px-3 py-2 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -4364,6 +5544,15 @@ export const Simulator2DCanvas: React.FC = () => {
               >
                 <SlidersHorizontal className="w-3 h-3" />
                 <span>{isMs ? 'Sifat' : 'Properties'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => snapComponentToHole(selectedComp.instanceId, { gridPitch: snapGridPitch })}
+                title={isMs ? 'Sejajarkan komponen ini ke grid / lubang' : 'Snap this component to grid / breadboard holes'}
+                className="px-2 py-1 rounded bg-slate-200/70 dark:bg-slate-800/70 hover:bg-slate-300/70 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              >
+                <Grid3x3 className="w-3 h-3 text-teal-500" />
+                <span>{isMs ? 'Snap Grid' : 'Snap Grid'}</span>
               </button>
               <button
                 type="button"

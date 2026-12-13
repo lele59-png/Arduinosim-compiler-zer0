@@ -11,6 +11,7 @@ import {
   Download,
   FileCode2,
   FolderTree,
+  History,
   Home,
   Layers,
   Loader2,
@@ -19,6 +20,8 @@ import {
   Power,
   RefreshCw,
   Send,
+  ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -27,17 +30,22 @@ import {
 import {
   analyzeLocalProjectStructure,
   buildChatbotProjectContextBlock,
+  buildCircuitAdvisorPrompt,
   DEFAULT_OLLAMA_7B_MODEL,
   DEFAULT_OLLAMA_MODEL,
   extractCppCodeBlocks,
   formatBytesCompact,
   getElectronOllama,
   isPrebundledOllamaModel,
+  loadSavedOllamaRamGpuConfig,
+  OLLAMA_RAM_GPU_PRESETS,
   pickPreferredOllamaModel,
   PREBUNDLED_OLLAMA_MODELS,
   RECOMMENDED_OLLAMA_MODELS,
+  saveOllamaRamGpuConfigLocal,
   setManualOllamaModelPinned,
   type OllamaChatMessage,
+  type OllamaRamGpuConfig,
   type OllamaStatus,
 } from '../hardware/ollamaClient';
 import { useIde } from '../state/useIdeStore';
@@ -58,12 +66,15 @@ export const OllamaChatbotPage: React.FC = () => {
     selectedBoard,
     ollamaStatus,
     ollamaPowerBusy,
+    codeBackups,
     refreshOllamaStatus,
     toggleOllamaEnabled,
     setActiveScreen,
     updateFileCode,
     verifyCode,
     selectFileTab,
+    createCodeBackupSnapshot,
+    restoreCodeBackup,
   } = useIde();
 
   const isMs = state.lang === 'ms';
@@ -80,6 +91,11 @@ export const OllamaChatbotPage: React.FC = () => {
     }
   });
   const [showModelCatalog, setShowModelCatalog] = useState(false);
+  const [showRamGpuPanel, setShowRamGpuPanel] = useState(false);
+  const [ramGpuConfig, setRamGpuConfig] = useState<OllamaRamGpuConfig>(() =>
+    loadSavedOllamaRamGpuConfig()
+  );
+  const [savingRamGpu, setSavingRamGpu] = useState(false);
   const [showInspector, setShowInspector] = useState(true);
   const [customModelTag, setCustomModelTag] = useState('');
 
@@ -97,6 +113,11 @@ export const OllamaChatbotPage: React.FC = () => {
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [appliedId, setAppliedId] = useState<string | null>(null);
+  const [pendingCodeApply, setPendingCodeApply] = useState<{
+    code: string;
+    mode: 'replace' | 'append';
+    blockKey: string;
+  } | null>(null);
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const activeRequestIdRef = useRef<string | null>(null);
@@ -145,6 +166,14 @@ export const OllamaChatbotPage: React.FC = () => {
   useEffect(() => {
     if (!bridge) return;
     void refreshStatus();
+    if (typeof bridge.getSettings === 'function') {
+      void bridge.getSettings().then((res) => {
+        if (res?.ok && res.ramGpu) {
+          setRamGpuConfig(res.ramGpu);
+          saveOllamaRamGpuConfigLocal(res.ramGpu);
+        }
+      });
+    }
 
     const unsubPull = bridge.onPullProgress((ev) => {
       if (ev.error || ev.status === 'completed' || ev.status === 'success' || ev.pct === 100) {
@@ -359,6 +388,7 @@ export const OllamaChatbotPage: React.FC = () => {
         requestId: reqId,
         model: selectedModel,
         messages: historyForApi,
+        options: ramGpuConfig,
       });
       if (!res.ok) {
         setMessages((prev) =>
@@ -398,13 +428,37 @@ export const OllamaChatbotPage: React.FC = () => {
     setMessages((prev) => prev.map((m) => ({ ...m, streaming: false })));
   };
 
+  const handleSaveRamGpu = async (nextCfg: OllamaRamGpuConfig) => {
+    setRamGpuConfig(nextCfg);
+    saveOllamaRamGpuConfigLocal(nextCfg);
+    if (!bridge?.saveSettings) return;
+    setSavingRamGpu(true);
+    try {
+      const res = await bridge.saveSettings({ ramGpu: nextCfg, restartIfRunning: true });
+      if (res?.status) setStatus(res.status);
+    } finally {
+      setSavingRamGpu(false);
+    }
+  };
+
   const applyCodeToEditor = (code: string, mode: 'replace' | 'append', blockKey: string) => {
     if (!activeFile) return;
+    setPendingCodeApply({ code, mode, blockKey });
+  };
+
+  const confirmApplyCodeToEditor = () => {
+    if (!activeFile || !pendingCodeApply) return;
+    const { code, mode, blockKey } = pendingCodeApply;
+    createCodeBackupSnapshot(
+      `Backup automatik sebelum Ollama AI mengubah ${activeFile.name}`,
+      `Auto-backup before Ollama AI modified ${activeFile.name}`
+    );
     const nextCode =
       mode === 'replace'
         ? code
         : `${activeFile.content.replace(/\s+$/, '')}\n\n${code}\n`;
     updateFileCode(state.activeFileIndex, nextCode);
+    setPendingCodeApply(null);
     setAppliedId(blockKey);
     window.setTimeout(() => setAppliedId(null), 1600);
     window.setTimeout(() => verifyCode(), 60);
@@ -417,6 +471,16 @@ export const OllamaChatbotPage: React.FC = () => {
       prompt: isMs
         ? 'Analisis semua data dan maklumat projek ini secara tersusun: tujuan kod, fungsi yang ada, logik if/else, penggunaan pin serta komponen litar, dan sebarang risiko atau ralat.'
         : 'Analyze all project data and telemetry in a structured summary: sketch goal, functions, if/else logic, component & pin usage, and any issues.',
+    },
+    {
+      label: isMs ? 'Bantu Bina Litar & Pin' : 'Circuit & Pin Advisor',
+      icon: Cpu,
+      prompt: buildCircuitAdvisorPrompt({
+        board: selectedBoard,
+        components: state.components,
+        wires: state.wires,
+        isMs,
+      }),
     },
     {
       label: isMs ? 'Cara Pembahagian Kod & Modul' : 'How to Partition Code & Modules',
@@ -623,6 +687,31 @@ export const OllamaChatbotPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setShowRamGpuPanel((v) => !v)}
+            className={`h-8 px-2.5 rounded-lg border font-semibold flex items-center gap-1 shrink-0 cursor-pointer ${
+              showRamGpuPanel
+                ? 'bg-sky-600 text-white border-sky-500'
+                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] hover:border-sky-500'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>RAM / GPU</span>
+          </button>
+
+          {codeBackups.length > 0 && (
+            <button
+              type="button"
+              onClick={() => restoreCodeBackup()}
+              title={isMs ? 'Pulihkan kod sebelum perubahan AI' : 'Restore previous code backup'}
+              className="h-8 px-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-300 font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{isMs ? 'Pulih Backup' : 'Undo AI'}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
             onClick={() => setShowInspector((v) => !v)}
             title={isMs ? 'Tunjuk / Sembunyi Panel Analisis Data' : 'Toggle Data Analysis Sidebar'}
             className="h-8 px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-teal-500 flex items-center gap-1 shrink-0 cursor-pointer"
@@ -656,8 +745,8 @@ export const OllamaChatbotPage: React.FC = () => {
       </header>
 
       {/* Status / Error / Model Catalog Drawer */}
-      {(statusError || pullingModel || bgPullModel || showModelCatalog) && (
-        <div className="shrink-0 px-3 py-2 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] space-y-2 max-h-64 overflow-y-auto">
+      {(statusError || pullingModel || bgPullModel || showModelCatalog || showRamGpuPanel) && (
+        <div className="shrink-0 px-3 py-2 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] space-y-2 max-h-68 overflow-y-auto">
           {statusError && (
             <div className="px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-500 font-mono-code text-[11px]">
               {statusError}
@@ -780,6 +869,111 @@ export const OllamaChatbotPage: React.FC = () => {
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {showRamGpuPanel && (
+            <div className="p-2.5 rounded-xl border border-sky-500/35 bg-[var(--ide-header-surface)] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold text-xs">
+                  <Cpu className="w-4 h-4 text-sky-500" />
+                  <span>
+                    {isMs
+                      ? 'Kawalan Konfigurasi RAM / GPU Ollama (Windows .exe)'
+                      : 'Ollama RAM / GPU Configuration (Windows .exe)'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {OLLAMA_RAM_GPU_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={savingRamGpu}
+                      onClick={() => void handleSaveRamGpu({ ...preset.config })}
+                      title={isMs ? preset.descMs : preset.descEn}
+                      className="h-7 px-2.5 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-sky-500 text-[11px] font-medium cursor-pointer"
+                    >
+                      {isMs ? preset.labelMs : preset.labelEn}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-[11px]">
+                <label className="space-y-1">
+                  <span className="text-slate-500 block">{isMs ? 'Konteks (num_ctx)' : 'Context (num_ctx)'}</span>
+                  <select
+                    value={ramGpuConfig.numCtx}
+                    onChange={(e) =>
+                      setRamGpuConfig((c) => ({ ...c, numCtx: Number(e.target.value) }))
+                    }
+                    className="w-full h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code"
+                  >
+                    {[1024, 2048, 4096, 8192, 16384].map((ctx) => (
+                      <option key={ctx} value={ctx}>
+                        {ctx} tokens
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-500 block">{isMs ? 'Lapisan GPU (num_gpu)' : 'GPU Layers (num_gpu)'}</span>
+                  <select
+                    value={ramGpuConfig.numGpu}
+                    onChange={(e) =>
+                      setRamGpuConfig((c) => ({ ...c, numGpu: Number(e.target.value) }))
+                    }
+                    className="w-full h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code"
+                  >
+                    <option value={-1}>Auto GPU/CPU</option>
+                    <option value={0}>{isMs ? '0 (CPU Sahaja)' : '0 (CPU Only)'}</option>
+                    <option value={12}>12 layers</option>
+                    <option value={24}>24 layers</option>
+                    <option value={99}>{isMs ? '99 (Semua GPU)' : '99 (Full GPU)'}</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="text-slate-500 block">{isMs ? 'Thread CPU' : 'CPU Threads'}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={64}
+                    value={ramGpuConfig.numThread}
+                    onChange={(e) =>
+                      setRamGpuConfig((c) => ({
+                        ...c,
+                        numThread: Math.max(0, Math.min(64, Number(e.target.value) || 0)),
+                      }))
+                    }
+                    className="w-full h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] font-mono-code"
+                  />
+                </label>
+
+                <div className="flex flex-col justify-end gap-1.5">
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={ramGpuConfig.lowVram}
+                      onChange={(e) =>
+                        setRamGpuConfig((c) => ({ ...c, lowVram: e.target.checked }))
+                      }
+                      className="accent-sky-500"
+                    />
+                    <span>{isMs ? 'Mod Low VRAM' : 'Low VRAM Mode'}</span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={savingRamGpu}
+                    onClick={() => void handleSaveRamGpu(ramGpuConfig)}
+                    className="h-7 px-2.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold cursor-pointer flex items-center justify-center gap-1"
+                  >
+                    {savingRamGpu && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>{isMs ? 'Simpan & Guna' : 'Save & Apply'}</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -1112,6 +1306,44 @@ export const OllamaChatbotPage: React.FC = () => {
               })
             )}
           </div>
+
+          {/* Explicit Confirmation Banner Before AI Modifies Code */}
+          {pendingCodeApply && activeFile && (
+            <div className="shrink-0 px-3 py-2.5 border-t border-amber-500/40 bg-amber-500/12 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-bold text-amber-600 dark:text-amber-300">
+                    {isMs
+                      ? `Sahkan Perubahan Kod AI pada "${activeFile.name}"`
+                      : `Confirm AI Code Change to "${activeFile.name}"`}
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                    {isMs
+                      ? `Mod: ${pendingCodeApply.mode === 'replace' ? 'Ganti penuh' : 'Sisip bawah'} (${pendingCodeApply.code.split('\n').length} baris). Backup automatik kod asal akan disimpan dahulu.`
+                      : `Mode: ${pendingCodeApply.mode} (${pendingCodeApply.code.split('\n').length} lines). An automatic code snapshot backup will be saved first.`}
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setPendingCodeApply(null)}
+                  className="h-8 px-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-medium cursor-pointer"
+                >
+                  {isMs ? 'Batal' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmApplyCodeToEditor}
+                  className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer flex items-center gap-1"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>{isMs ? 'Sahkan & Simpan Backup' : 'Confirm & Backup'}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Prompt Composer */}
           <form

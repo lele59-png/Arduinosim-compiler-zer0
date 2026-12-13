@@ -263,7 +263,6 @@ export const ThemeCustomizerDialog: React.FC = () => {
               className="min-h-7 py-0.5 px-2 max-w-full min-w-0 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-xs font-semibold cursor-pointer"
             >
               <option value="DARK">{t.dark}</option>
-              <option value="BLACK_RED">{t.blackRed}</option>
               <option value="LIGHT">{t.light}</option>
             </select>
             <select

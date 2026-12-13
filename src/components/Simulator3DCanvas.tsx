@@ -239,7 +239,7 @@ export const Simulator3DCanvas: React.FC = () => {
       ? Math.min(4, renderer.capabilities.getMaxAnisotropy())
       : Math.min(8, renderer.capabilities.getMaxAnisotropy());
     const isDark = latestRef.current.state.theme !== 'LIGHT';
-    const bgHex = isDark ? 0x0b1220 : 0xdbe4ee;
+    const bgHex = isDark ? 0x070709 : 0xeaf4ec;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(bgHex);
@@ -889,7 +889,7 @@ export const Simulator3DCanvas: React.FC = () => {
     const ctxObj = threeRef.current;
     if (!ctxObj) return;
     const isDark = state.theme !== 'LIGHT';
-    const bgHex = isDark ? 0x0b1220 : 0xdbe4ee;
+    const bgHex = isDark ? 0x070709 : 0xeaf4ec;
 
     ctxObj.scene.background = new THREE.Color(bgHex);
     ctxObj.scene.fog = new THREE.FogExp2(bgHex, 0.0075);

@@ -17,6 +17,7 @@ import {
   DEFAULT_OLLAMA_MODEL,
   extractCppCodeBlocks,
   getElectronOllama,
+  loadSavedOllamaRamGpuConfig,
   pickPreferredOllamaModel,
   PREBUNDLED_OLLAMA_MODELS,
   setManualOllamaModelPinned,
@@ -55,6 +56,7 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
     setShowOllamaAssistant,
     setActiveScreen,
     verifyCode,
+    createCodeBackupSnapshot,
   } = useIde();
   const isMs = state.lang === 'ms';
 
@@ -84,6 +86,7 @@ export const OllamaLiveCopilotStrip: React.FC<Props> = ({
   const [thinking, setThinking] = useState(false);
   const [adviceText, setAdviceText] = useState('');
   const [appliedBadge, setAppliedBadge] = useState(false);
+  const [pendingConfirmCode, setPendingConfirmCode] = useState<string | null>(null);
 
   const activeReqIdRef = useRef<string | null>(null);
   const lastAnalyzedSignatureRef = useRef<string>('');
@@ -254,6 +257,7 @@ Tugas: ${taskInstruction}`;
             { role: 'system', content: sysPrompt },
             { role: 'user', content: userPrompt },
           ],
+          options: loadSavedOllamaRamGpuConfig(),
         });
         if (activeReqIdRef.current === reqId) {
           activeReqIdRef.current = null;
@@ -605,32 +609,62 @@ Tugas: ${taskInstruction}`;
             </span>
 
             {!thinking && suggestedCodeBlocks.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const fixed = suggestedCodeBlocks[suggestedCodeBlocks.length - 1];
-                  onApplyFixedCode(fixed);
-                  setAppliedBadge(true);
-                  window.setTimeout(() => setAppliedBadge(false), 1600);
-                  window.setTimeout(() => verifyCode(), 50);
-                }}
-                className="h-6 px-2.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
-              >
-                {appliedBadge ? (
-                  <Check className="w-3 h-3" />
-                ) : (
-                  <Code2 className="w-3 h-3" />
-                )}
-                <span>
-                  {appliedBadge
-                    ? isMs
-                      ? 'Kod Digunakan!'
-                      : 'Applied!'
-                    : isMs
-                    ? 'Guna Pembetulan ke Editor'
-                    : 'Apply Fix to Editor'}
-                </span>
-              </button>
+              pendingConfirmCode ? (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="text-[10.5px] text-amber-300 font-medium">
+                    {isMs ? 'Simpan backup & ganti?' : 'Backup & apply?'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      createCodeBackupSnapshot(
+                        `Backup automatik sebelum Live Copilot mengubah ${fileName}`,
+                        `Auto-backup before Live Copilot updated ${fileName}`
+                      );
+                      onApplyFixedCode(pendingConfirmCode);
+                      setPendingConfirmCode(null);
+                      setAppliedBadge(true);
+                      window.setTimeout(() => setAppliedBadge(false), 1600);
+                      window.setTimeout(() => verifyCode(), 50);
+                    }}
+                    className="h-6 px-2.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Check className="w-3 h-3" />
+                    <span>{isMs ? 'Sahkan' : 'Confirm'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingConfirmCode(null)}
+                    className="h-6 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-[10.5px] cursor-pointer"
+                  >
+                    {isMs ? 'Batal' : 'Cancel'}
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fixed = suggestedCodeBlocks[suggestedCodeBlocks.length - 1];
+                    setPendingConfirmCode(fixed);
+                  }}
+                  className="h-6 px-2.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  {appliedBadge ? (
+                    <Check className="w-3 h-3" />
+                  ) : (
+                    <Code2 className="w-3 h-3" />
+                  )}
+                  <span>
+                    {appliedBadge
+                      ? isMs
+                        ? 'Kod Digunakan!'
+                        : 'Applied!'
+                      : isMs
+                      ? 'Guna Pembetulan ke Editor'
+                      : 'Apply Fix to Editor'}
+                  </span>
+                </button>
+              )
             )}
           </div>
 

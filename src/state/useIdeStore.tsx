@@ -123,12 +123,14 @@ import { ArduinoVM, type WirelessSimEvent } from '../sim/arduinoVm';
 import {
   findBestBreadboardSnap,
   findFreeBreadboardPlacement,
+  getBoardPins,
   getRotatedComponentPinPos,
   snapComponentToBreadboardGrid,
 } from '../sim/breadboardLayout';
 import { buzzerAudioEngine } from '../sim/buzzerAudioEngine';
 import {
   analyzeSketchHardware,
+  analyzeUncertainConnections,
   autoArrangeWorkspace,
   computeCircuitFingerprint,
   connectMatchingLabeledComponents,
@@ -136,6 +138,7 @@ import {
   pruneUnusedAutoComponents,
   synthesizeCircuit,
   type DetectedHardwareSummary,
+  type UncertainConnectionItem,
 } from '../sim/codeCircuitSync';
 import { synthesizeMissingComponentDefinitions } from '../sim/autoComponentFactory';
 import { evaluateComponentBehavior } from '../sim/componentBehavior';
@@ -149,6 +152,12 @@ import {
   getNextAutoLabel,
   resolveComponentLabels,
 } from '../sim/componentLabels';
+import {
+  computeFnv1aChecksum,
+  loadVirtualEsp32Files,
+  persistVirtualEsp32Files,
+  sanitizeVirtualPath,
+} from '../sim/virtualEsp32';
 import {
   defaultRuntimeState,
   type ActiveModalType,
@@ -204,6 +213,7 @@ import {
   type ThemeMode,
   type UsbDeviceBrief,
   type ValidationReport,
+  type VirtualEsp32StorageFile,
   type WireConnection,
   type WirelessPacket,
   type WirelessSimState,
@@ -283,12 +293,16 @@ export interface CircuitHistorySnapshot {
   components: PlacedComponent[];
   wires: WireConnection[];
   notes?: CircuitNote[];
+  actionLabel?: string;
+  timestamp?: number;
 }
 
 function cloneCircuitSnapshot(
   components: PlacedComponent[],
   wires: WireConnection[],
-  notes: CircuitNote[] = []
+  notes: CircuitNote[] = [],
+  actionLabel?: string,
+  timestamp?: number
 ): CircuitHistorySnapshot {
   return {
     components: components.map((c) => ({
@@ -303,6 +317,8 @@ function cloneCircuitSnapshot(
         : {}),
     })),
     notes: notes.map((n) => ({ ...n })),
+    ...(actionLabel ? { actionLabel } : {}),
+    timestamp: timestamp ?? Date.now(),
   };
 }
 
@@ -310,9 +326,10 @@ function pushUndoEntry(
   stack: CircuitHistorySnapshot[],
   components: PlacedComponent[],
   wires: WireConnection[],
-  notes: CircuitNote[] = []
+  notes: CircuitNote[] = [],
+  actionLabel?: string
 ): CircuitHistorySnapshot[] {
-  const snap = cloneCircuitSnapshot(components, wires, notes);
+  const snap = cloneCircuitSnapshot(components, wires, notes, actionLabel, Date.now());
   return stack.length >= 50 ? [...stack.slice(-49), snap] : [...stack, snap];
 }
 
@@ -652,6 +669,25 @@ export interface IdeContextValue {
   t: TranslationDictionary;
   examples: BuiltInExample[];
   codeAnalysis: DetectedHardwareSummary;
+  uncertainConnections: UncertainConnectionItem[];
+  dismissUncertainConnection: (id: string) => void;
+  dismissAllUncertainConnections: () => void;
+  replaceUncertainComponent: (uncertainId: string, newDefId: string) => void;
+
+  virtualEsp32Files: VirtualEsp32StorageFile[];
+  saveVirtualEsp32File: (input: {
+    name: string;
+    path?: string;
+    mime: string;
+    sizeBytes: number;
+    checksum?: string;
+    dataUrl?: string;
+    textContent?: string;
+    sourceTransport: VirtualEsp32StorageFile['sourceTransport'];
+  }) => VirtualEsp32StorageFile;
+  deleteVirtualEsp32File: (id: string) => void;
+  clearVirtualEsp32Files: () => void;
+  renderVirtualImageToDisplay: (file: VirtualEsp32StorageFile) => Promise<void>;
 
   setActiveScreen: (screen: ActiveScreen) => void;
   returnToMainWorkspace: () => void;
@@ -701,7 +737,7 @@ export interface IdeContextValue {
 
   addComponent: (
     defId: string,
-    options?: { worldX?: number; worldY?: number; snapToBreadboard?: boolean }
+    options?: { worldX?: number; worldY?: number; snapToBreadboard?: boolean; gridPitch?: number }
   ) => string | null;
   copyComponent: (instanceId: string) => void;
   cutComponent: (instanceId: string) => void;
@@ -714,7 +750,32 @@ export interface IdeContextValue {
     y: number,
     options?: { skipHistory?: boolean }
   ) => void;
-  snapComponentToHole: (instanceId: string, options?: { skipHistory?: boolean }) => void;
+  moveComponentsDelta: (
+    instanceIds: string[],
+    dx: number,
+    dy: number,
+    options?: { skipHistory?: boolean; label?: string }
+  ) => void;
+  snapComponentToHole: (
+    instanceId: string,
+    options?: { skipHistory?: boolean; gridPitch?: number }
+  ) => void;
+  snapComponentsBlockToGrid: (
+    instanceIds: string[],
+    anchorInstanceId?: string,
+    gridPitch?: number,
+    options?: { skipHistory?: boolean }
+  ) => void;
+  alignAllComponentsToGrid: (gridPitch?: number) => void;
+  groupComponents: (instanceIds: string[], customLabel?: string) => string | null;
+  ungroupComponents: (groupIdOrInstanceIds: string | string[]) => void;
+  renameComponentGroup: (groupId: string, label: string) => void;
+  duplicateComponentGroup: (groupId: string) => string[];
+  removeComponentGroup: (groupIdOrInstanceIds: string | string[]) => void;
+  wireGroupBlock: (
+    groupId: string,
+    options?: { connectPower?: boolean; connectSignals?: boolean; wireColor?: string }
+  ) => number;
   rotateComponent: (instanceId: string) => void;
   transformComponent: (
     instanceId: string,
@@ -754,6 +815,8 @@ export interface IdeContextValue {
   canRedoCircuit: boolean;
   undoCircuit: () => void;
   redoCircuit: () => void;
+  undoCircuitSteps: (steps: number) => void;
+  redoCircuitSteps: (steps: number) => void;
   pushCircuitUndoSnapshot: (snapshot: CircuitHistorySnapshot) => void;
 
   setSerialTab: (tab: SerialTab) => void;
@@ -928,6 +991,7 @@ export interface IdeContextValue {
   runSmartAuditAndCompile: () => SmartAuditOutput;
   runAutoRepairLoop: () => Promise<AutoRepairRunReport>;
   applySingleSmartFix: (item: SmartAuditItem, allowLogicChange?: boolean) => Promise<boolean>;
+  createCodeBackupSnapshot: (reasonMs: string, reasonEn?: string) => CodeSnapshotBackup;
   restoreCodeBackup: (backupId?: string) => boolean;
   applyDetectedHardwareProfile: () => void;
   runBuildRecoveryAndRetry: (target?: 'compile' | 'upload') => Promise<void>;
@@ -1008,7 +1072,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [state, setState] = useState<IdeState>(() => ({
     lang: initialPrefs.lang ?? 'ms',
-    theme: initialPrefs.theme ?? 'DARK',
+    theme: initialPrefs.theme === 'LIGHT' ? 'LIGHT' : 'DARK',
     syntaxTheme: initialPrefs.syntaxTheme ?? 'DEFAULT',
     customThemeColors: initialPrefs.customThemeColors ?? {},
     breadboardColor: initialPrefs.breadboardColor ?? 'WHITE',
@@ -1241,6 +1305,26 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => analyzeSketchHardware(state.files, state.boards, selectedBoard, state.definitions),
     [state.files, state.boards, selectedBoard, state.definitions]
   );
+
+  const [dismissedUncertainIds, setDismissedUncertainIds] = useState<string[]>([]);
+  const uncertainConnections = useMemo(() => {
+    const rawItems = analyzeUncertainConnections(
+      state.files,
+      selectedBoard,
+      state.components,
+      state.definitions
+    );
+    const dismissed = new Set(dismissedUncertainIds);
+    return rawItems.filter((item) => !dismissed.has(item.id));
+  }, [state.files, selectedBoard, state.components, state.definitions, dismissedUncertainIds]);
+
+  const [virtualEsp32Files, setVirtualEsp32Files] = useState<VirtualEsp32StorageFile[]>(() =>
+    loadVirtualEsp32Files()
+  );
+
+  useEffect(() => {
+    persistVirtualEsp32Files(virtualEsp32Files);
+  }, [virtualEsp32Files]);
 
   const t = useMemo(() => getTranslation(state.lang), [state.lang]);
 
@@ -1614,8 +1698,6 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     root.classList.remove('dark', 'theme-black-red');
     if (state.theme === 'DARK') {
       root.classList.add('dark');
-    } else if (state.theme === 'BLACK_RED') {
-      root.classList.add('dark', 'theme-black-red');
     }
     if (state.syntaxTheme && state.syntaxTheme !== 'DEFAULT') {
       root.dataset.syntaxTheme = state.syntaxTheme;
@@ -3003,36 +3085,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  const scanUsbPorts = useCallback(async (autoSelectNew = true): Promise<UsbDeviceBrief[]> => {
+  const scanUsbPorts = useCallback(async (autoSelectSingle = true): Promise<UsbDeviceBrief[]> => {
     const detected = await listAllDetectedUsbPorts();
     const curState = stateRef.current;
     const prevHw = curState.hardware;
-    const curBoard = curState.boards.find((b) => b.id === curState.selectedBoardId) ?? curState.boards[0];
     const prevIds = new Set(prevHw.usbDevices.map((d) => d.id));
     const newlyPlugged = detected.find((d) => !prevIds.has(d.id));
 
-    const espPort = detected.find((d) => isCp210xUsbDevice(d) || isEsp32UsbDevice(d));
-    const shouldAutoSwitchToEsp32 =
-      autoSelectNew &&
-      Boolean(espPort) &&
-      curBoard.family !== 'esp32' &&
-      curBoard.id !== 'esp8266' &&
-      lastAutoPortBoardSwitchRef.current !== espPort!.id &&
-      (Boolean(newlyPlugged && isEsp32UsbDevice(newlyPlugged)) ||
-        isCp210xUsbDevice(espPort!) ||
-        espPort!.vendorId === 0x303a);
-
-    const targetBoard = shouldAutoSwitchToEsp32
-      ? curState.boards.find((b) => b.id === 'esp32') ?? curBoard
-      : curBoard;
-
-    const chosen = autoSelectNew
-      ? pickBestUsbPortForBoard(detected, targetBoard, prevHw.selectedUsbPortId, newlyPlugged)
-      : detected.find((d) => d.id === prevHw.selectedUsbPortId);
-
-    if (shouldAutoSwitchToEsp32 && espPort) {
-      lastAutoPortBoardSwitchRef.current = espPort.id;
-    }
+    // Keep user's explicit COM port choice if still connected; only auto-pick COM if exactly 1 port exists.
+    // NEVER auto-detect, auto-select, or switch the target board (selectedBoardId) from USB hardware.
+    const existingSelection = detected.find((d) => d.id === prevHw.selectedUsbPortId) ?? null;
+    const chosen =
+      existingSelection ??
+      (autoSelectSingle && detected.length === 1 ? detected[0] : null);
 
     if (chosen) {
       const webPort = getWebSerialPortById(chosen.id);
@@ -3044,7 +3109,6 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     } else if (detected.length === 0) {
       activeUsbPortRef.current = null;
-      lastAutoPortBoardSwitchRef.current = null;
     }
 
     const listChanged =
@@ -3052,12 +3116,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       detected.some((d, idx) => prevHw.usbDevices[idx]?.id !== d.id);
 
     setState((s) => {
-      const boardSwitched = shouldAutoSwitchToEsp32 && targetBoard.id !== s.selectedBoardId;
-      const autoMsg = boardSwitched
-        ? `ESP32 dikesan pada ${chosen?.portPath || chosen?.label} — board & port COM dipilih automatik.`
-        : newlyPlugged && !s.hardware.logs.slice(-2).some((l) => l.includes(newlyPlugged.label))
-        ? `USB terkesan automatik: ${newlyPlugged.label}`
-        : null;
+      const autoMsg =
+        newlyPlugged && !s.hardware.logs.slice(-2).some((l) => l.includes(newlyPlugged.label))
+          ? `Port COM dikesan: ${newlyPlugged.label}`
+          : null;
 
       const nextLogs =
         autoMsg && !s.hardware.logs.slice(-2).some((l) => l === autoMsg)
@@ -3066,31 +3128,20 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (
         !listChanged &&
-        !boardSwitched &&
-        chosen?.id === s.hardware.selectedUsbPortId &&
+        (chosen?.id ?? null) === s.hardware.selectedUsbPortId &&
         nextLogs === s.hardware.logs
       ) {
         return s;
       }
 
-      const nextPinStates = boardSwitched ? {} : s.pinStates;
-      const nextNetlist = boardSwitched
-        ? solveCircuitNetlist(targetBoard, s.components, s.definitions, s.wires, nextPinStates)
-        : s.netlist;
-
       return {
         ...s,
-        selectedBoardId: boardSwitched ? targetBoard.id : s.selectedBoardId,
-        pinStates: nextPinStates,
-        netlist: nextNetlist,
         hardware: {
           ...s.hardware,
           usbDevices: detected,
           selectedUsbPortId: chosen ? chosen.id : null,
           connectedPortLabel: chosen ? chosen.label : null,
           bridgePort: chosen?.portPath ? chosen.portPath : s.hardware.bridgePort,
-          uploadBaud: boardSwitched ? 460800 : s.hardware.uploadBaud,
-          espFlashOffset: boardSwitched ? 0x0 : s.hardware.espFlashOffset,
           logs: nextLogs,
         },
       };
@@ -3886,7 +3937,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           selectedBoardId: targetBoard.id,
           components: updatedComps,
           wires: nextWires,
-          circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+          circuitUndoStack: pushUndoEntry(
+            s.circuitUndoStack,
+            s.components,
+            s.wires,
+            s.notes,
+            s.lang === 'ms' ? 'Auto-Bina Litar' : 'Auto-Build Circuit'
+          ),
           circuitRedoStack: [],
           netlist: nl,
         }));
@@ -4153,7 +4210,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 params: { ...def.params },
                 runtimeState: defaultRuntimeState(def.params),
               };
-              const snap = snapComponentToBreadboardGrid(candidate, def, 28);
+              const snap = snapComponentToBreadboardGrid(candidate, def, 28, options.gridPitch);
               x = snap.x;
               y = snap.y;
             }
@@ -4201,7 +4258,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             components: updatedComps,
             wires: nextWires,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Tambah' : 'Place'} ${def.name}`
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4224,6 +4287,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState((s) => {
           const comp = s.components.find((c) => c.instanceId === instanceId);
           if (!comp) return s;
+          const def = s.definitions.find((d) => d.id === comp.defId);
           const nextComps = s.components.filter((c) => c.instanceId !== instanceId);
           const nextWires = s.wires.filter(
             (w) => !w.fromRef.startsWith(`${instanceId}:`) && !w.toRef.startsWith(`${instanceId}:`)
@@ -4242,7 +4306,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             clipboardComponent: { ...comp },
             components: updatedComps,
             wires: nextWires,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Potong' : 'Cut'} ${comp.label || def?.name || 'Part'}`
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4264,6 +4334,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...clip,
             instanceId: newId,
             label: autoLabel,
+            groupId: undefined,
+            groupLabel: undefined,
             x: px,
             y: py,
             runtimeState: defaultRuntimeState(clip.params),
@@ -4291,7 +4363,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             components: updatedComps,
             wires: nextWires,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Tampal' : 'Paste'} ${def?.name || autoLabel}`
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4334,6 +4412,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...clip,
             instanceId: newId,
             label: autoLabel,
+            groupId: undefined,
+            groupLabel: undefined,
             x: px,
             y: py,
             runtimeState: defaultRuntimeState(clip.params),
@@ -4361,7 +4441,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             components: updatedComps,
             wires: nextWires,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Tampal' : 'Paste'} ${def?.name || autoLabel}`
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4387,6 +4473,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...target,
             instanceId: newId,
             label: autoLabel,
+            groupId: undefined,
+            groupLabel: undefined,
             x: cx,
             y: cy,
             runtimeState: defaultRuntimeState(target.params),
@@ -4414,7 +4502,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             components: updatedComps,
             wires: nextWires,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Pendua' : 'Duplicate'} ${def?.name || autoLabel}`
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4424,6 +4518,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
       moveComponent: (instanceId, x, y, options) =>
         setState((s) => {
+          const movedTarget = s.components.find((c) => c.instanceId === instanceId);
+          const def = movedTarget ? s.definitions.find((d) => d.id === movedTarget.defId) : undefined;
           const nextComps = s.components.map((c) =>
             c.instanceId === instanceId ? { ...c, x, y, userModifiedLayout: true } : c
           );
@@ -4442,19 +4538,68 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...(options?.skipHistory
               ? {}
               : {
-                  circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+                  circuitUndoStack: pushUndoEntry(
+                    s.circuitUndoStack,
+                    s.components,
+                    s.wires,
+                    s.notes,
+                    `${s.lang === 'ms' ? 'Alih' : 'Move'} ${movedTarget?.label || def?.name || 'Part'}`
+                  ),
                   circuitRedoStack: [],
                 }),
             netlist: nl,
             hasUnsaved: true,
           };
         }),
+      moveComponentsDelta: (instanceIds, dx, dy, options) => {
+        if (instanceIds.length === 0 || (Math.abs(dx) < 0.001 && Math.abs(dy) < 0.001)) return;
+        const idSet = new Set(instanceIds);
+        setState((s) => {
+          const anyChanged = s.components.some((c) => idSet.has(c.instanceId));
+          if (!anyChanged) return s;
+          const nextComps = s.components.map((c) =>
+            idSet.has(c.instanceId)
+              ? { ...c, x: c.x + dx, y: c.y + dy, userModifiedLayout: true }
+              : c
+          );
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            ...(options?.skipHistory
+              ? {}
+              : {
+                  circuitUndoStack: pushUndoEntry(
+                    s.circuitUndoStack,
+                    s.components,
+                    s.wires,
+                    s.notes,
+                    options?.label ||
+                      (s.lang === 'ms'
+                        ? `Alih Blok (${idSet.size} kom.)`
+                        : `Move Block (${idSet.size} parts)`)
+                  ),
+                  circuitRedoStack: [],
+                }),
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        });
+      },
       snapComponentToHole: (instanceId, options) =>
         setState((s) => {
           const comp = s.components.find((c) => c.instanceId === instanceId);
           const def = comp ? s.definitions.find((d) => d.id === comp.defId) : undefined;
           if (!comp || !def) return s;
-          const snap = snapComponentToBreadboardGrid(comp, def, 24);
+          const snap = snapComponentToBreadboardGrid(comp, def, 24, options?.gridPitch);
           if (Math.abs(snap.x - comp.x) < 0.01 && Math.abs(snap.y - comp.y) < 0.01) return s;
           const nextComps = s.components.map((c) =>
             c.instanceId === instanceId ? { ...c, x: snap.x, y: snap.y, userModifiedLayout: true } : c
@@ -4474,17 +4619,588 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...(options?.skipHistory
               ? {}
               : {
-                  circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+                  circuitUndoStack: pushUndoEntry(
+                    s.circuitUndoStack,
+                    s.components,
+                    s.wires,
+                    s.notes,
+                    `${s.lang === 'ms' ? 'Sejajar Grid' : 'Snap Grid'} (${comp.label || def.name})`
+                  ),
                   circuitRedoStack: [],
                 }),
             netlist: nl,
             hasUnsaved: true,
           };
         }),
+      snapComponentsBlockToGrid: (instanceIds, anchorInstanceId, gridPitch, options) => {
+        if (instanceIds.length === 0) return;
+        const idSet = new Set(instanceIds);
+        setState((s) => {
+          const members = s.components.filter((c) => idSet.has(c.instanceId));
+          if (members.length === 0) return s;
+          const anchor =
+            (anchorInstanceId ? members.find((m) => m.instanceId === anchorInstanceId) : null) ??
+            members[0];
+          const anchorDef = s.definitions.find((d) => d.id === anchor.defId);
+          if (!anchorDef) return s;
+          const snap = snapComponentToBreadboardGrid(anchor, anchorDef, 24, gridPitch);
+          const sdx = snap.x - anchor.x;
+          const sdy = snap.y - anchor.y;
+          if (Math.abs(sdx) < 0.01 && Math.abs(sdy) < 0.01) return s;
+          const nextComps = s.components.map((c) =>
+            idSet.has(c.instanceId)
+              ? { ...c, x: c.x + sdx, y: c.y + sdy, userModifiedLayout: true }
+              : c
+          );
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            ...(options?.skipHistory
+              ? {}
+              : {
+                  circuitUndoStack: pushUndoEntry(
+                    s.circuitUndoStack,
+                    s.components,
+                    s.wires,
+                    s.notes,
+                    s.lang === 'ms'
+                      ? `Sejajar Blok (${members.length} kom.)`
+                      : `Snap Block (${members.length} parts)`
+                  ),
+                  circuitRedoStack: [],
+                }),
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        });
+      },
+      alignAllComponentsToGrid: (gridPitch) => {
+        const cur = stateRef.current;
+        if (cur.components.length === 0) return;
+        let movedCount = 0;
+        const nextComps = cur.components.map((c) => {
+          const def = cur.definitions.find((d) => d.id === c.defId);
+          if (!def) return c;
+          const snap = snapComponentToBreadboardGrid(c, def, 24, gridPitch);
+          if (Math.abs(snap.x - c.x) >= 0.01 || Math.abs(snap.y - c.y) >= 0.01) {
+            movedCount += 1;
+            return { ...c, x: snap.x, y: snap.y, userModifiedLayout: true };
+          }
+          return c;
+        });
+        if (movedCount === 0) {
+          showToast(
+            cur.lang === 'ms'
+              ? 'Semua komponen sudah sejajar dengan grid.'
+              : 'All components are already aligned to the grid.'
+          );
+          return;
+        }
+        setState((s) => {
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            s.wires,
+            pinSt
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              s.lang === 'ms'
+                ? `Sejajar Semua (${gridPitch ?? 16}px)`
+                : `Align All (${gridPitch ?? 16}px)`
+            ),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        });
+        showToast(
+          cur.lang === 'ms'
+            ? `${movedCount} komponen diselaraskan ke grid (${gridPitch ?? 16}px).`
+            : `Aligned ${movedCount} component${movedCount === 1 ? '' : 's'} to the ${gridPitch ?? 16}px grid.`
+        );
+      },
+      groupComponents: (instanceIds, customLabel) => {
+        const cur = stateRef.current;
+        const uniqueIds = Array.from(new Set(instanceIds)).filter((id) =>
+          cur.components.some((c) => c.instanceId === id)
+        );
+        if (uniqueIds.length < 2) return null;
+        const existingLabels = new Set(
+          cur.components.map((c) => c.groupLabel).filter((lbl): lbl is string => Boolean(lbl))
+        );
+        let idx = 1;
+        while (existingLabels.has(`Block ${idx}`)) {
+          idx += 1;
+        }
+        const label = (customLabel?.trim() || `Block ${idx}`).slice(0, 24);
+        const groupId = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const idSet = new Set(uniqueIds);
+
+        setState((s) => {
+          const nextComps = s.components.map((c) =>
+            idSet.has(c.instanceId) ? { ...c, groupId, groupLabel: label } : c
+          );
+          // Dissolve any leftover 1-component group
+          const counts = new Map<string, number>();
+          for (const c of nextComps) {
+            if (c.groupId) counts.set(c.groupId, (counts.get(c.groupId) ?? 0) + 1);
+          }
+          const sanitizedComps = nextComps.map((c) =>
+            c.groupId && (counts.get(c.groupId) ?? 0) < 2
+              ? { ...c, groupId: undefined, groupLabel: undefined }
+              : c
+          );
+          return {
+            ...s,
+            components: sanitizedComps,
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Kumpul' : 'Group'} "${label}" (${uniqueIds.length})`
+            ),
+            circuitRedoStack: [],
+            hasUnsaved: true,
+          };
+        });
+        showToast(
+          cur.lang === 'ms'
+            ? `${uniqueIds.length} komponen dikumpulkan sebagai "${label}".`
+            : `Grouped ${uniqueIds.length} components as "${label}".`
+        );
+        return groupId;
+      },
+      ungroupComponents: (groupIdOrInstanceIds) => {
+        const cur = stateRef.current;
+        const byGroup = typeof groupIdOrInstanceIds === 'string';
+        const idSet = byGroup ? null : new Set(groupIdOrInstanceIds);
+        const matches = cur.components.filter((c) =>
+          byGroup ? c.groupId === groupIdOrInstanceIds : Boolean(idSet?.has(c.instanceId) && c.groupId)
+        );
+        if (matches.length === 0) return;
+        const removedLabel = matches.find((m) => m.groupLabel)?.groupLabel ?? 'Block';
+
+        setState((s) => {
+          const nextComps = s.components.map((c) => {
+            const hit = byGroup
+              ? c.groupId === groupIdOrInstanceIds
+              : Boolean(idSet?.has(c.instanceId));
+            return hit ? { ...c, groupId: undefined, groupLabel: undefined } : c;
+          });
+          const counts = new Map<string, number>();
+          for (const c of nextComps) {
+            if (c.groupId) counts.set(c.groupId, (counts.get(c.groupId) ?? 0) + 1);
+          }
+          const sanitized = nextComps.map((c) =>
+            c.groupId && (counts.get(c.groupId) ?? 0) < 2
+              ? { ...c, groupId: undefined, groupLabel: undefined }
+              : c
+          );
+          return {
+            ...s,
+            components: sanitized,
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Pisah Kumpulan' : 'Ungroup'} "${removedLabel}"`
+            ),
+            circuitRedoStack: [],
+            hasUnsaved: true,
+          };
+        });
+        showToast(
+          cur.lang === 'ms'
+            ? `Kumpulan "${removedLabel}" dipisahkan.`
+            : `Ungrouped "${removedLabel}".`
+        );
+      },
+      renameComponentGroup: (groupId, label) => {
+        const clean = label.trim().slice(0, 24);
+        if (!clean) return;
+        setState((s) => {
+          if (!s.components.some((c) => c.groupId === groupId)) return s;
+          return {
+            ...s,
+            components: s.components.map((c) =>
+              c.groupId === groupId ? { ...c, groupLabel: clean } : c
+            ),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Namakan Blok' : 'Rename Block'} "${clean}"`
+            ),
+            circuitRedoStack: [],
+            hasUnsaved: true,
+          };
+        });
+      },
+      duplicateComponentGroup: (groupId) => {
+        const cur = stateRef.current;
+        const members = cur.components.filter((c) => c.groupId === groupId);
+        if (members.length === 0) return [];
+        const newGroupId = `grp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const baseLabel = members.find((m) => m.groupLabel)?.groupLabel ?? 'Block';
+        const newGroupLabel = `${baseLabel.replace(/\s+Copy$/i, '')} Copy`.slice(0, 24);
+        const idMap = new Map<string, string>();
+        const newIds: string[] = [];
+
+        let runningComps = [...cur.components];
+        const clonedComps: PlacedComponent[] = members.map((m, idx) => {
+          const nid = `comp_${m.defId}_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+          idMap.set(m.instanceId, nid);
+          newIds.push(nid);
+          const def = cur.definitions.find((d) => d.id === m.defId);
+          const autoLbl = getNextAutoLabel(def, runningComps, cur.definitions);
+          const cloned: PlacedComponent = {
+            ...m,
+            instanceId: nid,
+            label: autoLbl,
+            groupId: newGroupId,
+            groupLabel: newGroupLabel,
+            x: m.x + 48,
+            y: m.y + 48,
+            params: { ...m.params },
+            runtimeState: defaultRuntimeState(m.params),
+          };
+          runningComps = [...runningComps, cloned];
+          return cloned;
+        });
+
+        // Clone intra-group wires mapped to the duplicated component IDs
+        const clonedWires: WireConnection[] = [];
+        for (const w of cur.wires) {
+          const [fComp, fPin] = w.fromRef.split(':');
+          const [tComp, tPin] = w.toRef.split(':');
+          const nf = idMap.get(fComp);
+          const nt = idMap.get(tComp);
+          if (nf && nt && fPin && tPin) {
+            clonedWires.push({
+              id: `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+              fromRef: `${nf}:${fPin}`,
+              toRef: `${nt}:${tPin}`,
+              color: w.color,
+              autoRoute: w.autoRoute ?? true,
+            });
+          }
+        }
+
+        setState((s) => {
+          const nextComps = [...s.components, ...clonedComps];
+          const nextWires = [...s.wires, ...clonedWires];
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            nextWires,
+            pinSt
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            wires: nextWires,
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Pendua Blok' : 'Duplicate Block'} "${baseLabel}"`
+            ),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        });
+        showToast(
+          cur.lang === 'ms'
+            ? `Blok "${baseLabel}" diduakan (${clonedComps.length} kom., ${clonedWires.length} wayar dalaman).`
+            : `Duplicated block "${baseLabel}" (${clonedComps.length} parts, ${clonedWires.length} internal wires).`
+        );
+        return newIds;
+      },
+      removeComponentGroup: (groupIdOrInstanceIds) => {
+        const cur = stateRef.current;
+        const byGroup = typeof groupIdOrInstanceIds === 'string';
+        const idSet = byGroup
+          ? new Set(cur.components.filter((c) => c.groupId === groupIdOrInstanceIds).map((c) => c.instanceId))
+          : new Set(groupIdOrInstanceIds);
+        if (idSet.size === 0) return;
+        setState((s) => {
+          const nextComps = s.components.filter((c) => !idSet.has(c.instanceId));
+          const nextWires = s.wires.filter((w) => {
+            const fc = w.fromRef.split(':')[0];
+            const tc = w.toRef.split(':')[0];
+            return !idSet.has(fc) && !idSet.has(tc);
+          });
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            nextComps,
+            s.definitions,
+            nextWires,
+            pinSt
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            wires: nextWires,
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              s.lang === 'ms'
+                ? `Padam Blok (${idSet.size} kom.)`
+                : `Delete Block (${idSet.size} parts)`
+            ),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        });
+      },
+      wireGroupBlock: (groupId, options) => {
+        const cur = stateRef.current;
+        const members = cur.components.filter((c) => c.groupId === groupId);
+        if (members.length === 0) return 0;
+        const board = cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
+        const boardPins = getBoardPins(board);
+        const connectPower = options?.connectPower !== false;
+        const connectSignals = options?.connectSignals !== false;
+        const sigColor = options?.wireColor || '#3b82f6';
+
+        const existingWires = [...cur.wires];
+        const newWires: WireConnection[] = [];
+        const hasWireBetween = (a: string, b: string) =>
+          existingWires.some(
+            (w) => (w.fromRef === a && w.toRef === b) || (w.fromRef === b && w.toRef === a)
+          ) ||
+          newWires.some(
+            (w) => (w.fromRef === a && w.toRef === b) || (w.fromRef === b && w.toRef === a)
+          );
+        const isPinAlreadyWired = (ref: string) =>
+          existingWires.some((w) => w.fromRef === ref || w.toRef === ref) ||
+          newWires.some((w) => w.fromRef === ref || w.toRef === ref);
+
+        const gndBoardPin = boardPins.find((bp) => bp.pinName === 'GND')?.ref ?? null;
+        const vcc5BoardPin =
+          boardPins.find((bp) => bp.pinName === '5V' || bp.pinName === 'VCC')?.ref ?? null;
+        const vcc33BoardPin = boardPins.find((bp) => bp.pinName === '3.3V' || bp.pinName === '3V3')?.ref ?? null;
+
+        const gndPins: string[] = [];
+        const vccPins: Array<{ ref: string; is33: boolean }> = [];
+        const i2cSdaPins: string[] = [];
+        const i2cSclPins: string[] = [];
+        const signalPins: Array<{ ref: string; preferAnalog: boolean }> = [];
+
+        for (const comp of members) {
+          const def = cur.definitions.find((d) => d.id === comp.defId);
+          if (!def) continue;
+          for (const pin of def.pins) {
+            const pRef = `${comp.instanceId}:${pin.name}`;
+            const upper = pin.name.toUpperCase();
+            const funcs = (pin.functions ?? []).map((f) => f.toUpperCase());
+            if (upper === 'GND' || upper === '-' || upper === 'CATHODE' || upper === 'COM' || funcs.includes('GND')) {
+              gndPins.push(pRef);
+            } else if (
+              upper === 'VCC' ||
+              upper === 'VDD' ||
+              upper === '5V' ||
+              upper === '3.3V' ||
+              upper === '3V3' ||
+              upper === '+' ||
+              funcs.includes('POWER')
+            ) {
+              const is33 = upper.includes('3') || board.id === 'esp32' || board.id === 'esp8266';
+              vccPins.push({ ref: pRef, is33 });
+            } else if (upper === 'SDA' || funcs.includes('SDA')) {
+              i2cSdaPins.push(pRef);
+            } else if (upper === 'SCL' || funcs.includes('SCL')) {
+              i2cSclPins.push(pRef);
+            } else {
+              const preferAnalog =
+                upper.startsWith('A') ||
+                upper === 'AO' ||
+                (upper === 'SIG' && def.model === 'potentiometer') ||
+                funcs.includes('ANALOG');
+              signalPins.push({ ref: pRef, preferAnalog });
+            }
+          }
+        }
+
+        const pushBlockWire = (fromRef: string, toRef: string, color: string) => {
+          if (fromRef === toRef || hasWireBetween(fromRef, toRef)) return;
+          newWires.push({
+            id: `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}_${newWires.length}`,
+            fromRef,
+            toRef,
+            color,
+            autoRoute: true,
+          });
+        };
+
+        if (connectPower) {
+          // Daisy-chain GND bus across block members + connect head to MCU GND
+          const freeGnd = gndPins.filter((r) => !isPinAlreadyWired(r));
+          if (freeGnd.length > 0) {
+            if (gndBoardPin && !hasWireBetween(freeGnd[0], gndBoardPin)) {
+              pushBlockWire(freeGnd[0], gndBoardPin, '#1e293b');
+            }
+            for (let i = 1; i < freeGnd.length; i++) {
+              pushBlockWire(freeGnd[i], freeGnd[i - 1], '#1e293b');
+            }
+          }
+          // Daisy-chain VCC bus across block members + connect head to MCU 5V / 3.3V
+          const freeVcc = vccPins.filter((v) => !isPinAlreadyWired(v.ref));
+          if (freeVcc.length > 0) {
+            const targetVccBoard = freeVcc[0].is33 ? vcc33BoardPin ?? vcc5BoardPin : vcc5BoardPin ?? vcc33BoardPin;
+            if (targetVccBoard && !hasWireBetween(freeVcc[0].ref, targetVccBoard)) {
+              pushBlockWire(freeVcc[0].ref, targetVccBoard, '#ef4444');
+            }
+            for (let i = 1; i < freeVcc.length; i++) {
+              pushBlockWire(freeVcc[i].ref, freeVcc[i - 1].ref, '#ef4444');
+            }
+          }
+        }
+
+        if (connectSignals) {
+          const usedBoardRefs = new Set<string>(
+            [...existingWires, ...newWires].flatMap((w) => [w.fromRef, w.toRef]).filter((r) => r.startsWith('board:'))
+          );
+
+          // Shared I2C SDA / SCL bus if applicable
+          const sdaBoard =
+            boardPins.find((bp) => bp.functions.some((f) => f.toUpperCase() === 'SDA') || bp.pinName === 'A4') ??
+            boardPins.find((bp) => bp.pinName === 'GPIO21');
+          const sclBoard =
+            boardPins.find((bp) => bp.functions.some((f) => f.toUpperCase() === 'SCL') || bp.pinName === 'A5') ??
+            boardPins.find((bp) => bp.pinName === 'GPIO22');
+          for (const sda of i2cSdaPins) {
+            if (!isPinAlreadyWired(sda) && sdaBoard) {
+              pushBlockWire(sda, sdaBoard.ref, '#22c55e');
+              usedBoardRefs.add(sdaBoard.ref);
+            }
+          }
+          for (const scl of i2cSclPins) {
+            if (!isPinAlreadyWired(scl) && sclBoard) {
+              pushBlockWire(scl, sclBoard.ref, '#eab308');
+              usedBoardRefs.add(sclBoard.ref);
+            }
+          }
+
+          const analogCandidates = boardPins.filter(
+            (bp) =>
+              bp.pinName !== 'GND' &&
+              bp.pinName !== '5V' &&
+              bp.pinName !== '3.3V' &&
+              bp.pinName !== 'VIN' &&
+              bp.pinName !== 'RESET' &&
+              bp.functions.some((f) => f.toUpperCase().includes('ANALOG') || f.toUpperCase().startsWith('ADC')) &&
+              !usedBoardRefs.has(bp.ref)
+          );
+          const digitalCandidates = boardPins.filter(
+            (bp) =>
+              bp.pinName !== 'GND' &&
+              bp.pinName !== '5V' &&
+              bp.pinName !== '3.3V' &&
+              bp.pinName !== 'VIN' &&
+              bp.pinName !== 'RESET' &&
+              bp.pinName !== '0' &&
+              bp.pinName !== '1' &&
+              bp.pinName !== 'RX' &&
+              bp.pinName !== 'TX' &&
+              !bp.functions.some((f) => f.toUpperCase() === 'GND' || f.toUpperCase() === 'POWER') &&
+              !usedBoardRefs.has(bp.ref)
+          );
+
+          const signalPalette = [sigColor, '#f97316', '#a855f7', '#22c55e', '#eab308'];
+          let colorIdx = 0;
+          for (const sig of signalPins) {
+            if (isPinAlreadyWired(sig.ref)) continue;
+            const pool = sig.preferAnalog && analogCandidates.length > 0 ? analogCandidates : digitalCandidates;
+            const nextPin = pool.find((bp) => !usedBoardRefs.has(bp.ref));
+            if (!nextPin) continue;
+            usedBoardRefs.add(nextPin.ref);
+            pushBlockWire(sig.ref, nextPin.ref, signalPalette[colorIdx % signalPalette.length]);
+            colorIdx += 1;
+          }
+        }
+
+        if (newWires.length === 0) {
+          showToast(
+            cur.lang === 'ms'
+              ? 'Semua pin dalam blok ini sudah disambungkan atau tiada pin bebas.'
+              : 'All pins in this block are already wired or no free board pins remain.'
+          );
+          return 0;
+        }
+
+        const blockName = members.find((m) => m.groupLabel)?.groupLabel ?? 'Block';
+        setState((s) => {
+          const nextWires = [...s.wires, ...newWires];
+          const b = s.boards.find((item) => item.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            b,
+            s.components,
+            s.definitions,
+            nextWires,
+            pinSt
+          );
+          return {
+            ...s,
+            wires: nextWires,
+            components: updatedComps,
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Wayar Blok' : 'Wire Block'} "${blockName}" (+${newWires.length})`
+            ),
+            circuitRedoStack: [],
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        });
+        showToast(
+          cur.lang === 'ms'
+            ? `Blok "${blockName}" disambungkan (${newWires.length} wayar ditambah).`
+            : `Wired block "${blockName}" (+${newWires.length} wires added).`
+        );
+        return newWires.length;
+      },
       rotateComponent: (instanceId) =>
         setState((s) => {
-          const exists = s.components.some((c) => c.instanceId === instanceId);
-          if (!exists) return s;
+          const targetComp = s.components.find((c) => c.instanceId === instanceId);
+          if (!targetComp) return s;
+          const targetDef = s.definitions.find((d) => d.id === targetComp.defId);
           const nextComps = s.components.map((c) => {
             if (c.instanceId !== instanceId) return c;
             const rotated: PlacedComponent = {
@@ -4513,7 +5229,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return {
             ...s,
             components: updatedComps,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Putar' : 'Rotate'} ${targetComp.label || targetDef?.name || 'Part'}`
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4521,8 +5243,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }),
       transformComponent: (instanceId, patch, options) =>
         setState((s) => {
-          const exists = s.components.some((c) => c.instanceId === instanceId);
-          if (!exists) return s;
+          const targetComp = s.components.find((c) => c.instanceId === instanceId);
+          if (!targetComp) return s;
+          const targetDef = s.definitions.find((d) => d.id === targetComp.defId);
           const nextComps = s.components.map((c) => {
             if (c.instanceId !== instanceId) return c;
             const nextRot =
@@ -4565,7 +5288,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...(options?.skipHistory
               ? {}
               : {
-                  circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+                  circuitUndoStack: pushUndoEntry(
+                    s.circuitUndoStack,
+                    s.components,
+                    s.wires,
+                    s.notes,
+                    `${s.lang === 'ms' ? 'Ubah Saiz/Sudut' : 'Transform'} ${targetComp.label || targetDef?.name || 'Part'}`
+                  ),
                   circuitRedoStack: [],
                 }),
             netlist: nl,
@@ -4574,7 +5303,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }),
       removeComponent: (instanceId) =>
         setState((s) => {
-          if (!s.components.some((c) => c.instanceId === instanceId)) return s;
+          const targetComp = s.components.find((c) => c.instanceId === instanceId);
+          if (!targetComp) return s;
+          const targetDef = s.definitions.find((d) => d.id === targetComp.defId);
           const nextComps = s.components.filter((c) => c.instanceId !== instanceId);
           const nextWires = s.wires.filter(
             (w) => !w.fromRef.startsWith(`${instanceId}:`) && !w.toRef.startsWith(`${instanceId}:`)
@@ -4592,7 +5323,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             components: updatedComps,
             wires: nextWires,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Padam' : 'Remove'} ${targetComp.label || targetDef?.name || 'Part'}`
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4616,7 +5353,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }),
       updateResistorValue: (instanceId, ohms) =>
         setState((s) => {
-          if (!s.components.some((c) => c.instanceId === instanceId)) return s;
+          const targetComp = s.components.find((c) => c.instanceId === instanceId);
+          if (!targetComp) return s;
           const nextComps = s.components.map((c) =>
             c.instanceId === instanceId
               ? { ...c, userModifiedParams: true, params: { ...c.params, resistanceOhm: ohms } }
@@ -4634,7 +5372,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return {
             ...s,
             components: updatedComps,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Tukar Perintang' : 'Resistor'} ${targetComp.label || ''} (${ohms}Ω)`
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4678,7 +5422,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return {
             ...s,
             components: updatedComps,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              s.lang === 'ms' ? 'Ubah Sifat Komponen' : 'Edit Properties'
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4734,7 +5484,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             components: updatedComps,
             wires: nextWires,
             netlist: nl,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Label' : 'Rename'} ${resolved}`
+            ),
             circuitRedoStack: [],
             hasUnsaved: true,
             statusMessage:
@@ -4761,7 +5517,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return {
             ...s,
             notes: [...s.notes, note],
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              s.lang === 'ms' ? 'Tambah Nota' : 'Add Note'
+            ),
             circuitRedoStack: [],
             hasUnsaved: true,
           };
@@ -4778,7 +5540,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...(options?.skipHistory
               ? {}
               : {
-                  circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+                  circuitUndoStack: pushUndoEntry(
+                    s.circuitUndoStack,
+                    s.components,
+                    s.wires,
+                    s.notes,
+                    s.lang === 'ms' ? 'Edit Nota' : 'Edit Note'
+                  ),
                   circuitRedoStack: [],
                 }),
             hasUnsaved: true,
@@ -4790,7 +5558,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return {
             ...s,
             notes: s.notes.filter((n) => n.id !== noteId),
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              s.lang === 'ms' ? 'Padam Nota' : 'Delete Note'
+            ),
             circuitRedoStack: [],
             hasUnsaved: true,
           };
@@ -4801,7 +5575,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return {
             ...s,
             notes: [],
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              s.lang === 'ms' ? 'Kosongkan Nota' : 'Clear Notes'
+            ),
             circuitRedoStack: [],
             hasUnsaved: true,
           };
@@ -4834,11 +5614,26 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             nextWires,
             pinSt
           );
+          const formatShort = (r: string) => {
+            if (r.startsWith('board:')) return r.slice(6);
+            if (r.includes(':')) {
+              const [cid, pin] = r.split(':');
+              const c = s.components.find((item) => item.instanceId === cid);
+              return `${c?.label || 'Part'}:${pin}`;
+            }
+            return r;
+          };
           return {
             ...s,
             wires: nextWires,
             components: updatedComps,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              `${s.lang === 'ms' ? 'Wayar' : 'Wire'} ${formatShort(fromRef)} → ${formatShort(toRef)}`
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4850,7 +5645,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return {
             ...s,
             wires: s.wires.map((w) => ({ ...w, autoRoute: true })),
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              s.lang === 'ms' ? 'Kemas Laluan Wayar' : 'Tidy Wire Routes'
+            ),
             circuitRedoStack: [],
             hasUnsaved: true,
           };
@@ -4872,7 +5673,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             components: updatedComps,
             wires: arranged.wires,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              s.lang === 'ms' ? 'Auto-Susun Litar' : 'Auto-Arrange Circuit'
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4915,7 +5722,15 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             components: updatedComps,
             wires: cleaned.wires,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              s.lang === 'ms'
+                ? `Bersihkan (${removedCount} kom.)`
+                : `Clean Unused (${removedCount})`
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4927,7 +5742,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }),
       removeWire: (wireId) =>
         setState((s) => {
-          if (!s.wires.some((w) => w.id === wireId)) return s;
+          const targetWire = s.wires.find((w) => w.id === wireId);
+          if (!targetWire) return s;
           const nextWires = s.wires.filter((w) => w.id !== wireId);
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
           const pinSt = vmRef.current?.pinStates ?? s.pinStates;
@@ -4942,7 +5758,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             wires: nextWires,
             components: updatedComps,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              s.lang === 'ms' ? 'Padam Wayar' : 'Delete Wire'
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4951,6 +5773,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       clearWires: () =>
         setState((s) => {
           if (s.wires.length === 0) return s;
+          const count = s.wires.length;
           const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
           const pinSt = vmRef.current?.pinStates ?? s.pinStates;
           const { nl, updatedComps } = recomputeStaticNetlist(
@@ -4964,7 +5787,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...s,
             wires: [],
             components: updatedComps,
-            circuitUndoStack: pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes),
+            circuitUndoStack: pushUndoEntry(
+              s.circuitUndoStack,
+              s.components,
+              s.wires,
+              s.notes,
+              s.lang === 'ms' ? `Padam Semua Wayar (${count})` : `Clear All Wires (${count})`
+            ),
             circuitRedoStack: [],
             netlist: nl,
             hasUnsaved: true,
@@ -4977,7 +5806,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (s.circuitUndoStack.length === 0) return s;
           const prev = s.circuitUndoStack[s.circuitUndoStack.length - 1];
           const nextUndo = s.circuitUndoStack.slice(0, -1);
-          const nextRedo = pushUndoEntry(s.circuitRedoStack, s.components, s.wires, s.notes);
+          const nextRedo = pushUndoEntry(
+            s.circuitRedoStack,
+            s.components,
+            s.wires,
+            s.notes,
+            prev.actionLabel
+          );
           const restoredComps = prev.components.map((c) => ({
             ...c,
             params: { ...c.params },
@@ -5015,7 +5850,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (s.circuitRedoStack.length === 0) return s;
           const next = s.circuitRedoStack[s.circuitRedoStack.length - 1];
           const nextRedo = s.circuitRedoStack.slice(0, -1);
-          const nextUndo = pushUndoEntry(s.circuitUndoStack, s.components, s.wires, s.notes);
+          const nextUndo = pushUndoEntry(
+            s.circuitUndoStack,
+            s.components,
+            s.wires,
+            s.notes,
+            next.actionLabel
+          );
           const restoredComps = next.components.map((c) => ({
             ...c,
             params: { ...c.params },
@@ -5048,6 +5889,98 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             hasUnsaved: true,
           };
         }),
+      undoCircuitSteps: (steps) =>
+        setState((s) => {
+          const count = Math.min(Math.max(1, Math.floor(steps)), s.circuitUndoStack.length);
+          if (count <= 0) return s;
+          let curUndo = s.circuitUndoStack;
+          let curRedo = s.circuitRedoStack;
+          let curComps = s.components;
+          let curWires = s.wires;
+          let curNotes = s.notes;
+          for (let i = 0; i < count; i++) {
+            const prev = curUndo[curUndo.length - 1];
+            curUndo = curUndo.slice(0, -1);
+            curRedo = pushUndoEntry(curRedo, curComps, curWires, curNotes, prev.actionLabel);
+            curComps = prev.components.map((c) => ({
+              ...c,
+              params: { ...c.params },
+              runtimeState: { ...c.runtimeState },
+            }));
+            curWires = prev.wires.map((w) => ({
+              ...w,
+              ...(w.waypoints
+                ? { waypoints: w.waypoints.map(([x, y]) => [x, y] as [number, number]) }
+                : {}),
+            }));
+            curNotes = (prev.notes ?? curNotes).map((n) => ({ ...n }));
+          }
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            curComps,
+            s.definitions,
+            curWires,
+            pinSt
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            wires: curWires,
+            notes: curNotes,
+            circuitUndoStack: curUndo,
+            circuitRedoStack: curRedo,
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        }),
+      redoCircuitSteps: (steps) =>
+        setState((s) => {
+          const count = Math.min(Math.max(1, Math.floor(steps)), s.circuitRedoStack.length);
+          if (count <= 0) return s;
+          let curUndo = s.circuitUndoStack;
+          let curRedo = s.circuitRedoStack;
+          let curComps = s.components;
+          let curWires = s.wires;
+          let curNotes = s.notes;
+          for (let i = 0; i < count; i++) {
+            const next = curRedo[curRedo.length - 1];
+            curRedo = curRedo.slice(0, -1);
+            curUndo = pushUndoEntry(curUndo, curComps, curWires, curNotes, next.actionLabel);
+            curComps = next.components.map((c) => ({
+              ...c,
+              params: { ...c.params },
+              runtimeState: { ...c.runtimeState },
+            }));
+            curWires = next.wires.map((w) => ({
+              ...w,
+              ...(w.waypoints
+                ? { waypoints: w.waypoints.map(([x, y]) => [x, y] as [number, number]) }
+                : {}),
+            }));
+            curNotes = (next.notes ?? curNotes).map((n) => ({ ...n }));
+          }
+          const board = s.boards.find((b) => b.id === s.selectedBoardId) ?? s.boards[0];
+          const pinSt = vmRef.current?.pinStates ?? s.pinStates;
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            board,
+            curComps,
+            s.definitions,
+            curWires,
+            pinSt
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            wires: curWires,
+            notes: curNotes,
+            circuitUndoStack: curUndo,
+            circuitRedoStack: curRedo,
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        }),
       pushCircuitUndoSnapshot: (snapshot) =>
         setState((s) => ({
           ...s,
@@ -5055,7 +5988,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             s.circuitUndoStack,
             snapshot.components,
             snapshot.wires,
-            snapshot.notes ?? s.notes
+            snapshot.notes ?? s.notes,
+            snapshot.actionLabel
           ),
           circuitRedoStack: [],
         })),
@@ -8482,6 +9416,18 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       },
 
+      createCodeBackupSnapshot: (reasonMs, reasonEn) => {
+        const cur = stateRef.current;
+        const backup = createCodeSnapshotBackup(
+          cur.files,
+          reasonMs,
+          reasonEn || reasonMs
+        );
+        setCodeBackups((prev) => [backup, ...prev].slice(0, 8));
+        pushRecoveryLog('RECOVERY', 'OK', reasonMs);
+        return backup;
+      },
+
       restoreCodeBackup: (backupId) => {
         const cur = stateRef.current;
         const target = backupId
@@ -8507,19 +9453,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       applyDetectedHardwareProfile: () => {
         const cur = stateRef.current;
         const profile = detectedHardwareProfile;
-        const targetBoard = cur.boards.find((b) => b.id === profile.boardId) ?? selectedBoard;
-        const { nl, updatedComps } = recomputeStaticNetlist(
-          targetBoard,
-          cur.components,
-          cur.definitions,
-          cur.wires,
-          cur.pinStates
-        );
+        // Preserve manual selectedBoardId — only tune upload baud / offset / COM path for the active board
         setState((s) => ({
           ...s,
-          selectedBoardId: targetBoard.id,
-          components: updatedComps,
-          netlist: nl,
           hardware: {
             ...s.hardware,
             uploadBaud: profile.recommendedBaud,
@@ -8530,12 +9466,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pushRecoveryLog(
           'VALIDATE',
           'FIXED',
-          `Profil auto-detect digunakan: ${targetBoard.name} (${profile.uploadProtocol} @ ${profile.recommendedBaud} baud).`
+          `Tetapan port COM dikemas kini untuk board manual (${selectedBoard.name}): ${profile.recommendedBaud} baud.`
         );
         showToast(
           cur.lang === 'ms'
-            ? `Profil hardware digunakan: ${targetBoard.name} @ ${profile.recommendedBaud} baud`
-            : `Applied hardware profile: ${targetBoard.name} @ ${profile.recommendedBaud} baud`
+            ? `Tetapan COM digunakan (${profile.recommendedBaud} baud). Pemilihan board kekal manual: ${selectedBoard.name}`
+            : `COM port settings applied (${profile.recommendedBaud} baud). Board remains manual: ${selectedBoard.name}`
         );
       },
 
@@ -8901,6 +9837,195 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       },
 
+      uncertainConnections,
+      dismissUncertainConnection: (id: string) => {
+        setDismissedUncertainIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+      },
+      dismissAllUncertainConnections: () => {
+        setDismissedUncertainIds((prev) => [
+          ...new Set([...prev, ...uncertainConnections.map((u) => u.id)]),
+        ]);
+      },
+      replaceUncertainComponent: (uncertainId: string, newDefId: string) => {
+        const cur = stateRef.current;
+        const targetItem = uncertainConnections.find((u) => u.id === uncertainId);
+        if (!targetItem) return;
+        const instMatch = uncertainId.match(/^unc_(?:pot|btn|led|hcsr04|volt)_(.+)$/);
+        const instId = instMatch?.[1];
+        const comp = instId ? cur.components.find((c) => c.instanceId === instId) : null;
+        const newDef = cur.definitions.find((d) => d.id === newDefId);
+        if (!comp || !newDef) return;
+        setState((s) => {
+          const nextComps = s.components.map((c) =>
+            c.instanceId === comp.instanceId
+              ? {
+                  ...c,
+                  defId: newDef.id,
+                  label: `${newDef.name.split(' ')[0]}_${targetItem.pin}`,
+                  syncKey: `confirmed_${newDef.id}_${targetItem.pin}`,
+                }
+              : c
+          );
+          const { nl, updatedComps } = recomputeStaticNetlist(
+            selectedBoard,
+            nextComps,
+            s.definitions,
+            s.wires,
+            s.pinStates
+          );
+          return {
+            ...s,
+            components: updatedComps,
+            netlist: nl,
+            hasUnsaved: true,
+          };
+        });
+        setDismissedUncertainIds((prev) =>
+          prev.includes(uncertainId) ? prev : [...prev, uncertainId]
+        );
+        showToast(
+          cur.lang === 'ms'
+            ? `Komponen pin ${targetItem.pin} ditukar kepada ${newDef.name}.`
+            : `Pin ${targetItem.pin} component swapped to ${newDef.name}.`
+        );
+      },
+
+      virtualEsp32Files,
+      saveVirtualEsp32File: (input) => {
+        const cleanPath = sanitizeVirtualPath(input.path || input.name);
+        const checksum =
+          input.checksum ||
+          computeFnv1aChecksum(input.dataUrl || input.textContent || `${input.name}:${input.sizeBytes}`);
+        const entry: VirtualEsp32StorageFile = {
+          id: `vesp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: input.name,
+          path: cleanPath,
+          mime: input.mime || 'application/octet-stream',
+          sizeBytes: Math.max(0, Math.round(input.sizeBytes)),
+          checksum,
+          dataUrl: input.dataUrl,
+          textContent: input.textContent,
+          createdAt: Date.now(),
+          sourceTransport: input.sourceTransport,
+        };
+        setVirtualEsp32Files((prev) => {
+          const filtered = prev.filter((f) => f.path !== cleanPath);
+          return [entry, ...filtered].slice(0, 32);
+        });
+        return entry;
+      },
+      deleteVirtualEsp32File: (id: string) => {
+        setVirtualEsp32Files((prev) => prev.filter((f) => f.id !== id));
+      },
+      clearVirtualEsp32Files: () => {
+        setVirtualEsp32Files([]);
+      },
+      renderVirtualImageToDisplay: async (file: VirtualEsp32StorageFile) => {
+        if (!file.dataUrl || !file.mime.startsWith('image/')) return;
+        const cur = stateRef.current;
+        try {
+          const img = new Image();
+          await new Promise<void>((resolve, reject) => {
+            img.onload = () => resolve();
+            img.onerror = () => reject(new Error('Image decode failed'));
+            img.src = file.dataUrl!;
+          });
+          const logicalW = 64;
+          const logicalH = 48;
+          const off = document.createElement('canvas');
+          off.width = logicalW;
+          off.height = logicalH;
+          const octx = off.getContext('2d');
+          if (!octx) return;
+          octx.fillStyle = '#05070b';
+          octx.fillRect(0, 0, logicalW, logicalH);
+          const scale = Math.min(logicalW / Math.max(1, img.width), logicalH / Math.max(1, img.height));
+          const dw = Math.max(1, Math.round(img.width * scale));
+          const dh = Math.max(1, Math.round(img.height * scale));
+          const dx = Math.floor((logicalW - dw) / 2);
+          const dy = Math.floor((logicalH - dh) / 2);
+          octx.drawImage(img, dx, dy, dw, dh);
+          const raw = octx.getImageData(0, 0, logicalW, logicalH).data;
+          const pixels: string[] = [];
+          for (let i = 0; i < raw.length; i += 4) {
+            const a = raw[i + 3];
+            if (a < 20) {
+              pixels.push('#05070b');
+            } else {
+              const r = raw[i].toString(16).padStart(2, '0');
+              const g = raw[i + 1].toString(16).padStart(2, '0');
+              const b = raw[i + 2].toString(16).padStart(2, '0');
+              pixels.push(`#${r}${g}${b}`);
+            }
+          }
+
+          setState((s) => {
+            let comps = [...s.components];
+            const hasTft = comps.some((c) => c.defId === 'tft_ili9341');
+            const hasOled = comps.some((c) => c.defId === 'oled_ssd1306');
+            if (!hasTft && !hasOled) {
+              const tftDef = s.definitions.find((d) => d.id === 'tft_ili9341');
+              if (tftDef) {
+                const [x, y] = findFreeBreadboardPlacement(tftDef, comps, s.definitions);
+                comps.push({
+                  instanceId: `tft_${Date.now()}`,
+                  defId: tftDef.id,
+                  label: getNextAutoLabel(tftDef, comps, s.definitions),
+                  x,
+                  y,
+                  rotation: 0,
+                  params: { ...tftDef.params },
+                  runtimeState: defaultRuntimeState(tftDef.params),
+                });
+              }
+            }
+            const nextComps = comps.map((c) => {
+              if (c.defId === 'tft_ili9341') {
+                return {
+                  ...c,
+                  runtimeState: {
+                    ...c.runtimeState,
+                    tftLines: [`FILE:${file.name.slice(0, 18)}`, `CRC:${file.checksum}`],
+                    tftFrame: {
+                      width: 64,
+                      height: 48,
+                      bgColor: '#05070b',
+                      revision: (c.runtimeState.tftFrame?.revision ?? 0) + 1,
+                      ops: [
+                        { op: 'clear' as const, color: '#05070b' },
+                        { op: 'rgbBitmap' as const, x: 0, y: 0, w: logicalW, h: logicalH, pixels },
+                      ],
+                    },
+                  },
+                };
+              }
+              if (c.defId === 'oled_ssd1306') {
+                return {
+                  ...c,
+                  runtimeState: {
+                    ...c.runtimeState,
+                    oledLines: [`IMG: ${file.name.slice(0, 14)}`, `CRC ${file.checksum}`, `${Math.round(file.sizeBytes / 1024)}KB SPIFFS`],
+                  },
+                };
+              }
+              return c;
+            });
+            return { ...s, components: nextComps };
+          });
+          showToast(
+            cur.lang === 'ms'
+              ? `Imej "${file.name}" dipaparkan ke Virtual TFT / OLED.`
+              : `Rendered "${file.name}" onto Virtual TFT / OLED display.`
+          );
+        } catch {
+          showToast(
+            cur.lang === 'ms'
+              ? `Gagal menyahkod imej "${file.name}" untuk Virtual TFT.`
+              : `Failed to decode "${file.name}" for Virtual TFT.`
+          );
+        }
+      },
+
       clearStatusMessage,
     }),
     [
@@ -8908,6 +10033,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       storageFolderLinked,
       selectedBoard,
       codeAnalysis,
+      uncertainConnections,
+      virtualEsp32Files,
       boardPackages,
       boardIndexUpdatedAt,
       registryEntries,

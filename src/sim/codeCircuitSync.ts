@@ -69,6 +69,18 @@ export interface LabelWireSyncResult {
   changed: boolean;
 }
 
+export interface UncertainConnectionItem {
+  id: string;
+  kind: 'GENERIC_ANALOG' | 'GENERIC_INPUT' | 'GENERIC_OUTPUT' | 'ULTRASONIC_GUESS' | 'DYNAMIC_PIN' | 'VOLTAGE_RISK';
+  componentDefId: string;
+  componentLabel: string;
+  pin: string;
+  lineNumber: number | null;
+  reasonMs: string;
+  reasonEn: string;
+  alternatives: Array<{ defId: string; label: string }>;
+}
+
 interface PlannedPart {
   key: string;
   defId: string;
@@ -2830,4 +2842,160 @@ export function pruneUnusedAutoComponents(
   });
 
   return { components: kept, wires: keptWires };
+}
+
+function findCodeLineNumber(rawLines: string[], regex: RegExp): number | null {
+  for (let i = 0; i < rawLines.length; i++) {
+    if (regex.test(rawLines[i])) return i + 1;
+  }
+  return null;
+}
+
+export function analyzeUncertainConnections(
+  files: SketchFileTab[],
+  board: BoardDefinition,
+  components: PlacedComponent[],
+  definitions: ComponentDefinition[]
+): UncertainConnectionItem[] {
+  const raw = files.map((f) => f.content).join('\n');
+  const rawLines = raw.split('\n');
+  const stripped = stripComments(raw);
+  const aliases = parseAliases(stripped, board);
+  const items: UncertainConnectionItem[] = [];
+  const seenIds = new Set<string>();
+  const defById = new Map(definitions.map((d) => [d.id, d]));
+
+  const pushItem = (item: UncertainConnectionItem) => {
+    if (seenIds.has(item.id)) return;
+    seenIds.add(item.id);
+    items.push(item);
+  };
+
+  // 1. Check auto-built parts that relied on generic fallback inference
+  for (const comp of components) {
+    const key = comp.syncKey || '';
+    const def = defById.get(comp.defId);
+    const label = comp.label || def?.name || comp.defId;
+
+    if (key.startsWith('pot_')) {
+      const pin = key.slice(4);
+      const hasExplicitPotName = Array.from(aliases.entries()).some(
+        ([alias, [p]]) => p === pin && /pot|knob|dial|var|vr|trim/i.test(alias)
+      );
+      if (!hasExplicitPotName) {
+        pushItem({
+          id: `unc_pot_${comp.instanceId}`,
+          kind: 'GENERIC_ANALOG',
+          componentDefId: comp.defId,
+          componentLabel: label,
+          pin,
+          lineNumber: findCodeLineNumber(rawLines, /\banalogRead\s*\(/),
+          reasonMs: `Pin analog ${pin} dibaca dengan analogRead() tanpa nama sensor khusus — Auto Builder andaikan Potentiometer.`,
+          reasonEn: `Analog pin ${pin} is read via analogRead() without an explicit sensor name — Auto Builder guessed a Potentiometer.`,
+          alternatives: [
+            { defId: 'ldr', label: 'LDR Photoresistor' },
+            { defId: 'soil_moisture', label: 'Soil Moisture Sensor' },
+            { defId: 'gas_mq2', label: 'MQ-2 Gas Sensor' },
+            { defId: 'water_level', label: 'Water Level Sensor' },
+          ],
+        });
+      }
+    } else if (key.startsWith('btn_')) {
+      const pin = key.slice(4);
+      const hasExplicitBtnName = Array.from(aliases.entries()).some(
+        ([alias, [p]]) => p === pin && /btn|button|butang|sw|switch|key/i.test(alias)
+      );
+      if (!hasExplicitBtnName) {
+        pushItem({
+          id: `unc_btn_${comp.instanceId}`,
+          kind: 'GENERIC_INPUT',
+          componentDefId: comp.defId,
+          componentLabel: label,
+          pin,
+          lineNumber: findCodeLineNumber(rawLines, /\b(digitalRead|INPUT_PULLUP|INPUT)\b/),
+          reasonMs: `Pin input ${pin} tidak menamakan jenis modul secara eksplisit — Auto Builder pasang Pushbutton secara lalai.`,
+          reasonEn: `Input pin ${pin} does not explicitly name a sensor/switch — Auto Builder defaulted to Pushbutton.`,
+          alternatives: [
+            { defId: 'toggleswitch', label: 'Toggle Switch' },
+            { defId: 'pir', label: 'PIR Motion Sensor' },
+            { defId: 'touch_ttp223', label: 'TTP223 Touch Sensor' },
+            { defId: 'ir_obstacle', label: 'IR Obstacle Sensor' },
+          ],
+        });
+      }
+    } else if (key.startsWith('led_led_red_')) {
+      const pin = key.slice('led_led_red_'.length);
+      const hasExplicitLedName = Array.from(aliases.entries()).some(
+        ([alias, [p]]) => p === pin && /led|red|merah|lamp|light|lampu|ind/i.test(alias)
+      );
+      if (!hasExplicitLedName) {
+        pushItem({
+          id: `unc_led_${comp.instanceId}`,
+          kind: 'GENERIC_OUTPUT',
+          componentDefId: comp.defId,
+          componentLabel: label,
+          pin,
+          lineNumber: findCodeLineNumber(rawLines, /\b(digitalWrite|analogWrite|OUTPUT)\b/),
+          reasonMs: `Pin output ${pin} tidak menyebut LED/Relay/Buzzer — Auto Builder andaikan LED Merah.`,
+          reasonEn: `Output pin ${pin} does not name LED/Relay/Buzzer — Auto Builder defaulted to Red LED.`,
+          alternatives: [
+            { defId: 'led_green', label: 'Green LED' },
+            { defId: 'buzzer_active', label: 'Active Buzzer' },
+            { defId: 'relay', label: '5V Relay Module' },
+            { defId: 'dc_motor_l298n', label: 'DC Motor Driver' },
+          ],
+        });
+      }
+    } else if (key.startsWith('hcsr04_') && !/\bNewPing\b/.test(stripped)) {
+      const rest = key.slice('hcsr04_'.length);
+      const [trig, echo] = rest.split('_');
+      const trigExplicit = Array.from(aliases.keys()).some((k) => /trig/i.test(k));
+      if (!trigExplicit && trig && echo) {
+        pushItem({
+          id: `unc_hcsr04_${comp.instanceId}`,
+          kind: 'ULTRASONIC_GUESS',
+          componentDefId: comp.defId,
+          componentLabel: label,
+          pin: `TRIG=${trig}, ECHO=${echo}`,
+          lineNumber: findCodeLineNumber(rawLines, /\bpulseIn\s*\(/),
+          reasonMs: `pulseIn(${echo}) dikesan tanpa pemboleh ubah 'trig'; Auto Builder teka pin ${trig} sebagai TRIG.`,
+          reasonEn: `pulseIn(${echo}) found without an explicit 'trig' alias; Auto Builder inferred pin ${trig} as TRIG.`,
+          alternatives: [],
+        });
+      }
+    }
+
+    // 2. Check 5V components on 3.3V boards (e.g., ESP32 / ESP8266)
+    if (board.voltage <= 3.3 && (comp.defId === 'relay' || comp.defId === 'hcsr04' || comp.defId === 'gas_mq2')) {
+      pushItem({
+        id: `unc_volt_${comp.instanceId}`,
+        kind: 'VOLTAGE_RISK',
+        componentDefId: comp.defId,
+        componentLabel: label,
+        pin: 'VCC / 5V',
+        lineNumber: null,
+        reasonMs: `${label} lazimnya perlukan bekalan 5V (VBUS/VIN), manakala pin GPIO ${board.name} ialah 3.3V.`,
+        reasonEn: `${label} normally needs 5V power (VBUS/VIN), while ${board.name} GPIO logic is 3.3V.`,
+        alternatives: [],
+      });
+    }
+  }
+
+  // 3. Detect dynamic/indexed pin expressions (e.g., digitalWrite(leds[i], HIGH)) that cannot be statically auto-wired
+  const dynMatch = stripped.match(/\b(?:pinMode|digitalWrite|digitalRead|analogRead|analogWrite)\s*\(\s*([A-Za-z_]\w*\s*\[[^\]]+\])/);
+  if (dynMatch) {
+    pushItem({
+      id: 'unc_dynamic_array_pin',
+      kind: 'DYNAMIC_PIN',
+      componentDefId: 'custom',
+      componentLabel: dynMatch[1],
+      pin: dynMatch[1],
+      lineNumber: findCodeLineNumber(rawLines, /\b(?:pinMode|digitalWrite|digitalRead|analogRead|analogWrite)\s*\(\s*[A-Za-z_]\w*\s*\[/),
+      reasonMs: `Kod menggunakan tatasusunan pin dinamik (${dynMatch[1]}); semak dan sambungkan wayar komponen secara manual jika perlu.`,
+      reasonEn: `Sketch uses dynamic array indexing (${dynMatch[1]}); verify and wire additional components manually if needed.`,
+      alternatives: [],
+    });
+  }
+
+  return items;
 }

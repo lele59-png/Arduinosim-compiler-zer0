@@ -433,7 +433,7 @@ export const MainMenuScreen: React.FC = () => {
     {
       id: 'SETTINGS',
       label: 'Settings',
-      detail: state.theme === 'BLACK_RED' ? 'Hitam/Merah' : state.theme === 'DARK' ? 'Gelap' : 'Cerah',
+      detail: state.theme === 'DARK' ? (isMs ? 'Gelap (Hitam/Merah)' : 'Dark (Black/Red)') : (isMs ? 'Cerah (Putih/Hijau)' : 'Light (White/Green)'),
       icon: Settings,
     },
   ];
@@ -2410,7 +2410,6 @@ export const MainMenuScreen: React.FC = () => {
                     {(
                       [
                         ['DARK', t.dark],
-                        ['BLACK_RED', t.blackRed],
                         ['LIGHT', t.light],
                       ] as const
                     ).map(([mode, label]) => (
@@ -2418,7 +2417,7 @@ export const MainMenuScreen: React.FC = () => {
                         key={mode}
                         type="button"
                         onClick={() => setTheme(mode)}
-                        className={`flex-1 min-w-[84px] min-h-9 py-2 px-2 rounded-lg text-xs font-semibold text-center leading-tight cursor-pointer ${
+                        className={`flex-1 min-w-[110px] min-h-9 py-2 px-2 rounded-lg text-xs font-semibold text-center leading-tight cursor-pointer ${
                           state.theme === mode
                             ? 'bg-[var(--ide-accent)] text-white'
                             : 'bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)]'

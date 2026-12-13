@@ -22,7 +22,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { getElectronSerial, TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT } from '../hardware/webSerialAndUploader';
+import { describeUsbHardware, getElectronSerial, TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT } from '../hardware/webSerialAndUploader';
 import { detectIncludesInCode, matchesLibraryHeader } from '../data/defaultLibraries';
 import { useIde } from '../state/useIdeStore';
 
@@ -69,6 +69,9 @@ export const HardwareUploadDialog: React.FC = () => {
   const [copiedGuideCmd, setCopiedGuideCmd] = useState(false);
   const [showBridgeScript, setShowBridgeScript] = useState(false);
   const [copiedScript, setCopiedScript] = useState(false);
+  const [pendingUploadAction, setPendingUploadAction] = useState<
+    null | 'normal' | 'verify_compile_upload' | 'avr_blink_test' | 'esp_probe_only'
+  >(null);
   const fwInputRef = useRef<HTMLInputElement | null>(null);
   const logsContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -158,7 +161,7 @@ export const HardwareUploadDialog: React.FC = () => {
 
         {/* Body */}
         <div className="flex-1 overflow-auto p-3.5 sm:p-4 space-y-3.5 text-xs">
-          {/* STEP 1: Pilih Jenis Board */}
+          {/* STEP 1: Pemilihan Board Secara Manual */}
           <section className="p-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -166,12 +169,24 @@ export const HardwareUploadDialog: React.FC = () => {
                   1
                 </span>
                 <span className="font-bold text-xs sm:text-sm">
-                  {isMs ? 'Pilih Jenis Board' : 'Select Board Type'}
+                  {isMs ? 'Pilih Board Sasaran (Manual — Board Manager)' : 'Select Target Board (Manual — Board Manager)'}
                 </span>
               </div>
-              <span className="px-2 py-0.5 rounded-md bg-teal-500/15 border border-teal-500/30 text-teal-600 dark:text-teal-300 font-mono-code text-[11px] font-semibold">
-                {selectedBoard.name} · {selectedBoard.fqbn} · {hw.uploadBaud} baud
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="px-2 py-0.5 rounded-md bg-teal-500/15 border border-teal-500/30 text-teal-600 dark:text-teal-300 font-mono-code text-[11px] font-semibold">
+                  {selectedBoard.name} · {selectedBoard.fqbn} · {hw.uploadBaud} baud
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowHardwareUpload(false);
+                    setActiveModal('BOARDS');
+                  }}
+                  className="px-2 py-0.5 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-[var(--ide-accent)] text-[10.5px] font-semibold cursor-pointer"
+                >
+                  {isMs ? 'Board Manager' : 'Board Manager'}
+                </button>
+              </div>
             </div>
 
             <div className="relative">
@@ -273,33 +288,78 @@ export const HardwareUploadDialog: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-2.5 rounded-lg border border-sky-500/30 bg-sky-500/8 text-[11px] flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-0.5 min-w-0 flex-1">
-                <div className="font-semibold flex flex-wrap items-center gap-1.5">
-                  <Cpu className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                  <span>
-                    {isMs ? 'Profil Auto-Detect:' : 'Auto-Detected Profile:'}{' '}
-                    <strong>{detectedHardwareProfile.boardName}</strong>
-                  </span>
-                  <span className="font-mono-code text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-600 dark:text-sky-300">
-                    {detectedHardwareProfile.via} · {detectedHardwareProfile.confidence.toUpperCase()}
-                  </span>
+            {(() => {
+              const selectedUsb = hw.usbDevices.find((d) => d.id === hw.selectedUsbPortId) ?? null;
+              const selectedChipset = selectedUsb
+                ? describeUsbHardware(selectedUsb.vendorId, selectedUsb.productId)
+                : null;
+              const vid = selectedUsb?.vendorId;
+              const descriptor = `${selectedUsb?.label ?? ''} ${selectedUsb?.manufacturer ?? ''}`;
+              const isNativeEspUsb = vid === 0x303a || /espressif|esp32.?usb|usb.?jtag/i.test(descriptor);
+              const isCp210x = vid === 0x10c4 || /cp210|silicon\s*labs/i.test(descriptor);
+              const isOfficialArduinoAvr = (vid === 0x2341 || vid === 0x2a03) && !/r4|due/i.test(descriptor);
+              const mismatchReason =
+                selectedUsb && !isEsp && (isNativeEspUsb || isCp210x)
+                  ? isMs
+                    ? `Amaran Ketidakserasian: Board dipilih ialah "${selectedBoard.name}", tetapi port COM yang dipilih (${selectedUsb.portPath || selectedUsb.label}) menggunakan cipset ${selectedChipset} (lazimnya ESP32/UART). Pemilihan board kekal manual — semak Step 1 sebelum upload.`
+                    : `Compatibility Warning: Selected board is "${selectedBoard.name}", while the selected COM port (${selectedUsb.portPath || selectedUsb.label}) uses chipset ${selectedChipset} (typically ESP32/UART). Board selection remains manual — double-check Step 1 before uploading.`
+                  : selectedUsb && isEsp && isOfficialArduinoAvr
+                  ? isMs
+                    ? `Amaran Ketidakserasian: Board dipilih ialah "${selectedBoard.name}", tetapi port COM yang dipilih (${selectedUsb.portPath || selectedUsb.label}) dikesan sebagai ${selectedChipset} (lazimnya Arduino AVR). Pemilihan board kekal manual.`
+                    : `Compatibility Warning: Selected board is "${selectedBoard.name}", while the selected COM port (${selectedUsb.portPath || selectedUsb.label}) looks like ${selectedChipset} (typically Arduino AVR). Board selection remains manual.`
+                  : null;
+
+              return (
+                <div className="space-y-2">
+                  <div className="p-2.5 rounded-lg border border-sky-500/30 bg-sky-500/8 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5 min-w-0 flex-1">
+                      <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                        <Usb className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                        <span>
+                          {selectedUsb
+                            ? `${isMs ? 'Port COM Dipilih:' : 'Selected COM Port:'} ${selectedUsb.portPath || selectedUsb.label}`
+                            : hw.usbDevices.length > 1
+                            ? isMs
+                              ? `${hw.usbDevices.length} port COM ditemui — sila pilih satu port secara manual di bawah.`
+                              : `${hw.usbDevices.length} COM ports found — select one manually below.`
+                            : isMs
+                            ? 'Tiada port COM USB dipilih'
+                            : 'No USB COM port selected'}
+                        </span>
+                        {selectedUsb && (
+                          <span className="font-mono-code text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                            {isMs ? 'BERSAMBUNG' : 'CONNECTED'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono-code">
+                        {selectedUsb
+                          ? `${isMs ? 'Cipset:' : 'Chipset:'} ${selectedChipset}${selectedUsb.manufacturer ? ` · ${selectedUsb.manufacturer}` : ''}`
+                          : isMs
+                          ? 'Pengesanan USB hanya menyenaraikan port COM & cipset. Board & muat naik dikawal manual oleh pengguna.'
+                          : 'USB scan only detects COM ports & chipsets. Board choice and upload are always manual.'}
+                      </div>
+                    </div>
+                    {detectedHardwareProfile.recommendedBaud !== hw.uploadBaud && (
+                      <button
+                        type="button"
+                        onClick={applyDetectedHardwareProfile}
+                        className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer shrink-0"
+                      >
+                        {isMs ? `Syor Baud (${detectedHardwareProfile.recommendedBaud})` : `Use Baud (${detectedHardwareProfile.recommendedBaud})`}
+                      </button>
+                    )}
+                  </div>
+
+                  {mismatchReason && (
+                    <div className="p-2.5 rounded-lg border border-amber-500/50 bg-amber-500/12 text-amber-800 dark:text-amber-200 text-[11px] flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                      <span>{mismatchReason}</span>
+                    </div>
+                  )}
                 </div>
-                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono-code">
-                  {detectedHardwareProfile.bootloader} · {detectedHardwareProfile.uploadProtocol} @ {detectedHardwareProfile.recommendedBaud} baud
-                </div>
-              </div>
-              {(detectedHardwareProfile.boardId !== selectedBoard.id ||
-                detectedHardwareProfile.recommendedBaud !== hw.uploadBaud) && (
-                <button
-                  type="button"
-                  onClick={applyDetectedHardwareProfile}
-                  className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-semibold cursor-pointer shrink-0"
-                >
-                  {isMs ? 'Guna Profil Auto-Detect' : 'Apply Auto-Detected Profile'}
-                </button>
-              )}
-            </div>
+              );
+            })()}
 
             {hw.missingDriverHints.length > 0 && (() => {
               const hintJoined = hw.missingDriverHints.join(' · ');
@@ -395,6 +455,7 @@ export const HardwareUploadDialog: React.FC = () => {
               <div className="space-y-1.5 max-h-36 overflow-y-auto">
                 {hw.usbDevices.map((dev) => {
                   const selected = dev.id === hw.selectedUsbPortId;
+                  const chipset = describeUsbHardware(dev.vendorId, dev.productId);
                   return (
                     <button
                       key={dev.id}
@@ -414,17 +475,16 @@ export const HardwareUploadDialog: React.FC = () => {
                         />
                         <div className="min-w-0">
                           <div className="font-mono-code font-semibold text-xs truncate">
-                            {dev.label}
+                            {dev.portPath ? `${dev.portPath} — ${dev.label}` : dev.label}
                           </div>
                           <div className="text-[10px] text-slate-500 truncate">
+                            {chipset}
+                            {dev.manufacturer ? ` · ${dev.manufacturer}` : ''} ·{' '}
                             {dev.source === 'ELECTRON_OS'
                               ? isMs
-                                ? 'Port OS Dikesan Automatik'
-                                : 'Auto-Detected OS Port'
-                              : isMs
-                              ? 'Port Web Serial (USB)'
-                              : 'Web Serial USB Port'}
-                            {dev.manufacturer ? ` · ${dev.manufacturer}` : ''}
+                                ? 'COM Tersedia (Auto-Refresh)'
+                                : 'Available COM (Auto-Refresh)'
+                              : 'Web Serial USB'}
                           </div>
                         </div>
                       </div>
@@ -436,7 +496,7 @@ export const HardwareUploadDialog: React.FC = () => {
                         }`}
                       >
                         {selected && <Check className="w-3 h-3" />}
-                        <span>{selected ? (isMs ? 'Dipilih' : 'Selected') : isMs ? 'Pilih' : 'Select'}</span>
+                        <span>{selected ? (isMs ? 'Dipilih' : 'Selected') : isMs ? 'Pilih COM' : 'Select COM'}</span>
                       </span>
                     </button>
                   );
@@ -513,17 +573,17 @@ export const HardwareUploadDialog: React.FC = () => {
               <button
                 type="button"
                 disabled={hw.isBusy}
-                onClick={() => void runHardwareUpload('normal')}
+                onClick={() => setPendingUploadAction('normal')}
                 className="min-h-10 py-1.5 px-3 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:opacity-45 text-white font-semibold flex items-center justify-center gap-1.5 text-center leading-tight cursor-pointer"
               >
                 <Upload className="w-4 h-4 shrink-0" />
-                <span>{isMs ? '3. Upload' : '3. Upload'}</span>
+                <span>{isMs ? '3. Upload (Sahkan)' : '3. Upload (Confirm)'}</span>
               </button>
 
               <button
                 type="button"
                 disabled={hw.isBusy}
-                onClick={() => void runVerifyCompileAndUpload()}
+                onClick={() => setPendingUploadAction('verify_compile_upload')}
                 className="min-h-10 py-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white font-bold flex items-center justify-center gap-1.5 text-center leading-tight shadow-sm cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current shrink-0" />
@@ -976,7 +1036,7 @@ export const HardwareUploadDialog: React.FC = () => {
                     <button
                       type="button"
                       disabled={hw.isBusy}
-                      onClick={() => void runHardwareUpload('avr_blink_test')}
+                      onClick={() => setPendingUploadAction('avr_blink_test')}
                       className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-600 dark:text-amber-300 font-semibold cursor-pointer"
                     >
                       {isMs ? 'Uji Blink AVR' : 'AVR Blink Test'}
@@ -985,7 +1045,7 @@ export const HardwareUploadDialog: React.FC = () => {
                     <button
                       type="button"
                       disabled={hw.isBusy}
-                      onClick={() => void runHardwareUpload('esp_probe_only')}
+                      onClick={() => setPendingUploadAction('esp_probe_only')}
                       className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 text-amber-600 dark:text-amber-300 font-semibold cursor-pointer"
                     >
                       {isMs ? 'Uji Sync ESP' : 'ESP Sync Probe'}
@@ -1144,6 +1204,75 @@ export const HardwareUploadDialog: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Explicit Pre-Upload Confirmation Modal */}
+        {pendingUploadAction && (
+          <div className="fixed inset-0 z-[60] bg-slate-950/80 flex items-center justify-center p-4">
+            <div className="w-full max-w-md rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] p-4 sm:p-5 shadow-2xl space-y-3 text-xs">
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <Upload className="w-4 h-4 text-[var(--ide-accent)] shrink-0" />
+                <span>
+                  {isMs ? 'Pengesahan Muat Naik Firmware' : 'Confirm Firmware Upload'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {isMs
+                  ? 'Sahkan board sasaran dan port COM sebelum menulis firmware ke perkakasan fizikal:'
+                  : 'Confirm the target board and COM port before flashing firmware to physical hardware:'}
+              </p>
+              <div className="p-2.5 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] space-y-1.5 font-mono-code text-[11px]">
+                <div>
+                  <span className="text-slate-500">{isMs ? 'Board Manual:' : 'Manual Board:'}</span>{' '}
+                  <strong>{selectedBoard.name}</strong> ({selectedBoard.fqbn})
+                </div>
+                <div>
+                  <span className="text-slate-500">{isMs ? 'Port COM:' : 'COM Port:'}</span>{' '}
+                  <strong>
+                    {hw.usbDevices.find((d) => d.id === hw.selectedUsbPortId)?.portPath ||
+                      hw.connectedPortLabel ||
+                      hw.bridgePort ||
+                      (isMs ? 'Belum dipilih' : 'Not selected')}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">{isMs ? 'Cipset USB:' : 'USB Chipset:'}</span>{' '}
+                  {(() => {
+                    const dev = hw.usbDevices.find((d) => d.id === hw.selectedUsbPortId);
+                    return dev ? describeUsbHardware(dev.vendorId, dev.productId) : 'N/A';
+                  })()}
+                </div>
+                <div>
+                  <span className="text-slate-500">{isMs ? 'Kelajuan:' : 'Baud Rate:'}</span>{' '}
+                  {hw.uploadBaud} baud
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPendingUploadAction(null)}
+                  className="px-3 py-1.5 rounded-lg border border-[var(--ide-border-subtle)] font-semibold cursor-pointer"
+                >
+                  {isMs ? 'Batal' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const act = pendingUploadAction;
+                    setPendingUploadAction(null);
+                    if (act === 'verify_compile_upload') {
+                      void runVerifyCompileAndUpload();
+                    } else {
+                      void runHardwareUpload(act);
+                    }
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-[var(--ide-accent)] hover:opacity-90 text-white font-bold cursor-pointer"
+                >
+                  {isMs ? 'Sahkan & Muat Naik' : 'Confirm & Upload'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -275,11 +275,16 @@ export interface ComponentGridSnapResult {
   pinAlignments: PinAlignmentInfo[];
 }
 
+export const SNAP_GRID_PITCHES = [8, 16, 32] as const;
+export type SnapGridPitch = (typeof SNAP_GRID_PITCHES)[number];
+
 export function snapComponentToBreadboardGrid(
   comp: PlacedComponent,
   def: ComponentDefinition,
-  maxHoleDist = 28
+  maxHoleDist = 28,
+  gridPitch: number = BB_PITCH
 ): ComponentGridSnapResult {
+  const safePitch = Math.max(4, gridPitch || BB_PITCH);
   if (def.pins.length > 0) {
     // 1. Prefer full-component snap where every pin lands cleanly on a breadboard hole
     const fullSnap = findBestBreadboardSnap(comp, def, maxHoleDist);
@@ -355,10 +360,10 @@ export function snapComponentToBreadboardGrid(
       };
     }
 
-    // 3. Off-breadboard fallback: snap pin 0 to the 16px breadboard-aligned grid
+    // 3. Off-breadboard fallback: snap pin 0 to the configured grid pitch aligned with breadboard origin
     const [p0x, p0y] = getRotatedComponentPinPos(comp, def, def.pins[0].name);
-    const snappedX = GRID_ORIGIN_X + Math.round((p0x - GRID_ORIGIN_X) / BB_PITCH) * BB_PITCH;
-    const snappedY = GRID_ORIGIN_Y + Math.round((p0y - GRID_ORIGIN_Y) / BB_PITCH) * BB_PITCH;
+    const snappedX = GRID_ORIGIN_X + Math.round((p0x - GRID_ORIGIN_X) / safePitch) * safePitch;
+    const snappedY = GRID_ORIGIN_Y + Math.round((p0y - GRID_ORIGIN_Y) / safePitch) * safePitch;
     return {
       x: comp.x + (snappedX - p0x),
       y: comp.y + (snappedY - p0y),
@@ -368,11 +373,11 @@ export function snapComponentToBreadboardGrid(
     };
   }
 
-  // Pinless components: snap top-left / center to 16px breadboard grid
+  // Pinless components: snap center to configured grid pitch
   const cx = comp.x + def.width / 2;
   const cy = comp.y + def.height / 2;
-  const gx = GRID_ORIGIN_X + Math.round((cx - GRID_ORIGIN_X) / BB_PITCH) * BB_PITCH;
-  const gy = GRID_ORIGIN_Y + Math.round((cy - GRID_ORIGIN_Y) / BB_PITCH) * BB_PITCH;
+  const gx = GRID_ORIGIN_X + Math.round((cx - GRID_ORIGIN_X) / safePitch) * safePitch;
+  const gy = GRID_ORIGIN_Y + Math.round((cy - GRID_ORIGIN_Y) / safePitch) * safePitch;
   return {
     x: comp.x + (gx - cx),
     y: comp.y + (gy - cy),

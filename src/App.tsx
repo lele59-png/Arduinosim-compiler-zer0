@@ -235,7 +235,7 @@ export const App: React.FC = () => {
   const isElectronExe = Boolean(getElectronOllama());
 
   return (
-    <div className="relative app-viewport flex flex-col overflow-hidden bg-[var(--ide-app-bg)] text-slate-900 dark:text-slate-100">
+    <div className="relative app-viewport flex flex-col overflow-hidden bg-[var(--ide-app-bg)] text-[var(--ide-fg)]">
       {state.activeScreen === 'AI_CHATBOT' && isElectronExe ? (
         <OllamaChatbotPage />
       ) : state.activeScreen === 'MAIN_MENU' ? (

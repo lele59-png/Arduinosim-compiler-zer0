@@ -74,6 +74,8 @@ contextBridge.exposeInMainWorld('electronSerial', {
 contextBridge.exposeInMainWorld('electronOllama', {
   isElectron: true,
   getStatus: () => ipcRenderer.invoke('ollama:get-status'),
+  getSettings: () => ipcRenderer.invoke('ollama:get-settings'),
+  saveSettings: (payload) => ipcRenderer.invoke('ollama:save-settings', payload),
   startServer: () => ipcRenderer.invoke('ollama:start-server'),
   stopServer: () => ipcRenderer.invoke('ollama:stop-server'),
   setEnabled: (enabled) => ipcRenderer.invoke('ollama:set-enabled', { enabled: Boolean(enabled) }),
@@ -110,11 +112,14 @@ contextBridge.exposeInMainWorld('electronBtRemote', {
   isElectron: true,
   startHost: (opts) => ipcRenderer.invoke('bt:start-host', opts),
   stopHost: () => ipcRenderer.invoke('bt:stop-host'),
+  startWifiWs: (opts) => ipcRenderer.invoke('bt:start-wifi-ws', opts),
+  stopWifiWs: () => ipcRenderer.invoke('bt:stop-wifi-ws'),
   getStatus: () => ipcRenderer.invoke('bt:get-status'),
   listBluetoothPorts: () => ipcRenderer.invoke('bt:list-ports'),
   connectComPort: (payload) => ipcRenderer.invoke('bt:connect-com', payload),
   disconnectClient: (clientId) => ipcRenderer.invoke('bt:disconnect-client', clientId),
   sendPacket: (payload) => ipcRenderer.invoke('bt:send-packet', payload),
+  injectMouse: (payload) => ipcRenderer.invoke('bt:inject-mouse', payload),
   onEvent: (cb) => {
     const listener = (_ev, data) => {
       if (typeof cb === 'function') cb(data);

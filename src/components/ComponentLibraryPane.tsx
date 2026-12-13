@@ -67,6 +67,28 @@ interface ComponentLibraryPaneProps {
   onTouchDragDrop?: (defId: string, clientX: number, clientY: number) => void;
 }
 
+const STORAGE_PALETTE_SEARCH_KEY = 'microcontrolsim_palette_search_v1';
+const STORAGE_PALETTE_CATEGORY_KEY = 'microcontrolsim_palette_category_v1';
+const STORAGE_PALETTE_SIM_ONLY_KEY = 'microcontrolsim_palette_sim_only_v1';
+
+const MODULE_CATEGORY_SET = new Set(['comms', 'display', 'actuator']);
+
+function getSearchableKeywords(d: ComponentDefinition): string {
+  const extras: string[] = [];
+  if (ESP32_KIT_IDS.has(d.id)) extras.push('esp32 kit');
+  if (d.category === 'sensor') extras.push('sensor penderia');
+  if (MODULE_CATEGORY_SET.has(d.category) || d.pins.length >= 3) extras.push('module modul');
+  if (d.category === 'comms') extras.push('wireless iot communication');
+  if (d.category === 'display') extras.push('screen lcd oled tft');
+  const pinNames = d.pins.map((p) => p.name.toLowerCase());
+  if (pinNames.some((n) => n === 'sda' || n === 'scl')) extras.push('i2c wire twi');
+  if (pinNames.some((n) => n === 'mosi' || n === 'miso' || n === 'sck' || n === 'cs')) extras.push('spi');
+  if (pinNames.some((n) => n === 'tx' || n === 'rx')) extras.push('uart serial');
+  const cap = getComponentSimCapability(d).capability;
+  extras.push(cap.toLowerCase());
+  return extras.join(' ');
+}
+
 export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({
   onClose,
   onDragComponentChange,
@@ -76,8 +98,28 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({
   const { state, selectedBoard, t, addComponent } = useIde();
   const isMs = state.lang === 'ms';
 
-  const [paletteSearch, setPaletteSearch] = useState('');
-  const [paletteCategory, setPaletteCategory] = useState<ComponentCategoryFilter>('ALL');
+  const [paletteSearch, setPaletteSearch] = useState<string>(() => {
+    try {
+      return sessionStorage.getItem(STORAGE_PALETTE_SEARCH_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [paletteCategory, setPaletteCategory] = useState<ComponentCategoryFilter>(() => {
+    try {
+      const saved = sessionStorage.getItem(STORAGE_PALETTE_CATEGORY_KEY);
+      return (saved as ComponentCategoryFilter) || 'ALL';
+    } catch {
+      return 'ALL';
+    }
+  });
+  const [simulatedOnly, setSimulatedOnly] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem(STORAGE_PALETTE_SIM_ONLY_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [previewDefId, setPreviewDefId] = useState<string>('bme280');
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -85,24 +127,39 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({
     const id = window.requestAnimationFrame(() => {
       searchInputRef.current?.focus();
     });
-    return () => window.cancelAnimationFrame(id);
+    const onGlobalKeyDown = (ev: KeyboardEvent) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') {
+        ev.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => {
+      window.cancelAnimationFrame(id);
+      window.removeEventListener('keydown', onGlobalKeyDown);
+    };
   }, []);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(STORAGE_PALETTE_SEARCH_KEY, paletteSearch);
+      sessionStorage.setItem(STORAGE_PALETTE_CATEGORY_KEY, paletteCategory);
+      sessionStorage.setItem(STORAGE_PALETTE_SIM_ONLY_KEY, String(simulatedOnly));
+    } catch {
+      // ignore storage errors
+    }
+  }, [paletteSearch, paletteCategory, simulatedOnly]);
 
   const normalizedQuery = paletteSearch.trim().toLowerCase();
 
-  const filteredDefs = useMemo(() => {
+  const matchesSearchAndSim = useMemo(() => {
     const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
-    return state.definitions.filter((d) => {
-      if (paletteCategory === 'ESP32_KIT' && !ESP32_KIT_IDS.has(d.id)) return false;
-      if (
-        paletteCategory !== 'ALL' &&
-        paletteCategory !== 'ESP32_KIT' &&
-        d.category.toLowerCase() !== paletteCategory
-      ) {
+    return (d: ComponentDefinition) => {
+      if (simulatedOnly && getComponentSimCapability(d).capability !== 'SIMULATED') {
         return false;
       }
       if (tokens.length === 0) return true;
-
       const pinHaystack = d.pins
         .map((p) => `${p.name} ${(p.functions ?? []).join(' ')}`)
         .join(' ');
@@ -113,16 +170,52 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({
         d.id,
         d.model,
         d.category,
-        ESP32_KIT_IDS.has(d.id) ? 'esp32 kit' : '',
+        getSearchableKeywords(d),
         pinHaystack,
         paramKeys,
       ]
         .join(' ')
         .toLowerCase();
-
       return tokens.every((tok) => searchableText.includes(tok));
+    };
+  }, [normalizedQuery, simulatedOnly]);
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {
+      ALL: 0,
+      ESP32_KIT: 0,
+      sensor: 0,
+      display: 0,
+      output: 0,
+      actuator: 0,
+      input: 0,
+      passive: 0,
+      power: 0,
+      comms: 0,
+    };
+    for (const d of state.definitions) {
+      if (!matchesSearchAndSim(d)) continue;
+      counts.ALL += 1;
+      if (ESP32_KIT_IDS.has(d.id)) counts.ESP32_KIT += 1;
+      const cat = d.category.toLowerCase();
+      if (cat in counts) counts[cat] += 1;
+    }
+    return counts;
+  }, [matchesSearchAndSim, state.definitions]);
+
+  const filteredDefs = useMemo(() => {
+    return state.definitions.filter((d) => {
+      if (paletteCategory === 'ESP32_KIT' && !ESP32_KIT_IDS.has(d.id)) return false;
+      if (
+        paletteCategory !== 'ALL' &&
+        paletteCategory !== 'ESP32_KIT' &&
+        d.category.toLowerCase() !== paletteCategory
+      ) {
+        return false;
+      }
+      return matchesSearchAndSim(d);
     });
-  }, [paletteCategory, normalizedQuery, state.definitions]);
+  }, [matchesSearchAndSim, paletteCategory, state.definitions]);
 
   const previewDef = useMemo(
     () =>
@@ -260,20 +353,20 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({
         </button>
       </div>
 
-      {/* Search Bar + Category Filter Tabs */}
+      {/* Real-Time Search Bar + Quick Capability & Category Filter Tabs */}
       <div className="p-2 border-b border-[var(--ide-border-subtle)] space-y-1.5">
         <div className="relative flex items-center">
           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 pointer-events-none" />
           <input
             ref={searchInputRef}
-            type="text"
+            type="search"
             value={paletteSearch}
             onChange={(e) => setPaletteSearch(e.target.value)}
             onKeyDown={handleSearchKeyDown}
             placeholder={
               isMs
-                ? 'Cari komponen, pin, atau fungsi...'
-                : 'Search parts, pins, or keywords...'
+                ? 'Cari sensor, modul, pin (cth. DHT22, I2C)...'
+                : 'Filter sensors, modules, pins (e.g. DHT22, I2C)...'
             }
             aria-label={isMs ? 'Cari pustaka komponen' : 'Search component library'}
             className="w-full h-8 pl-8 pr-7 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-teal-500"
@@ -293,43 +386,52 @@ export const ComponentLibraryPane: React.FC<ComponentLibraryPaneProps> = ({
             </button>
           )}
         </div>
-        {normalizedQuery && (
-          <div className="flex items-center justify-between px-0.5 text-[10px] text-slate-400">
-            <span>
-              {isMs
-                ? `${filteredDefs.length} komponen sepadan`
-                : `${filteredDefs.length} matching component${filteredDefs.length === 1 ? '' : 's'}`}
-            </span>
-            <span className="font-mono-code">↑↓ · Enter</span>
-          </div>
-        )}
+        <div className="flex items-center justify-between px-0.5 text-[10px] text-slate-400">
+          <label className="flex items-center gap-1.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={simulatedOnly}
+              onChange={(e) => setSimulatedOnly(e.target.checked)}
+              className="accent-teal-500"
+            />
+            <span>{isMs ? 'Simulasi aktif sahaja' : 'Simulated only'}</span>
+          </label>
+          <span className="font-mono-code">
+            {normalizedQuery
+              ? `${filteredDefs.length} ${isMs ? 'sepadan' : 'match'} · Enter`
+              : '↑↓ · Enter'}
+          </span>
+        </div>
 
         <div className="flex gap-1 overflow-x-auto no-scrollbar text-[10px]">
           {(
             [
               ['ALL', isMs ? 'Semua' : 'All'],
               ['ESP32_KIT', 'ESP32 Kit'],
-              ['sensor', 'Sensor'],
+              ['sensor', isMs ? 'Sensor' : 'Sensors'],
+              ['comms', isMs ? 'Modul IoT' : 'Modules'],
               ['display', 'Display'],
               ['output', 'Output'],
-              ['actuator', isMs ? 'Penggerak' : 'Actuator'],
+              ['actuator', isMs ? 'Penggerak' : 'Actuators'],
               ['input', 'Input'],
               ['passive', isMs ? 'Pasif' : 'Passive'],
               ['power', isMs ? 'Kuasa' : 'Power'],
-              ['comms', isMs ? 'Komunikasi' : 'Comms'],
             ] as const
           ).map(([cat, lbl]) => (
             <button
               key={cat}
               type="button"
               onClick={() => setPaletteCategory(cat)}
-              className={`px-2 py-0.5 rounded font-semibold shrink-0 cursor-pointer ${
+              className={`px-2 py-0.5 rounded font-semibold shrink-0 cursor-pointer flex items-center gap-1 ${
                 paletteCategory === cat
                   ? 'bg-teal-600 text-white'
-                  : 'bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)] text-slate-500 dark:text-slate-300'
+                  : 'bg-[var(--ide-header-surface)] border border-[var(--ide-border-subtle)] text-slate-500 dark:text-slate-300 hover:border-teal-500/50'
               }`}
             >
-              {lbl}
+              <span>{lbl}</span>
+              <span className="opacity-75 font-mono-code text-[9px]">
+                {categoryCounts[cat] ?? 0}
+              </span>
             </button>
           ))}
         </div>

@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog, ipcMain, net, shell, screen } = require('ele
 const { execFile, exec, spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const { StringDecoder } = require('string_decoder');
@@ -3786,11 +3787,75 @@ function registerSerialMonitorIpcHandlers() {
 }
 
 // ============================================================================
-// OFFLINE BLUETOOTH REMOTE RECEIVER & MULTI-DEVICE HOST (.EXE)
+// OFFLINE BLUETOOTH & WI-FI WEBSOCKET LAB HOST (.EXE)
 // ============================================================================
 let activeBtHost = null;
 const btConnectedClients = new Map();
 const btComMonitors = new Map();
+let activeWifiWsServer = null;
+let activeWifiWsPort = 8765;
+const wifiWsClients = new Map();
+let wifiWsSeq = 0;
+let activeMouseHelperProc = null;
+
+function getLanIpv4Addresses() {
+  const result = [];
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const [name, addrs] of Object.entries(ifaces)) {
+      if (!Array.isArray(addrs)) continue;
+      for (const info of addrs) {
+        if (info && info.family === 'IPv4' && !info.internal && info.address) {
+          result.push({ iface: name, address: info.address });
+        }
+      }
+    }
+  } catch {
+    // ignore interface enumeration failures
+  }
+  return result;
+}
+
+function buildWifiWsUrls(port = activeWifiWsPort) {
+  const ips = getLanIpv4Addresses();
+  const urls = ips.map((x) => `ws://${x.address}:${port}`);
+  if (!urls.includes(`ws://127.0.0.1:${port}`)) {
+    urls.push(`ws://127.0.0.1:${port}`);
+  }
+  return urls;
+}
+
+function encodeWsTextFrame(text) {
+  const payload = Buffer.from(String(text || ''), 'utf8');
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.alloc(2);
+    header[0] = 0x81;
+    header[1] = len;
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function sendWsPongFrame(socket, payloadBuf) {
+  try {
+    const body = Buffer.isBuffer(payloadBuf) ? payloadBuf.slice(0, 125) : Buffer.alloc(0);
+    const hdr = Buffer.from([0x8a, body.length]);
+    socket.write(Buffer.concat([hdr, body]));
+  } catch {
+    // ignore
+  }
+}
 
 function broadcastBtRemoteEvent(payload) {
   try {
@@ -3802,6 +3867,262 @@ function broadcastBtRemoteEvent(payload) {
   } catch {
     // ignore destroyed window
   }
+}
+
+function emitCombinedHostStatus() {
+  broadcastBtRemoteEvent({
+    type: 'hostStatus',
+    running: Boolean(activeBtHost?.running),
+    wifiWsRunning: Boolean(activeWifiWsServer),
+    wifiWsPort: activeWifiWsPort,
+    lanUrls: activeWifiWsServer ? buildWifiWsUrls(activeWifiWsPort) : [],
+    serviceName: activeBtHost?.serviceName || 'MicroControlSim Lab',
+    clients: Array.from(btConnectedClients.values()),
+  });
+}
+
+function stopWifiWsServer() {
+  for (const [cid, entry] of wifiWsClients.entries()) {
+    try {
+      entry.socket.destroy();
+    } catch {
+      // ignore
+    }
+    wifiWsClients.delete(cid);
+    btConnectedClients.delete(cid);
+  }
+  if (activeWifiWsServer) {
+    try {
+      activeWifiWsServer.close();
+    } catch {
+      // ignore
+    }
+    activeWifiWsServer = null;
+  }
+  emitCombinedHostStatus();
+  return { ok: true, wifiWsRunning: false };
+}
+
+function startWifiWsServer(requestedPort = 8765) {
+  const port = Math.max(1024, Math.min(65535, Number(requestedPort) || 8765));
+  if (activeWifiWsServer && activeWifiWsPort === port) {
+    return Promise.resolve({
+      ok: true,
+      wifiWsRunning: true,
+      wifiWsPort: port,
+      lanUrls: buildWifiWsUrls(port),
+    });
+  }
+  if (activeWifiWsServer) {
+    stopWifiWsServer();
+  }
+
+  return new Promise((resolve) => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('MicroControlSim MCS-WP Wi-Fi WebSocket Host Active\n');
+    });
+
+    server.on('upgrade', (req, socket) => {
+      const key = req.headers['sec-websocket-key'];
+      if (!key || Array.isArray(key)) {
+        socket.destroy();
+        return;
+      }
+      const accept = crypto
+        .createHash('sha1')
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest('base64');
+
+      socket.write(
+        [
+          'HTTP/1.1 101 Switching Protocols',
+          'Upgrade: websocket',
+          'Connection: Upgrade',
+          `Sec-WebSocket-Accept: ${accept}`,
+          '\r\n',
+        ].join('\r\n')
+      );
+
+      wifiWsSeq += 1;
+      const cid = `ws_${wifiWsSeq}`;
+      const remoteAddr = String(socket.remoteAddress || 'WiFi-Client').replace('::ffff:', '');
+      const displayName = `Wi-Fi Phone (${remoteAddr})`;
+      const clientEntry = {
+        clientId: cid,
+        name: displayName,
+        transport: 'WIFI_WS',
+        connectedAt: Date.now(),
+      };
+      wifiWsClients.set(cid, { socket, buffer: Buffer.alloc(0) });
+      btConnectedClients.set(cid, clientEntry);
+
+      broadcastBtRemoteEvent({
+        type: 'clientConnected',
+        clientId: cid,
+        name: displayName,
+        transport: 'WIFI_WS',
+      });
+      emitCombinedHostStatus();
+
+      let rxTextAccum = '';
+      socket.on('data', (chunk) => {
+        const entry = wifiWsClients.get(cid);
+        if (!entry) return;
+        entry.buffer = Buffer.concat([entry.buffer, chunk]);
+
+        while (entry.buffer.length >= 2) {
+          const b0 = entry.buffer[0];
+          const b1 = entry.buffer[1];
+          const opcode = b0 & 0x0f;
+          const masked = (b1 & 0x80) !== 0;
+          let payloadLen = b1 & 0x7f;
+          let offset = 2;
+
+          if (payloadLen === 126) {
+            if (entry.buffer.length < 4) return;
+            payloadLen = entry.buffer.readUInt16BE(2);
+            offset = 4;
+          } else if (payloadLen === 127) {
+            if (entry.buffer.length < 10) return;
+            const bigLen = entry.buffer.readBigUInt64BE(2);
+            payloadLen = Number(bigLen > 4_194_304n ? 4_194_304n : bigLen);
+            offset = 10;
+          }
+
+          const maskBytes = masked ? 4 : 0;
+          if (entry.buffer.length < offset + maskBytes + payloadLen) return;
+
+          const mask = masked ? entry.buffer.slice(offset, offset + 4) : null;
+          const dataStart = offset + maskBytes;
+          const rawPayload = entry.buffer.slice(dataStart, dataStart + payloadLen);
+          entry.buffer = entry.buffer.slice(dataStart + payloadLen);
+
+          if (mask) {
+            for (let i = 0; i < rawPayload.length; i++) {
+              rawPayload[i] ^= mask[i % 4];
+            }
+          }
+
+          if (opcode === 0x8) {
+            socket.end();
+            return;
+          }
+          if (opcode === 0x9) {
+            sendWsPongFrame(socket, rawPayload);
+            continue;
+          }
+          if (opcode === 0x1 || opcode === 0x0 || opcode === 0x2) {
+            rxTextAccum += rawPayload.toString('utf8');
+            if (rxTextAccum.length > 2_097_152) {
+              rxTextAccum = rxTextAccum.slice(-524_288);
+            }
+            const parts = rxTextAccum.split(/\r?\n/);
+            rxTextAccum = parts.pop() ?? '';
+            for (const ln of parts) {
+              if (!ln.trim()) continue;
+              broadcastBtRemoteEvent({
+                type: 'packet',
+                clientId: cid,
+                line: `${ln}\n`,
+                transport: 'WIFI_WS',
+              });
+            }
+            if ((b0 & 0x80) !== 0 && rxTextAccum.trim().startsWith('{')) {
+              const singleLine = rxTextAccum.trim();
+              rxTextAccum = '';
+              broadcastBtRemoteEvent({
+                type: 'packet',
+                clientId: cid,
+                line: `${singleLine}\n`,
+                transport: 'WIFI_WS',
+              });
+            }
+          }
+        }
+      });
+
+      const cleanup = () => {
+        if (wifiWsClients.has(cid)) {
+          wifiWsClients.delete(cid);
+          btConnectedClients.delete(cid);
+          broadcastBtRemoteEvent({ type: 'clientDisconnected', clientId: cid, name: displayName });
+          emitCombinedHostStatus();
+        }
+      };
+
+      socket.on('close', cleanup);
+      socket.on('error', cleanup);
+    });
+
+    server.on('error', (err) => {
+      activeWifiWsServer = null;
+      resolve({
+        ok: false,
+        wifiWsRunning: false,
+        error: err?.message || `Gagal buka port WebSocket ${port}`,
+      });
+    });
+
+    server.listen(port, '0.0.0.0', () => {
+      activeWifiWsServer = server;
+      activeWifiWsPort = port;
+      emitCombinedHostStatus();
+      resolve({
+        ok: true,
+        wifiWsRunning: true,
+        wifiWsPort: port,
+        lanUrls: buildWifiWsUrls(port),
+      });
+    });
+  });
+}
+
+function ensureWinMouseHelper() {
+  if (process.platform !== 'win32') return null;
+  if (activeMouseHelperProc && !activeMouseHelperProc.killed && activeMouseHelperProc.stdin && !activeMouseHelperProc.stdin.destroyed) {
+    return activeMouseHelperProc;
+  }
+  const psMouseScript = [
+    '$ErrorActionPreference = "SilentlyContinue"',
+    'Add-Type -TypeDefinition @"',
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public static class McsWinMouse {',
+    '  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }',
+    '  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT pt);',
+    '  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);',
+    '  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, UIntPtr dwExtraInfo);',
+    '}',
+    '"@',
+    'while ($true) {',
+    '  $ln = [Console]::In.ReadLine()',
+    '  if ($null -eq $ln -or $ln -eq "EXIT") { break }',
+    '  $p = $ln.Split("|")',
+    '  if ($p[0] -eq "M" -and $p.Length -ge 3) {',
+    '    $pt = New-Object McsWinMouse+POINT',
+    '    if ([McsWinMouse]::GetCursorPos([ref]$pt)) {',
+    '      [void][McsWinMouse]::SetCursorPos($pt.X + [int]$p[1], $pt.Y + [int]$p[2])',
+    '    }',
+    '  } elseif ($p[0] -eq "C" -and $p.Length -ge 2) {',
+    '    if ($p[1] -eq "LEFT") { [McsWinMouse]::mouse_event(0x0002,0,0,0,[UIntPtr]::Zero); [McsWinMouse]::mouse_event(0x0004,0,0,0,[UIntPtr]::Zero) }',
+    '    elseif ($p[1] -eq "RIGHT") { [McsWinMouse]::mouse_event(0x0008,0,0,0,[UIntPtr]::Zero); [McsWinMouse]::mouse_event(0x0010,0,0,0,[UIntPtr]::Zero) }',
+    '  } elseif ($p[0] -eq "W" -and $p.Length -ge 2) {',
+    '    [McsWinMouse]::mouse_event(0x0800, 0, 0, [int]$p[1], [UIntPtr]::Zero)',
+    '  }',
+    '}',
+  ].join('\n');
+
+  const proc = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psMouseScript],
+    { windowsHide: true }
+  );
+  proc.on('close', () => {
+    if (activeMouseHelperProc === proc) activeMouseHelperProc = null;
+  });
+  activeMouseHelperProc = proc;
+  return proc;
 }
 
 function writeBtHostCommand(cmdLine) {
@@ -3832,17 +4153,31 @@ function stopBtHostProcess() {
     }
     activeBtHost = null;
   }
-  for (const [, entry] of btComMonitors.entries()) {
+  for (const [cid, entry] of btComMonitors.entries()) {
     try {
       entry.proc?.stdin?.write('CLOSE\n');
       entry.proc?.kill();
     } catch {
       // ignore
     }
+    btConnectedClients.delete(cid);
   }
   btComMonitors.clear();
-  btConnectedClients.clear();
-  broadcastBtRemoteEvent({ type: 'hostStatus', running: false, clients: [] });
+  for (const [cid] of btConnectedClients.entries()) {
+    if (!wifiWsClients.has(cid)) {
+      btConnectedClients.delete(cid);
+    }
+  }
+  if (activeMouseHelperProc) {
+    try {
+      activeMouseHelperProc.stdin?.write('EXIT\n');
+      activeMouseHelperProc.kill();
+    } catch {
+      // ignore
+    }
+    activeMouseHelperProc = null;
+  }
+  emitCombinedHostStatus();
 }
 
 function startWindowsWinRtRfcommHost(serviceName = 'MicroControlSim Lab') {
@@ -3986,17 +4321,16 @@ function startWindowsWinRtRfcommHost(serviceName = 'MicroControlSim Lab') {
     if (activeBtHost?.proc === proc) {
       activeBtHost.running = false;
       activeBtHost = null;
-      btConnectedClients.clear();
-      broadcastBtRemoteEvent({ type: 'hostStatus', running: false, clients: [] });
+      for (const [cid] of btConnectedClients.entries()) {
+        if (!wifiWsClients.has(cid)) {
+          btConnectedClients.delete(cid);
+        }
+      }
+      emitCombinedHostStatus();
     }
   });
 
-  broadcastBtRemoteEvent({
-    type: 'hostStatus',
-    running: true,
-    serviceName,
-    clients: Array.from(btConnectedClients.values()),
-  });
+  emitCombinedHostStatus();
   return {
     ok: true,
     running: true,
@@ -4095,7 +4429,20 @@ function registerBluetoothRemoteIpcHandlers() {
 
   ipcMain.handle('bt:stop-host', async () => {
     stopBtHostProcess();
-    return { ok: true, running: false, clients: [] };
+    return {
+      ok: true,
+      running: false,
+      wifiWsRunning: Boolean(activeWifiWsServer),
+      clients: Array.from(btConnectedClients.values()),
+    };
+  });
+
+  ipcMain.handle('bt:start-wifi-ws', async (_ev, opts) => {
+    return startWifiWsServer(Number(opts?.port) || 8765);
+  });
+
+  ipcMain.handle('bt:stop-wifi-ws', async () => {
+    return stopWifiWsServer();
   });
 
   ipcMain.handle('bt:get-status', async () => {
@@ -4103,6 +4450,9 @@ function registerBluetoothRemoteIpcHandlers() {
       isElectron: true,
       platform: process.platform,
       running: Boolean(activeBtHost?.running),
+      wifiWsRunning: Boolean(activeWifiWsServer),
+      wifiWsPort: activeWifiWsPort,
+      lanUrls: activeWifiWsServer ? buildWifiWsUrls(activeWifiWsPort) : buildWifiWsUrls(activeWifiWsPort),
       serviceName: activeBtHost?.serviceName || 'MicroControlSim Lab',
       lastError: activeBtHost?.lastError || '',
       clients: Array.from(btConnectedClients.values()),
@@ -4120,6 +4470,18 @@ function registerBluetoothRemoteIpcHandlers() {
 
   ipcMain.handle('bt:disconnect-client', async (_ev, clientId) => {
     const cid = String(clientId || '');
+    if (wifiWsClients.has(cid)) {
+      const wsEntry = wifiWsClients.get(cid);
+      try {
+        wsEntry.socket.end();
+      } catch {
+        // ignore
+      }
+      wifiWsClients.delete(cid);
+      btConnectedClients.delete(cid);
+      emitCombinedHostStatus();
+      return { ok: true };
+    }
     if (btComMonitors.has(cid)) {
       const entry = btComMonitors.get(cid);
       try {
@@ -4142,6 +4504,15 @@ function registerBluetoothRemoteIpcHandlers() {
     const data = String(payload?.data || '');
     const clientId = payload?.clientId ? String(payload.clientId) : '';
     if (!data) return { ok: false };
+    const wsFrame = encodeWsTextFrame(data);
+    if (clientId && wifiWsClients.has(clientId)) {
+      try {
+        wifiWsClients.get(clientId).socket.write(wsFrame);
+      } catch {
+        // ignore
+      }
+      return { ok: true };
+    }
     const b64 = Buffer.from(data, 'utf8').toString('base64');
     if (clientId && btComMonitors.has(clientId)) {
       const entry = btComMonitors.get(clientId);
@@ -4155,6 +4526,13 @@ function registerBluetoothRemoteIpcHandlers() {
     if (clientId) {
       writeBtHostCommand(`SEND|${clientId}|${b64}`);
     } else {
+      for (const [, entry] of wifiWsClients.entries()) {
+        try {
+          entry.socket.write(wsFrame);
+        } catch {
+          // ignore
+        }
+      }
       writeBtHostCommand(`BCAST|${b64}`);
       for (const [, entry] of btComMonitors.entries()) {
         try {
@@ -4165,6 +4543,33 @@ function registerBluetoothRemoteIpcHandlers() {
       }
     }
     return { ok: true };
+  });
+
+  ipcMain.handle('bt:inject-mouse', async (_ev, payload) => {
+    if (process.platform !== 'win32') {
+      return { ok: false, error: 'Win32 cursor control requires Windows EXE' };
+    }
+    const helper = ensureWinMouseHelper();
+    if (!helper?.stdin || helper.stdin.destroyed) {
+      return { ok: false, error: 'Mouse helper unavailable' };
+    }
+    try {
+      const dx = Math.trunc(Number(payload?.dx) || 0);
+      const dy = Math.trunc(Number(payload?.dy) || 0);
+      if (dx !== 0 || dy !== 0) {
+        helper.stdin.write(`M|${dx}|${dy}\n`);
+      }
+      if (payload?.click === 'LEFT' || payload?.click === 'RIGHT') {
+        helper.stdin.write(`C|${payload.click}\n`);
+      }
+      const scroll = Math.trunc(Number(payload?.scroll) || 0);
+      if (scroll !== 0) {
+        helper.stdin.write(`W|${scroll}\n`);
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
   });
 }
 
@@ -4188,34 +4593,78 @@ let lastAutoInstallAttemptAt = 0;
 let seededBundledModels = false;
 const activeOllamaChats = new Map();
 
+const DEFAULT_OLLAMA_RAM_GPU = {
+  numCtx: 4096,
+  numGpu: -1,
+  numThread: 0,
+  lowVram: false,
+  numBatch: 256,
+  maxLoadedModels: 1,
+};
+
+function normalizeOllamaRamGpu(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const clampInt = (val, min, max, fallback) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+  return {
+    numCtx: clampInt(src.numCtx, 512, 32768, DEFAULT_OLLAMA_RAM_GPU.numCtx),
+    numGpu: clampInt(src.numGpu, -1, 128, DEFAULT_OLLAMA_RAM_GPU.numGpu),
+    numThread: clampInt(src.numThread, 0, 64, DEFAULT_OLLAMA_RAM_GPU.numThread),
+    lowVram: Boolean(src.lowVram),
+    numBatch: clampInt(src.numBatch, 32, 1024, DEFAULT_OLLAMA_RAM_GPU.numBatch),
+    maxLoadedModels: clampInt(src.maxLoadedModels, 1, 4, DEFAULT_OLLAMA_RAM_GPU.maxLoadedModels),
+  };
+}
+
 function getOllamaSettingsPath() {
   return path.join(getManagedRootDir(), 'ollama-settings.json');
 }
 
-function readPersistedOllamaEnabled() {
+function readPersistedOllamaSettings() {
   try {
     const p = getOllamaSettingsPath();
     if (fs.existsSync(p)) {
       const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
-      if (typeof parsed?.enabled === 'boolean') return parsed.enabled;
+      return {
+        enabled: typeof parsed?.enabled === 'boolean' ? parsed.enabled : true,
+        ramGpu: normalizeOllamaRamGpu(parsed?.ramGpu),
+      };
     }
   } catch {
     // ignore corrupt settings
   }
-  return true;
+  return {
+    enabled: true,
+    ramGpu: { ...DEFAULT_OLLAMA_RAM_GPU },
+  };
 }
 
-function writePersistedOllamaEnabled(enabled) {
+function writePersistedOllamaSettings(next) {
   try {
     const root = getManagedRootDir();
     fs.mkdirSync(root, { recursive: true });
-    fs.writeFileSync(getOllamaSettingsPath(), JSON.stringify({ enabled: Boolean(enabled) }), 'utf8');
+    const current = readPersistedOllamaSettings();
+    const merged = {
+      enabled: typeof next?.enabled === 'boolean' ? next.enabled : current.enabled,
+      ramGpu: next?.ramGpu ? normalizeOllamaRamGpu(next.ramGpu) : current.ramGpu,
+    };
+    fs.writeFileSync(getOllamaSettingsPath(), JSON.stringify(merged, null, 2), 'utf8');
+    return merged;
   } catch {
-    // ignore settings write failure
+    return null;
   }
 }
 
-let ollamaEnabledByUser = readPersistedOllamaEnabled();
+function writePersistedOllamaEnabled(enabled) {
+  writePersistedOllamaSettings({ enabled: Boolean(enabled) });
+}
+
+const initialOllamaSettings = readPersistedOllamaSettings();
+let ollamaEnabledByUser = initialOllamaSettings.enabled;
+let ollamaRamGpuSettings = initialOllamaSettings.ramGpu;
 
 function getManagedOllamaModelsDir() {
   return path.join(getManagedRootDir(), 'ollama-models');
@@ -4482,10 +4931,16 @@ async function resolveBundledOllamaModelsDirAsync() {
 }
 
 function buildOllamaEnv(bundledModelsDir) {
+  const cfg = normalizeOllamaRamGpu(ollamaRamGpuSettings);
   const env = {
     ...process.env,
     OLLAMA_HOST,
+    OLLAMA_MAX_LOADED_MODELS: String(cfg.maxLoadedModels),
+    OLLAMA_NUM_PARALLEL: '1',
   };
+  if (cfg.lowVram) {
+    env.OLLAMA_LOW_VRAM = '1';
+  }
   if (bundledModelsDir) {
     env.OLLAMA_MODELS = bundledModelsDir;
   }
@@ -4974,6 +5429,38 @@ function registerOllamaIpcHandlers() {
     return st;
   });
 
+  ipcMain.handle('ollama:get-settings', async () => {
+    const latest = readPersistedOllamaSettings();
+    ollamaRamGpuSettings = latest.ramGpu;
+    return {
+      ok: true,
+      enabled: ollamaEnabledByUser,
+      ramGpu: ollamaRamGpuSettings,
+    };
+  });
+
+  ipcMain.handle('ollama:save-settings', async (_ev, payload) => {
+    const prev = { ...ollamaRamGpuSettings };
+    const nextCfg = normalizeOllamaRamGpu(payload?.ramGpu || payload);
+    ollamaRamGpuSettings = nextCfg;
+    writePersistedOllamaSettings({ ramGpu: nextCfg });
+
+    const envChanged =
+      prev.lowVram !== nextCfg.lowVram || prev.maxLoadedModels !== nextCfg.maxLoadedModels;
+    let status = await getOllamaStatus();
+    if (envChanged && status.running && ollamaEnabledByUser && payload?.restartIfRunning !== false) {
+      await stopOllamaServer();
+      const restarted = await startOllamaServer();
+      status = restarted.status || (await getOllamaStatus());
+    }
+    return {
+      ok: true,
+      enabled: ollamaEnabledByUser,
+      ramGpu: ollamaRamGpuSettings,
+      status,
+    };
+  });
+
   ipcMain.handle('ollama:start-server', async () => {
     return startOllamaServer();
   });
@@ -5113,6 +5600,23 @@ function registerOllamaIpcHandlers() {
     let fullContent = '';
 
     try {
+      const cfg = normalizeOllamaRamGpu(
+        payload?.options && typeof payload.options === 'object'
+          ? { ...ollamaRamGpuSettings, ...payload.options }
+          : ollamaRamGpuSettings
+      );
+      const chatOptions = {
+        num_ctx: cfg.numCtx,
+        num_batch: cfg.numBatch,
+        low_vram: cfg.lowVram,
+      };
+      if (cfg.numGpu >= 0) {
+        chatOptions.num_gpu = cfg.numGpu;
+      }
+      if (cfg.numThread > 0) {
+        chatOptions.num_thread = cfg.numThread;
+      }
+
       const resp = await fetch(`${OLLAMA_HOST}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -5122,6 +5626,7 @@ function registerOllamaIpcHandlers() {
           messages,
           stream: true,
           keep_alive: '15m',
+          options: chatOptions,
         }),
       });
 
@@ -5615,6 +6120,7 @@ app.whenReady().then(() => {
 
 app.on('will-quit', () => {
   stopBtHostProcess();
+  stopWifiWsServer();
   void closeNativeSerialMonitor('quit');
   if (spawnedOllamaProc) {
     const pid = spawnedOllamaProc.pid;

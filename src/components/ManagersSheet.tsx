@@ -1982,7 +1982,6 @@ export const ManagersSheet: React.FC = () => {
                     {(
                       [
                         ['DARK', t.dark],
-                        ['BLACK_RED', t.blackRed],
                         ['LIGHT', t.light],
                       ] as const
                     ).map(([mode, label]) => (
@@ -1990,9 +1989,9 @@ export const ManagersSheet: React.FC = () => {
                         key={mode}
                         type="button"
                         onClick={() => setTheme(mode)}
-                        className={`flex-1 min-w-[84px] min-h-8 py-1.5 px-2 rounded-lg text-xs font-semibold text-center leading-tight cursor-pointer ${
+                        className={`flex-1 min-w-[110px] min-h-8 py-1.5 px-2 rounded-lg text-xs font-semibold text-center leading-tight cursor-pointer ${
                           state.theme === mode
-                            ? 'bg-teal-600 text-white'
+                            ? 'bg-[var(--ide-accent)] text-white'
                             : 'bg-[var(--ide-panel-surface)] border border-[var(--ide-border-subtle)]'
                         }`}
                       >
