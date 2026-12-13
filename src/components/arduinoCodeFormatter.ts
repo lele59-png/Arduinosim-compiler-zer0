@@ -1,7 +1,7 @@
 /**
  * Lightweight clang-format-style C++ / Arduino code formatter.
  * Preserves strings, character literals, comments, and preprocessor directives
- * while normalizing indentation (2 spaces), brace placement, and spacing.
+ * while normalizing indentation (2 spaces), brace placement, continuation lines, and spacing.
  */
 
 function findMatchingBraceSameLine(line: string, openIdx: number): number {
@@ -20,6 +20,12 @@ function findMatchingBraceSameLine(line: string, openIdx: number): number {
       continue;
     }
     if (ch === '/' && line[i + 1] === '/') break;
+    if (ch === '/' && line[i + 1] === '*') {
+      const end = line.indexOf('*/', i + 2);
+      if (end === -1) break;
+      i = end + 1;
+      continue;
+    }
     if (ch === "'") {
       inSingle = true;
       continue;
@@ -38,18 +44,49 @@ function findMatchingBraceSameLine(line: string, openIdx: number): number {
 }
 
 /**
- * Splits cramped single-line C++ braces/statements outside strings & comments,
+ * Splits cramped single-line C++ braces/statements outside strings, comments, & preprocessor lines,
  * e.g. `void setup(){pinMode(13,OUTPUT);}` -> multi-line lines, while keeping
  * inline array/struct initializers (`int arr[] = {1, 2, 3};`) intact.
  */
 function expandCrampedCppLines(source: string): string[] {
   const rawLines = source.replace(/\r\n?/g, '\n').split('\n');
   const expanded: string[] = [];
+  let inBlockComment = false;
+  let inPreprocessor = false;
 
   for (const rawLine of rawLines) {
     const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//') || trimmed.startsWith('/*')) {
+
+    if (inBlockComment) {
       expanded.push(trimmed);
+      if (trimmed.includes('*/')) {
+        inBlockComment = false;
+      }
+      continue;
+    }
+
+    if (inPreprocessor) {
+      expanded.push(trimmed);
+      inPreprocessor = trimmed.endsWith('\\');
+      continue;
+    }
+
+    if (!trimmed || trimmed.startsWith('//')) {
+      expanded.push(trimmed);
+      continue;
+    }
+
+    if (trimmed.startsWith('#')) {
+      expanded.push(trimmed);
+      inPreprocessor = trimmed.endsWith('\\');
+      continue;
+    }
+
+    if (trimmed.startsWith('/*')) {
+      expanded.push(trimmed);
+      if (!trimmed.includes('*/')) {
+        inBlockComment = true;
+      }
       continue;
     }
 
@@ -57,6 +94,7 @@ function expandCrampedCppLines(source: string): string[] {
     let i = 0;
     let inSingle = false;
     let inDouble = false;
+    let parenDepth = 0;
 
     while (i < trimmed.length) {
       const ch = trimmed[i];
@@ -87,6 +125,7 @@ function expandCrampedCppLines(source: string): string[] {
           continue;
         }
         cur += trimmed.slice(i);
+        inBlockComment = true;
         break;
       }
       if (ch === "'") {
@@ -97,6 +136,19 @@ function expandCrampedCppLines(source: string): string[] {
       }
       if (ch === '"') {
         inDouble = true;
+        cur += ch;
+        i++;
+        continue;
+      }
+
+      if (ch === '(') {
+        parenDepth++;
+        cur += ch;
+        i++;
+        continue;
+      }
+      if (ch === ')') {
+        parenDepth = Math.max(0, parenDepth - 1);
         cur += ch;
         i++;
         continue;
@@ -129,7 +181,6 @@ function expandCrampedCppLines(source: string): string[] {
           expanded.push(cur.trim());
           cur = '';
         }
-        // Peek for `else` / `while (...)` / `;` immediately after `}`
         const rest = trimmed.slice(i + 1).trimStart();
         if (rest.startsWith(';') || rest.startsWith(',')) {
           cur = '}';
@@ -140,6 +191,8 @@ function expandCrampedCppLines(source: string): string[] {
           } else {
             expanded.push('}');
           }
+        } else if (/^while\b/.test(rest)) {
+          cur = '} ';
         } else {
           expanded.push('}');
         }
@@ -148,11 +201,8 @@ function expandCrampedCppLines(source: string): string[] {
       }
 
       if (ch === ';') {
-        // Don't split inside `for (...)` header
-        const openParens = (cur.match(/\(/g) ?? []).length;
-        const closeParens = (cur.match(/\)/g) ?? []).length;
         cur += ';';
-        if (openParens <= closeParens) {
+        if (parenDepth === 0) {
           const rest = trimmed.slice(i + 1).trim();
           if (rest && !rest.startsWith('//') && !rest.startsWith('/*')) {
             expanded.push(cur.trim());
@@ -161,6 +211,20 @@ function expandCrampedCppLines(source: string): string[] {
         }
         i++;
         continue;
+      }
+
+      if (ch === ':' && parenDepth === 0 && trimmed[i + 1] !== ':' && prev !== ':') {
+        const beforeColon = cur.trim();
+        if (/^(?:case\b.+|default|public|protected|private)$/.test(beforeColon)) {
+          cur += ':';
+          const rest = trimmed.slice(i + 1).trim();
+          if (rest && !rest.startsWith('//') && !rest.startsWith('/*')) {
+            expanded.push(cur.trim());
+            cur = '';
+          }
+          i++;
+          continue;
+        }
       }
 
       cur += ch;
@@ -260,7 +324,6 @@ function formatCppLineTokens(line: string): string {
 
   const formattedSegments = segments.map((seg, idx) => {
     if (seg.kind === 'literal') {
-      // Ensure 1 space before inline comment if preceded by code
       if (idx > 0 && seg.text.startsWith('//') && segments[idx - 1].kind === 'code') {
         return ` ${seg.text}`;
       }
@@ -279,13 +342,29 @@ function formatCppLineTokens(line: string): string {
     s = s.replace(/;([^\s\n)}])/g, '; $1');
     // Ensure space before `{` when attached to `)` or identifier (not `={`)
     s = s.replace(/([^\s({=])\{/g, '$1 {');
-    // Ensure space around `else`
+    // Ensure space around `else` / `while`
     s = s.replace(/\}\s*else\b/g, '} else');
     s = s.replace(/\belse\s*\{/g, 'else {');
-    // Binary/comparison operators (`==`, `!=`, `<=`, `>=`, `+=`, `-=`, `*=`, `/=`, `&&`, `||`, `=`)
-    s = s.replace(/\s*(===|!==|==|!=|<=|>=|\+=|-=|\*=|\/=|&&|\|\|)\s*/g, ' $1 ');
-    // Single `=` (not preceded by =, !, <, >, +, -, *, / and not followed by =)
-    s = s.replace(/(?<![=!<>+\-*/])\s*=\s*(?!=)/g, ' = ');
+    s = s.replace(/\}\s*while\b/g, '} while');
+    // Compound & comparison operators (`<<=`, `>>=`, `===`, `!==`, `==`, `!=`, `<=`, `>=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `&&`, `||`)
+    s = s.replace(/\s*(<<=|>>=|===|!==|==|!=|<=|>=|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|&&|\|\|)\s*/g, ' $1 ');
+    // Relational `<` / `>` (avoid `<<`, `>>`, `<=`, `>=`, `->`, and STL-style templates like `vector<int>`)
+    s = s.replace(
+      /(?<![<\->=!])\s*([<>])\s*(?![<>=])/g,
+      (match, op, offset, full) => {
+        const prefix = full.slice(0, offset);
+        if (op === '<' && /\b(?:std::\w+|vector|array|map|set|list|pair|tuple|optional|span|unique_ptr|shared_ptr|StaticJsonDocument|function)\s*$/.test(prefix)) {
+          return '<';
+        }
+        if (op === '>' && /\b(?:std::\w+|vector|array|map|set|list|pair|tuple|optional|span|unique_ptr|shared_ptr|StaticJsonDocument|function)<[^<>()]*$/.test(prefix)) {
+          const rest = full.slice(offset + match.length);
+          return /^[A-Za-z_]/.test(rest) || /\s$/.test(match) ? '> ' : '>';
+        }
+        return ` ${op} `;
+      }
+    );
+    // Single `=` (not part of compound/comparison operators)
+    s = s.replace(/(?<![=!<>+\-*/%&|^])\s*=\s*(?!=)/g, ' = ');
     // Tidy up spaces right inside parentheses `( x )` -> `(x)`
     s = s.replace(/\(\s+/g, '(').replace(/\s+\)/g, ')');
     s = s.replace(/[ \t]+/g, ' ');
@@ -295,26 +374,58 @@ function formatCppLineTokens(line: string): string {
   return formattedSegments.join('').trim();
 }
 
-function countBraceDelta(line: string): { openBefore: number; closeLeading: number; net: number } {
+function countBraceAndParenDelta(
+  line: string,
+  startInBlockComment: boolean
+): {
+  closeLeadingBraces: number;
+  closeLeadingParens: number;
+  netBraces: number;
+  netParens: number;
+  endInBlockComment: boolean;
+} {
   const trimmed = line.trim();
   if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) {
-    return { openBefore: 0, closeLeading: 0, net: 0 };
+    return {
+      closeLeadingBraces: 0,
+      closeLeadingParens: 0,
+      netBraces: 0,
+      netParens: 0,
+      endInBlockComment: startInBlockComment,
+    };
   }
 
-  let closeLeading = 0;
-  for (let i = 0; i < trimmed.length; i++) {
-    if (trimmed[i] === '}') closeLeading++;
-    else break;
+  let closeLeadingBraces = 0;
+  let closeLeadingParens = 0;
+  if (!startInBlockComment) {
+    for (let i = 0; i < trimmed.length; i++) {
+      if (trimmed[i] === '}') closeLeadingBraces++;
+      else break;
+    }
+    if (closeLeadingBraces === 0) {
+      for (let i = 0; i < trimmed.length; i++) {
+        if (trimmed[i] === ')') closeLeadingParens++;
+        else break;
+      }
+    }
   }
 
-  let net = 0;
-  let openBefore = 0;
+  let netBraces = 0;
+  let netParens = 0;
   let inSingle = false;
   let inDouble = false;
+  let inBlock = startInBlockComment;
 
   for (let i = 0; i < trimmed.length; i++) {
     const ch = trimmed[i];
     const prev = i > 0 ? trimmed[i - 1] : '';
+    if (inBlock) {
+      if (ch === '*' && trimmed[i + 1] === '/') {
+        inBlock = false;
+        i++;
+      }
+      continue;
+    }
     if (inSingle) {
       if (ch === "'" && prev !== '\\') inSingle = false;
       continue;
@@ -324,6 +435,11 @@ function countBraceDelta(line: string): { openBefore: number; closeLeading: numb
       continue;
     }
     if (ch === '/' && trimmed[i + 1] === '/') break;
+    if (ch === '/' && trimmed[i + 1] === '*') {
+      inBlock = true;
+      i++;
+      continue;
+    }
     if (ch === "'") {
       inSingle = true;
       continue;
@@ -332,22 +448,25 @@ function countBraceDelta(line: string): { openBefore: number; closeLeading: numb
       inDouble = true;
       continue;
     }
-    if (ch === '{') {
-      net++;
-      openBefore++;
-    } else if (ch === '}') {
-      net--;
-    }
+    if (ch === '{') netBraces++;
+    else if (ch === '}') netBraces--;
+    else if (ch === '(') netParens++;
+    else if (ch === ')') netParens--;
   }
 
-  return { openBefore, closeLeading, net };
+  return {
+    closeLeadingBraces,
+    closeLeadingParens,
+    netBraces,
+    netParens,
+    endInBlockComment: inBlock,
+  };
 }
 
 export function formatArduinoCode(code: string, isPython = false): string {
   if (!code.trim()) return code;
 
   if (isPython) {
-    // Clean up tabs -> 4 spaces, trailing spaces, max 2 consecutive blank lines
     const rawLines = code.replace(/\r\n?/g, '\n').split('\n');
     const out: string[] = [];
     let blankRun = 0;
@@ -366,11 +485,29 @@ export function formatArduinoCode(code: string, isPython = false): string {
 
   const expanded = expandCrampedCppLines(code);
   const formattedLines: string[] = [];
-  let indentLevel = 0;
+  let braceIndent = 0;
+  let parenDepth = 0;
   let inBlockComment = false;
+  let inPreprocessor = false;
   let blankRun = 0;
 
   for (const raw of expanded) {
+    if (inBlockComment) {
+      const trimmedComment = raw.trim();
+      formattedLines.push(trimmedComment ? `${'  '.repeat(braceIndent)}${trimmedComment}` : '');
+      if (trimmedComment.includes('*/')) {
+        inBlockComment = false;
+      }
+      continue;
+    }
+
+    if (inPreprocessor) {
+      const trimmedPrep = raw.trim();
+      formattedLines.push(trimmedPrep ? `  ${trimmedPrep}` : '');
+      inPreprocessor = trimmedPrep.endsWith('\\');
+      continue;
+    }
+
     const line = formatCppLineTokens(raw);
     if (!line) {
       blankRun++;
@@ -381,33 +518,38 @@ export function formatArduinoCode(code: string, isPython = false): string {
     }
     blankRun = 0;
 
-    if (inBlockComment) {
-      formattedLines.push(`${'  '.repeat(indentLevel)}${line}`);
-      if (line.includes('*/')) inBlockComment = false;
-      continue;
-    }
-
     if (line.startsWith('/*')) {
-      formattedLines.push(`${'  '.repeat(indentLevel)}${line}`);
-      if (!line.includes('*/')) inBlockComment = true;
+      formattedLines.push(`${'  '.repeat(braceIndent)}${line}`);
+      if (!line.includes('*/')) {
+        inBlockComment = true;
+      }
       continue;
     }
 
     // Preprocessor directives remain at column 0
     if (line.startsWith('#')) {
       formattedLines.push(line);
+      inPreprocessor = line.endsWith('\\');
       continue;
     }
 
-    const { closeLeading, net } = countBraceDelta(line);
-    const effectiveIndentBefore = Math.max(0, indentLevel - closeLeading);
-    const isCaseLabel = /^(case\b[^:]*:|default\s*:)/.test(line);
-    const lineIndent = isCaseLabel
-      ? Math.max(0, effectiveIndentBefore - 1)
-      : effectiveIndentBefore;
+    const delta = countBraceAndParenDelta(line, false);
+    const effectiveBraceIndent = Math.max(0, braceIndent - delta.closeLeadingBraces);
+    const effectiveParenContinuation = Math.min(
+      2,
+      Math.max(0, parenDepth - delta.closeLeadingParens)
+    );
+    const isSwitchOrAccessLabel =
+      /^(case\b[^:]*:|default\s*:|public\s*:|protected\s*:|private\s*:)/.test(line);
+    const lineBraceIndent = isSwitchOrAccessLabel
+      ? Math.max(0, effectiveBraceIndent - 1)
+      : effectiveBraceIndent;
+    const totalIndent = lineBraceIndent + effectiveParenContinuation;
 
-    formattedLines.push(`${'  '.repeat(lineIndent)}${line}`);
-    indentLevel = Math.max(0, indentLevel + net);
+    formattedLines.push(`${'  '.repeat(totalIndent)}${line}`);
+    braceIndent = Math.max(0, braceIndent + delta.netBraces);
+    parenDepth = Math.max(0, parenDepth + delta.netParens);
+    inBlockComment = delta.endInBlockComment;
   }
 
   while (formattedLines.length > 0 && formattedLines[formattedLines.length - 1] === '') {

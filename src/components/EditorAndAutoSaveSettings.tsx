@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Clock, Palette, Save } from 'lucide-react';
+import { Check, Clock, Eye, Palette, Save } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
 import { SYNTAX_THEME_OPTIONS } from '../types/models';
 
@@ -10,6 +10,7 @@ export const EditorAndAutoSaveSettings: React.FC = () => {
     state,
     setSyntaxTheme,
     setShowThemeCustomizer,
+    setShowSyntaxThemePreview,
     setAutoSaveEnabled,
     setAutoSaveIntervalSec,
     saveSimulatorToApk,
@@ -56,6 +57,14 @@ export const EditorAndAutoSaveSettings: React.FC = () => {
                 isMs ? 'labelMs' : 'labelEn'
               ] ?? state.syntaxTheme}
             </span>
+            <button
+              type="button"
+              onClick={() => setShowSyntaxThemePreview(true)}
+              className="min-h-7 py-1 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-teal-500/60 text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5 text-teal-500" />
+              <span>{isMs ? 'Pratonton & Uji' : 'Preview & Test'}</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowThemeCustomizer(true)}

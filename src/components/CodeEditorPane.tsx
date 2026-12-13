@@ -21,6 +21,7 @@ import {
   ChevronUp,
   Code2,
   Cpu,
+  Eye,
   FileCode2,
   FolderOpen,
   FolderPlus,
@@ -689,6 +690,7 @@ export const CodeEditorPane: React.FC = () => {
     setActiveModal,
     setShowHardwareUpload,
     setShowThemeCustomizer,
+    setShowSyntaxThemePreview,
     setSyntaxTheme,
     setFontSize,
   } = useIde();
@@ -948,11 +950,26 @@ export const CodeEditorPane: React.FC = () => {
       }
       const s = ta.selectionStart ?? 0;
       const e = ta.selectionEnd ?? s;
-      setCursorPos(s);
-      setSelectionRange({ start: s, end: e });
+      setCursorPos((prev) => (prev === s ? prev : s));
+      setSelectionRange((prev) =>
+        prev.start === s && prev.end === e ? prev : { start: s, end: e }
+      );
     },
     []
   );
+
+  // Keep cursorPos & bracket-pair highlight synced across mouse, touch, keyboard, and IME selection changes
+  useEffect(() => {
+    const onSelectionChange = () => {
+      const ta = textareaRef.current;
+      if (!ta || document.activeElement !== ta) return;
+      syncCursorFromTextarea(ta, false);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+    };
+  }, [syncCursorFromTextarea]);
 
   const revealMatchAt = useCallback(
     (idx: number, focusTextarea = false) => {
@@ -1176,8 +1193,30 @@ export const CodeEditorPane: React.FC = () => {
   }, [code, cursorPos, state.activeFileIndex, updateFileCode]);
 
   const handleFormatCode = useCallback(() => {
+    const ta = textareaRef.current;
+    const curPos = ta?.selectionStart ?? cursorPos;
+    const origPrefix = code.slice(0, Math.max(0, Math.min(code.length, curPos)));
+    const nonWsTarget = origPrefix.replace(/\s/g, '').length;
     const formatted = formatArduinoCode(code, isPython);
-    const nextCursor = Math.min(cursorPos, formatted.length);
+
+    let nextCursor = 0;
+    if (nonWsTarget === 0) {
+      const firstNonWs = formatted.search(/\S/);
+      nextCursor = firstNonWs === -1 ? 0 : firstNonWs;
+    } else {
+      let seen = 0;
+      nextCursor = formatted.length;
+      for (let i = 0; i < formatted.length; i++) {
+        if (!/\s/.test(formatted[i])) {
+          seen++;
+          if (seen === nonWsTarget) {
+            nextCursor = i + 1;
+            break;
+          }
+        }
+      }
+    }
+
     applyCodeUpdate(formatted, nextCursor);
     setFormatBadge(true);
     if (formatTimerRef.current !== null) {
@@ -1250,6 +1289,7 @@ export const CodeEditorPane: React.FC = () => {
         state.activeModal ||
         state.showKeyboardShortcuts ||
         state.showThemeCustomizer ||
+        state.showSyntaxThemePreview ||
         state.showHardwareUpload ||
         state.showTeaching
       ) {
@@ -1317,6 +1357,7 @@ export const CodeEditorPane: React.FC = () => {
     state.paneView,
     state.showHardwareUpload,
     state.showKeyboardShortcuts,
+    state.showSyntaxThemePreview,
     state.showThemeCustomizer,
     state.showTeaching,
   ]);
@@ -2258,6 +2299,17 @@ export const CodeEditorPane: React.FC = () => {
           </button>
 
           <button
+            type="button"
+            onClick={() => setShowSyntaxThemePreview(true)}
+            aria-label={isMs ? 'Pratonton & Uji Tema Sintaks' : 'Preview & Test Syntax Themes'}
+            title={isMs ? 'Pratonton & Uji Tema Sintaks' : 'Preview & Test Syntax Themes'}
+            className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] hover:border-[#00979D]/60 text-slate-600 dark:text-slate-300 hover:text-[#00979D] flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+          >
+            <Eye className="w-3.5 h-3.5 text-[#00979D] shrink-0" />
+            <span className="hidden lg:inline">{isMs ? 'Uji Tema' : 'Preview Themes'}</span>
+          </button>
+
+          <button
             ref={editorSettingsBtnRef}
             type="button"
             onClick={() => setShowEditorSettings((v) => !v)}
@@ -2383,6 +2435,24 @@ export const CodeEditorPane: React.FC = () => {
                 );
               })}
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowEditorSettings(false);
+                setShowSyntaxThemePreview(true);
+              }}
+              className="w-full h-8 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] hover:border-[#00979D]/60 text-slate-700 dark:text-slate-200 flex items-center justify-between gap-2 text-[11px] font-semibold cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-1.5">
+                <Eye className="w-3.5 h-3.5 text-[#00979D] shrink-0" />
+                <span>
+                  {isMs
+                    ? 'Buka Penguji & Pratonton Tema Sintaks...'
+                    : 'Open Syntax Theme Previewer & Tester...'}
+                </span>
+              </span>
+            </button>
 
             <button
               type="button"
@@ -3478,7 +3548,7 @@ export const CodeEditorPane: React.FC = () => {
                 </div>
               );
             })}
-            <div className="h-10 shrink-0" aria-hidden="true" />
+            <div className="h-14 shrink-0" aria-hidden="true" />
           </div>
         )}
 
@@ -3497,7 +3567,7 @@ export const CodeEditorPane: React.FC = () => {
               tabSize: 2,
             }}
           >
-            <div className="min-w-full w-max box-border pt-2 pb-10 px-3 pr-8">
+            <div className="min-w-full w-max box-border pt-2 pb-14 px-3 pr-8">
               {lines.map((_, idx) => {
                 const ln = idx + 1;
                 const isHiddenBody = hiddenLinesSet.has(ln);
@@ -3535,14 +3605,13 @@ export const CodeEditorPane: React.FC = () => {
                           const bracketCls =
                             sp.bracketRole !== null
                               ? sp.matched
-                                ? 'bg-teal-400/30 text-teal-950 dark:text-teal-100 rounded-[2px] shadow-[inset_0_0_0_1.5px_rgba(20,184,166,0.92)]'
-                                : 'bg-rose-500/30 text-rose-950 dark:text-rose-100 rounded-[2px] shadow-[inset_0_0_0_1.5px_rgba(244,63,94,0.95)]'
+                                ? 'bg-teal-400/35 text-[var(--syntax-editor-text)] rounded-[2px] shadow-[inset_0_0_0_1.5px_rgba(20,184,166,0.95)]'
+                                : 'bg-rose-500/35 text-[var(--syntax-editor-text)] rounded-[2px] shadow-[inset_0_0_0_1.5px_rgba(244,63,94,0.95)]'
                               : '';
+                          const spanCls =
+                            sp.bracketRole !== null ? bracketCls : tokenClassName(sp.type);
                           return (
-                            <span
-                              key={sIdx}
-                              className={`${tokenClassName(sp.type)} ${bracketCls}`.trim()}
-                            >
+                            <span key={sIdx} className={spanCls}>
                               {sp.text}
                             </span>
                           );
@@ -3909,7 +3978,7 @@ export const CodeEditorPane: React.FC = () => {
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
-            className="relative z-10 w-full h-full pt-2 pb-10 px-3 pr-8 bg-transparent text-transparent caret-[var(--syntax-editor-caret)] font-mono-code whitespace-pre resize-none focus:outline-none overflow-auto selection:bg-[#00979D]/25"
+            className="relative z-10 w-full h-full pt-2 pb-14 px-3 pr-8 bg-transparent text-transparent caret-[var(--syntax-editor-caret)] font-mono-code whitespace-pre resize-none focus:outline-none overflow-auto selection:bg-[#00979D]/25"
             style={{
               fontSize: `${state.fontSize}px`,
               lineHeight: `${lineHeightPx}px`,

@@ -14,6 +14,7 @@ import { Simulator3DCanvas } from './components/Simulator3DCanvas';
 import { SimulatorMoreMenu } from './components/SimulatorMoreMenu';
 import { KeyboardShortcutsDialog } from './components/KeyboardShortcutsDialog';
 import { ThemeCustomizerDialog } from './components/ThemeCustomizerDialog';
+import { SyntaxThemePreviewModal } from './components/SyntaxThemePreviewModal';
 import { TeachingDialog } from './components/TeachingDialog';
 import { OllamaAssistantModal } from './components/OllamaAssistantModal';
 import { OllamaChatbotPage } from './components/OllamaChatbotPage';
@@ -371,6 +372,7 @@ export const App: React.FC = () => {
       <TeachingDialog />
       <KeyboardShortcutsDialog />
       <ThemeCustomizerDialog />
+      <SyntaxThemePreviewModal />
       <HardwareUploadDialog />
       <HexInspectorModal />
       <ExportConfigModal />

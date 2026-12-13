@@ -126,6 +126,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       },
       {
         keys: ['Shift', 'Alt', 'F'],
+        altKeys: ['Ctrl', 'T'],
         labelEn: 'Format Arduino C++ / MicroPython code',
         labelMs: 'Format kod Arduino C++ / MicroPython',
       },

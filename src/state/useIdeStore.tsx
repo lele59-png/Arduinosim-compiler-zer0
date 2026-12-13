@@ -337,6 +337,7 @@ export interface IdeState {
   showTeaching: boolean;
   showKeyboardShortcuts: boolean;
   showThemeCustomizer: boolean;
+  showSyntaxThemePreview: boolean;
   showHardwareUpload: boolean;
   showHexInspector: boolean;
   showExportConfig: boolean;
@@ -661,6 +662,7 @@ export interface IdeContextValue {
   setShowTeaching: (show: boolean) => void;
   setShowKeyboardShortcuts: (show: boolean) => void;
   setShowThemeCustomizer: (show: boolean) => void;
+  setShowSyntaxThemePreview: (show: boolean) => void;
   setShowHardwareUpload: (show: boolean) => void;
   setShowHexInspector: (show: boolean) => void;
   setShowExportConfig: (show: boolean) => void;
@@ -1025,6 +1027,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showTeaching: false,
     showKeyboardShortcuts: false,
     showThemeCustomizer: false,
+    showSyntaxThemePreview: false,
     showHardwareUpload: false,
     showHexInspector: false,
     showExportConfig: false,
@@ -3838,6 +3841,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState((s) => ({ ...s, showKeyboardShortcuts: show })),
       setShowThemeCustomizer: (show) =>
         setState((s) => ({ ...s, showThemeCustomizer: show })),
+      setShowSyntaxThemePreview: (show) =>
+        setState((s) => ({ ...s, showSyntaxThemePreview: show })),
       setShowHardwareUpload: (show) => setState((s) => ({ ...s, showHardwareUpload: show })),
       setShowHexInspector: (show) => setState((s) => ({ ...s, showHexInspector: show })),
       setShowExportConfig: (show) => setState((s) => ({ ...s, showExportConfig: show })),
