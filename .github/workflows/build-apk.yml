@@ -311,35 +311,33 @@ jobs:
       - name: Jana ikon Windows daripada ikon rasmi APK
         run: |
           mkdir -p build
-          if [ ! -f build/icon.ico ]; then
-            SRC_PNG="public/icon-192.png"
-            [ -f "$SRC_PNG" ] || SRC_PNG="public/icon-512.png"
-            [ -f "$SRC_PNG" ] || SRC_PNG="assets/icon-only.png"
-            if command -v magick >/dev/null 2>&1; then
-              magick "$SRC_PNG" -background none -define icon:auto-resize=256,128,64,48,32,16 build/icon.ico
-            else
-              node -e '
-              const fs = require("fs");
-              const png = fs.readFileSync(process.argv[1]);
-              const w = png.readUInt32BE(16);
-              const h = png.readUInt32BE(20);
-              const dir = Buffer.alloc(22);
-              dir.writeUInt16LE(0, 0);
-              dir.writeUInt16LE(1, 2);
-              dir.writeUInt16LE(1, 4);
-              dir.writeUInt8(w >= 256 ? 0 : w, 6);
-              dir.writeUInt8(h >= 256 ? 0 : h, 7);
-              dir.writeUInt8(0, 8);
-              dir.writeUInt8(0, 9);
-              dir.writeUInt16LE(1, 10);
-              dir.writeUInt16LE(32, 12);
-              dir.writeUInt32LE(png.length, 14);
-              dir.writeUInt32LE(22, 18);
-              fs.writeFileSync("build/icon.ico", Buffer.concat([dir, png]));
-              ' "$SRC_PNG"
+          rm -f build/icon.ico
+          SRC_PNG="public/icon-512.png"
+          [ -f "$SRC_PNG" ] || SRC_PNG="assets/icon-only.png"
+          [ -f "$SRC_PNG" ] || SRC_PNG="public/icon-192.png"
+          APP_BUILDER="node_modules/app-builder-bin/win/x64/app-builder.exe"
+          if [ -f "$APP_BUILDER" ]; then
+            rm -rf build/.icon-tmp
+            "$APP_BUILDER" icon --format ico --root . --out build/.icon-tmp --input "$SRC_PNG"
+            if [ -f build/.icon-tmp/icon.ico ]; then
+              cp -f build/.icon-tmp/icon.ico build/icon.ico
             fi
+            rm -rf build/.icon-tmp
           fi
-          ls -l build/icon.ico
+          if [ ! -f build/icon.ico ] && command -v magick >/dev/null 2>&1; then
+            magick "$SRC_PNG" -background none -define icon:auto-resize=256,128,64,48,32,16 build/icon.ico
+          fi
+          [ -s build/icon.ico ] || { echo "GAGAL: build/icon.ico gagal dijana daripada $SRC_PNG"; exit 1; }
+          node -e '
+          const fs = require("fs");
+          const buf = fs.readFileSync("build/icon.ico");
+          const count = buf.readUInt16LE(4);
+          console.log("build/icon.ico size:", buf.length, "bytes, frames:", count);
+          if (buf.readUInt16LE(2) !== 1 || count < 1) {
+            throw new Error("Format build/icon.ico tidak sah");
+          }
+          '
+          ls -lh build/icon.ico
 
       - name: Bundel arduino-cli.exe dalam installer Windows
         run: |
@@ -634,13 +632,14 @@ jobs:
               throw new Error("Tandatangan NSIS FirstHeader tidak ditemui dalam " + file);
             }
             const firstHeaderOffset = searchStart + (idx - 4);
+            const flags = win.readUInt32LE(idx - 4);
             const headerLen = win.readUInt32LE(idx - 4 + 20);
             const allFollowingLen = win.readUInt32LE(idx - 4 + 24);
             const expectedEnd = firstHeaderOffset + allFollowingLen;
-            if (headerLen <= 0 || allFollowingLen < 1024 * 1024 || st.size < expectedEnd || st.size - expectedEnd > 65536) {
-              throw new Error(`Semakan saiz NSIS tidak sepadan: file=${st.size}, expectedEnd=${expectedEnd}`);
+            if (headerLen <= 0 || allFollowingLen < 1024 * 1024 || st.size < expectedEnd || st.size - expectedEnd > 512) {
+              throw new Error(`Semakan saiz tepat NSIS tidak sepadan: file=${st.size}, expectedEnd=${expectedEnd}, flags=${flags}`);
             }
-            console.log("Semakan PE + NSIS FirstHeader berjaya:", { firstHeaderOffset, headerLen, allFollowingLen, fileSize: st.size });
+            console.log("Semakan PE + NSIS FirstHeader berjaya:", { firstHeaderOffset, flags, headerLen, allFollowingLen, fileSize: st.size });
           } finally {
             fs.closeSync(fd);
           }
@@ -655,6 +654,34 @@ jobs:
           [ -n "$SEVEN_ZIP" ] || { echo "GAGAL: 7z / 7za tidak ditemui untuk semakan arkib NSIS."; exit 1; }
           "$SEVEN_ZIP" t "$EXE_NAME" > /dev/null
           echo "Semakan integriti CRC arkib NSIS 7z berjaya untuk $EXE_NAME ($SEVEN_ZIP)"
+
+          # Ujian pemasangan NSIS sebenar pada Windows (TANPA /NCRC) untuk memastikan CRCCheck & pengekstrakan lulus 100%
+          VERIFY_DIR_UNIX="/c/mcs-nsis-verify"
+          VERIFY_DIR_WIN="C:\\mcs-nsis-verify"
+          rm -rf "$VERIFY_DIR_UNIX"
+          powershell.exe -NoProfile -NonInteractive -Command "
+            \$exe = (Resolve-Path '$EXE_NAME').Path;
+            \$p = Start-Process -FilePath \$exe -ArgumentList '/S', '/D=$VERIFY_DIR_WIN' -PassThru;
+            if (-not \$p.WaitForExit(240000)) {
+              try { \$p.Kill() } catch {}
+              throw 'Timeout semasa ujian pemasangan NSIS (/S)';
+            }
+            if (\$p.ExitCode -ne 0) {
+              throw ('Ujian pemasangan NSIS gagal dengan kod keluar: ' + \$p.ExitCode);
+            }
+          "
+          test -f "${VERIFY_DIR_UNIX}/MicroControlSim.exe" || { echo "GAGAL: MicroControlSim.exe tidak diekstrak oleh installer NSIS."; exit 1; }
+          test -f "${VERIFY_DIR_UNIX}/resources/bin/arduino-cli.exe" || { echo "GAGAL: arduino-cli.exe tidak diekstrak oleh installer NSIS."; exit 1; }
+          if [ -f "${VERIFY_DIR_UNIX}/Uninstall MicroControlSim.exe" ]; then
+            powershell.exe -NoProfile -NonInteractive -Command "
+              \$u = 'C:\\mcs-nsis-verify\\Uninstall MicroControlSim.exe';
+              \$p = Start-Process -FilePath \$u -ArgumentList '/S' -PassThru;
+              \$null = \$p.WaitForExit(60000);
+            " || true
+          fi
+          rm -rf "$VERIFY_DIR_UNIX"
+          echo "Ujian pemasangan & CRC32 NSIS Windows sebenar LULUS untuk $EXE_NAME"
+
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "$EXE_NAME" > "${EXE_NAME}.sha256"
           else
@@ -694,8 +721,10 @@ jobs:
           pattern: "MicroControlSim*"
           merge-multiple: true
 
-      - name: Semak fail untuk release
-        run: ls -lh *.apk *.exe *.sha256
+      - name: Semak fail & sahkan SHA-256 untuk release
+        run: |
+          ls -lh *.apk *.exe *.sha256
+          sha256sum -c *.sha256
 
       - name: Buang asset lama untuk versi ini (jika wujud)
         env:

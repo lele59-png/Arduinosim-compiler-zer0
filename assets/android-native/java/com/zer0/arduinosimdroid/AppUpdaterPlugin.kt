@@ -441,23 +441,31 @@ class AppUpdaterPlugin : Plugin() {
     }
 
     private fun fetchExpectedSha256(shaUrl: String): String? {
-        return try {
-            val resolved = resolveFinalUrl(shaUrl)
-            val conn = (URL(resolved).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 15_000
-                setRequestProperty("User-Agent", "MicroControlSim-Updater/1.0")
-            }
+        for (attempt in 1..3) {
             try {
-                if (conn.responseCode !in 200..299) return null
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                Regex("\\b([a-fA-F0-9]{64})\\b").find(text)?.groupValues?.get(1)?.lowercase()
-            } finally {
-                conn.disconnect()
+                val resolved = resolveFinalUrl(shaUrl)
+                val conn = (URL(resolved).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 15_000
+                    setRequestProperty("User-Agent", "MicroControlSim-Updater/1.0")
+                }
+                try {
+                    if (conn.responseCode in 200..299) {
+                        val text = conn.inputStream.bufferedReader().use { it.readText() }
+                        val found = Regex("\\b([a-fA-F0-9]{64})\\b").find(text)?.groupValues?.get(1)?.lowercase()
+                        if (found != null) return found
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+                // retry on transient VPN/network error
             }
-        } catch (_: Exception) {
-            null
+            if (attempt < 3) {
+                try { Thread.sleep(1000L * attempt) } catch (_: InterruptedException) {}
+            }
         }
+        return null
     }
 
     private fun computeSha256(file: File): String {
@@ -594,10 +602,23 @@ class AppUpdaterPlugin : Plugin() {
                 }
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
                 try {
+                    val expectedLen = src.length()
+                    var copiedBytes = 0L
                     resolver.openOutputStream(uri)?.use { out ->
-                        FileInputStream(src).use { inp -> inp.copyTo(out) }
+                        FileInputStream(src).use { inp ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                copiedBytes += n
+                            }
+                        }
                         out.flush()
                     } ?: throw IllegalStateException("Gagal membuka strim output Downloads")
+                    if (copiedBytes != expectedLen) {
+                        throw IllegalStateException("Salinan ke Download tidak lengkap ($copiedBytes/$expectedLen bait)")
+                    }
                     values.clear()
                     values.put(MediaStore.Downloads.IS_PENDING, 0)
                     resolver.update(uri, values, null, null)

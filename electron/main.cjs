@@ -5754,15 +5754,22 @@ function resolveRedirectUrlWithNet(initialUrl, maxHops = 8) {
 
 async function fetchSha256TextWithNet(shaUrl) {
   if (!shaUrl) return null;
-  try {
-    const resp = await net.fetch(shaUrl, { headers: { 'User-Agent': 'MicroControlSim-Updater/1.0' } });
-    if (!resp.ok) return null;
-    const txt = await resp.text();
-    const m = txt.match(/\b([a-fA-F0-9]{64})\b/);
-    return m ? m[1].toLowerCase() : null;
-  } catch {
-    return null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const resp = await net.fetch(shaUrl, { headers: { 'User-Agent': 'MicroControlSim-Updater/1.0' } });
+      if (resp.ok) {
+        const txt = await resp.text();
+        const m = txt.match(/\b([a-fA-F0-9]{64})\b/);
+        if (m) return m[1].toLowerCase();
+      }
+    } catch {
+      // retry on transient VPN/network error
+    }
+    if (attempt < 3) {
+      await new Promise((r) => setTimeout(r, 1000 * attempt));
+    }
   }
+  return null;
 }
 
 function computeFileSha256(filePath) {

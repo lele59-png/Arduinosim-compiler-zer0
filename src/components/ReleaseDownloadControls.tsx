@@ -242,6 +242,19 @@ export const ReleaseDownloadControls: React.FC<ReleaseDownloadControlsProps> = (
             <span>{copiedKind === 'exe' ? (isMs ? 'EXE Disalin' : 'EXE Copied') : 'URL EXE'}</span>
           </button>
         )}
+
+        {updateInfo.exeSha256Url && (
+          <a
+            href={updateInfo.exeSha256Url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-[11px] font-medium inline-flex items-center gap-1 hover:border-teal-500/60"
+            title={isMs ? 'Semak nilai SHA-256 rasmi pemasang Windows (.exe)' : 'View official Windows (.exe) SHA-256 checksum'}
+          >
+            <ShieldCheck className="w-3 h-3" />
+            <span>EXE SHA-256</span>
+          </a>
+        )}
       </div>
 
       {downloadingKind && progress && (
