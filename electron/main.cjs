@@ -5775,6 +5775,83 @@ function computeFileSha256(filePath) {
   });
 }
 
+function verifyWindowsNsisExeIntegrity(filePath) {
+  let fd = null;
+  try {
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size < 10 * 1024 * 1024) {
+      return {
+        ok: false,
+        reason: `Fail installer terlalu kecil atau terpotong (${(st.size / (1024 * 1024)).toFixed(1)} MB).`,
+      };
+    }
+    fd = fs.openSync(filePath, 'r');
+    const dos = Buffer.alloc(64);
+    fs.readSync(fd, dos, 0, 64, 0);
+    if (dos[0] !== 0x4d || dos[1] !== 0x5a) {
+      return { ok: false, reason: 'Header MZ tidak sah pada fail .exe (fail rosak atau halaman ralat HTML).' };
+    }
+    const peOffset = dos.readUInt32LE(0x3c);
+    if (peOffset < 64 || peOffset + 24 > st.size) {
+      return { ok: false, reason: 'Ofset PE tidak sah pada fail .exe.' };
+    }
+    const peHdr = Buffer.alloc(24);
+    fs.readSync(fd, peHdr, 0, 24, peOffset);
+    if (peHdr.toString('ascii', 0, 4) !== 'PE\0\0') {
+      return { ok: false, reason: 'Header PE tidak sah pada fail .exe.' };
+    }
+    const numSections = peHdr.readUInt16LE(6);
+    const optHeaderSize = peHdr.readUInt16LE(20);
+    const secStart = peOffset + 24 + optHeaderSize;
+    let peEnd = secStart + numSections * 40;
+    const secBuf = Buffer.alloc(40);
+    for (let i = 0; i < numSections; i++) {
+      fs.readSync(fd, secBuf, 0, 40, secStart + i * 40);
+      const rawSize = secBuf.readUInt32LE(16);
+      const rawPtr = secBuf.readUInt32LE(20);
+      if (rawPtr + rawSize > peEnd) peEnd = rawPtr + rawSize;
+    }
+
+    const searchStart = Math.max(0, peEnd - 4096);
+    const searchLen = Math.min(65536, st.size - searchStart);
+    if (searchLen < 28) {
+      return { ok: false, reason: 'Arkib data NSIS hilang daripada fail .exe.' };
+    }
+    const win = Buffer.alloc(searchLen);
+    fs.readSync(fd, win, 0, searchLen, searchStart);
+    const sig = Buffer.from([
+      0xef, 0xbe, 0xad, 0xde,
+      0x4e, 0x75, 0x6c, 0x6c, 0x73, 0x6f, 0x66, 0x74, 0x49, 0x6e, 0x73, 0x74,
+    ]);
+    const idx = win.indexOf(sig, 4);
+    if (idx < 4) {
+      return { ok: false, reason: 'Tandatangan NSIS tidak ditemui — fail .exe rosak atau terpotong.' };
+    }
+    const firstHeaderOffset = searchStart + (idx - 4);
+    const headerLen = win.readUInt32LE(idx - 4 + 20);
+    const allFollowingLen = win.readUInt32LE(idx - 4 + 24);
+    const expectedEnd = firstHeaderOffset + allFollowingLen;
+    if (
+      headerLen <= 0 ||
+      allFollowingLen < 1024 * 1024 ||
+      st.size < expectedEnd ||
+      st.size - expectedEnd > 65536
+    ) {
+      return {
+        ok: false,
+        reason: `Semakan integriti saiz NSIS gagal (dijangka >= ${(expectedEnd / (1024 * 1024)).toFixed(1)} MB, ditemui ${(st.size / (1024 * 1024)).toFixed(1)} MB).`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: err?.message || 'Gagal membaca fail .exe.' };
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
 function registerUpdaterIpcHandlers() {
   ipcMain.handle('updater:cancel-download', async () => {
     activeUpdaterDownload.cancelled = true;
@@ -5784,8 +5861,26 @@ function registerUpdaterIpcHandlers() {
 
   ipcMain.handle('updater:launch-installer', async (_ev, filePath) => {
     const clean = String(filePath || '').trim();
-    if (!clean || !fs.existsSync(clean)) {
+    if (!clean) {
       return { ok: false, error: 'Fail installer tidak ditemui.' };
+    }
+    if (clean.includes('::{') || /MTP/i.test(clean)) {
+      return {
+        ok: false,
+        error: 'Jangan jalankan .exe terus dari storan telefon (USB MTP). Salin fail ke folder PC tempatan dahulu.',
+      };
+    }
+    if (!fs.existsSync(clean)) {
+      return { ok: false, error: 'Fail installer tidak ditemui.' };
+    }
+    if (clean.toLowerCase().endsWith('.exe')) {
+      const check = verifyWindowsNsisExeIntegrity(clean);
+      if (!check.ok) {
+        return {
+          ok: false,
+          error: `Fail pemasang rosak / tidak lengkap (${check.reason}). Sila muat turun semula ke folder PC tempatan.`,
+        };
+      }
     }
     const errMsg = await shell.openPath(clean);
     if (errMsg) return { ok: false, error: errMsg };
@@ -5832,10 +5927,38 @@ function registerUpdaterIpcHandlers() {
       const downloadsDir = path.join(app.getPath('downloads'), 'MicroControlSim');
       fs.mkdirSync(downloadsDir, { recursive: true });
       const partPath = path.join(downloadsDir, `${fileName}.part`);
+      const metaPath = path.join(downloadsDir, `${fileName}.part.meta.json`);
       const finalPath = path.join(downloadsDir, fileName);
 
+      // Guard resume against stale .part leftovers from older builds or changed URLs
+      let savedEtag = '';
+      let savedTotalBytes = -1;
+      if (fs.existsSync(partPath)) {
+        let metaValid = false;
+        if (fs.existsSync(metaPath)) {
+          try {
+            const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+            const shaOk =
+              !targetSha ||
+              !meta?.expectedSha256 ||
+              String(meta.expectedSha256).toLowerCase() === targetSha;
+            if (meta?.sourceUrl === sourceUrl && shaOk) {
+              metaValid = true;
+              savedEtag = String(meta?.etag || '');
+              savedTotalBytes = Number(meta?.totalBytes || -1);
+            }
+          } catch {
+            metaValid = false;
+          }
+        }
+        if (!metaValid) {
+          try { fs.unlinkSync(partPath); } catch {}
+          try { fs.unlinkSync(metaPath); } catch {}
+        }
+      }
+
       let downloadedBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
-      let totalBytes = -1;
+      let totalBytes = Number.isFinite(savedTotalBytes) && savedTotalBytes > 0 ? savedTotalBytes : -1;
       let attempt = 0;
       const maxAttempts = 25;
       let completed = false;
@@ -5860,6 +5983,9 @@ function registerUpdaterIpcHandlers() {
             req.setHeader('Accept-Encoding', 'identity');
             if (downloadedBytes > 0) {
               req.setHeader('Range', `bytes=${downloadedBytes}-`);
+              if (savedEtag) {
+                req.setHeader('If-Range', savedEtag);
+              }
             }
 
             let stallTimer = null;
@@ -5885,6 +6011,8 @@ function registerUpdaterIpcHandlers() {
                   resolve('done');
                 } else {
                   try { fs.unlinkSync(partPath); } catch {}
+                  try { fs.unlinkSync(metaPath); } catch {}
+                  savedEtag = '';
                   downloadedBytes = 0;
                   resolve('retry');
                 }
@@ -5903,9 +6031,15 @@ function registerUpdaterIpcHandlers() {
                 return;
               }
 
-              if (code === 200 && downloadedBytes > 0) {
-                try { fs.unlinkSync(partPath); } catch {}
-                downloadedBytes = 0;
+              const etagHdr = Array.isArray(res.headers.etag) ? res.headers.etag[0] : res.headers.etag;
+              const remoteEtag = String(etagHdr || '').trim();
+
+              if (code === 200) {
+                if (downloadedBytes > 0) {
+                  try { fs.unlinkSync(partPath); } catch {}
+                  downloadedBytes = 0;
+                }
+                if (remoteEtag) savedEtag = remoteEtag;
               }
 
               const clHdr = Array.isArray(res.headers['content-length'])
@@ -5915,19 +6049,59 @@ function registerUpdaterIpcHandlers() {
                 ? res.headers['content-range'][0]
                 : res.headers['content-range'];
 
+              let remoteTotal = -1;
               if (code === 206 && crHdr) {
                 const crTotal = Number(String(crHdr).split('/').pop());
-                if (Number.isFinite(crTotal) && crTotal > 0) totalBytes = crTotal;
+                if (Number.isFinite(crTotal) && crTotal > 0) remoteTotal = crTotal;
               } else if (clHdr) {
                 const clNum = Number(clHdr);
                 if (Number.isFinite(clNum) && clNum > 0) {
-                  totalBytes = code === 206 ? downloadedBytes + clNum : clNum;
+                  remoteTotal = code === 206 ? downloadedBytes + clNum : clNum;
                 }
+              }
+
+              if (code === 206) {
+                const etagMismatch = savedEtag && remoteEtag && savedEtag !== remoteEtag;
+                const totalMismatch = totalBytes > 0 && remoteTotal > 0 && totalBytes !== remoteTotal;
+                if (etagMismatch || totalMismatch) {
+                  if (stallTimer) clearTimeout(stallTimer);
+                  try { fs.unlinkSync(partPath); } catch {}
+                  try { fs.unlinkSync(metaPath); } catch {}
+                  try { req.abort(); } catch {}
+                  savedEtag = '';
+                  totalBytes = -1;
+                  downloadedBytes = 0;
+                  resolve('retry_changed_remote');
+                  return;
+                }
+                if (!savedEtag && remoteEtag) savedEtag = remoteEtag;
+              }
+
+              if (remoteTotal > 0) totalBytes = remoteTotal;
+
+              try {
+                fs.writeFileSync(
+                  metaPath,
+                  JSON.stringify({
+                    sourceUrl,
+                    expectedSha256: targetSha,
+                    etag: savedEtag,
+                    totalBytes,
+                  }),
+                  'utf8'
+                );
+              } catch {
+                // non-fatal
               }
 
               const ws = fs.createWriteStream(partPath, {
                 flags: code === 206 && downloadedBytes > 0 ? 'a' : 'w',
               });
+              let wsWriteErr = null;
+              ws.on('error', (wErr) => {
+                wsWriteErr = wErr;
+              });
+
               let lastEmitAt = 0;
               let bytesSinceTick = 0;
               let speedStart = Date.now();
@@ -5968,7 +6142,9 @@ function registerUpdaterIpcHandlers() {
               res.on('end', () => {
                 if (stallTimer) clearTimeout(stallTimer);
                 ws.end(() => {
-                  if (activeUpdaterDownload.cancelled) {
+                  if (wsWriteErr) {
+                    reject(wsWriteErr);
+                  } else if (activeUpdaterDownload.cancelled) {
                     reject(new Error('Muat turun dibatalkan.'));
                   } else if (totalBytes > 0 && downloadedBytes < totalBytes) {
                     resolve('retry_incomplete');
@@ -6039,19 +6215,37 @@ function registerUpdaterIpcHandlers() {
         status: 'Mengesahkan SHA-256 & integriti fail...',
       });
 
+      if (!targetSha && sha256Url) {
+        targetSha = (await fetchSha256TextWithNet(sha256Url)) || '';
+      }
+
       const actualSha = await computeFileSha256(partPath);
       if (targetSha && actualSha.toLowerCase() !== targetSha) {
         try { fs.unlinkSync(partPath); } catch {}
+        try { fs.unlinkSync(metaPath); } catch {}
         return {
           ok: false,
           error: `Semakan SHA-256 tidak sepadan (dijangka ${targetSha.slice(0, 12)}..., dapat ${actualSha.slice(0, 12)}...).`,
         };
       }
 
+      if (fileName.toLowerCase().endsWith('.exe')) {
+        const exeCheck = verifyWindowsNsisExeIntegrity(partPath);
+        if (!exeCheck.ok) {
+          try { fs.unlinkSync(partPath); } catch {}
+          try { fs.unlinkSync(metaPath); } catch {}
+          return {
+            ok: false,
+            error: `Fail pemasang Windows (.exe) gagal semakan integriti NSIS (${exeCheck.reason}). Sila cuba muat turun semula.`,
+          };
+        }
+      }
+
       if (fs.existsSync(finalPath)) {
         try { fs.unlinkSync(finalPath); } catch {}
       }
       fs.renameSync(partPath, finalPath);
+      try { fs.unlinkSync(metaPath); } catch {}
       const st = fs.statSync(finalPath);
 
       emitProgress({

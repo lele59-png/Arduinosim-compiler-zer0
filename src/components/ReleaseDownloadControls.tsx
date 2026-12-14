@@ -345,6 +345,13 @@ export const ReleaseDownloadControls: React.FC<ReleaseDownloadControlsProps> = (
               </button>
             )}
           </div>
+          {completedResult.kind === 'exe' && runtime === 'ANDROID_NATIVE' && (
+            <div className="text-[11px] text-amber-200/90 leading-relaxed">
+              {isMs
+                ? 'Nota PC: Salin fail .exe ke folder Desktop/Downloads PC terlebih dahulu sebelum dibuka — jangan buka terus dari telefon (USB MTP) bagi mengelak ralat NSIS.'
+                : 'PC Note: Copy the .exe onto a local PC folder before running — do not double-click directly inside USB MTP phone storage, which triggers NSIS Error.'}
+            </div>
+          )}
           {installFeedback && (
             <div className="text-[11px] text-amber-300">{installFeedback}</div>
           )}

@@ -596,22 +596,65 @@ jobs:
           const file = process.env.EXE_NAME;
           const st = fs.statSync(file);
           const fd = fs.openSync(file, "r");
-          const hdr = Buffer.alloc(2);
-          fs.readSync(fd, hdr, 0, 2, 0);
-          fs.closeSync(fd);
-          if (hdr.toString("ascii") !== "MZ") {
-            throw new Error("Header PE tidak sah pada " + file);
-          }
-          const mb = st.size / (1024 * 1024);
-          console.log("Saiz installer Windows:", mb.toFixed(1), "MB");
-          if (st.size < 30 * 1024 * 1024 || st.size > 1200 * 1024 * 1024) {
-            throw new Error("Saiz installer di luar julat selamat NSIS (<1200 MB): " + mb.toFixed(1) + " MB");
+          try {
+            const dos = Buffer.alloc(64);
+            fs.readSync(fd, dos, 0, 64, 0);
+            if (dos.toString("ascii", 0, 2) !== "MZ") {
+              throw new Error("Header MZ tidak sah pada " + file);
+            }
+            const mb = st.size / (1024 * 1024);
+            console.log("Saiz installer Windows:", mb.toFixed(1), "MB");
+            if (st.size < 30 * 1024 * 1024 || st.size > 1200 * 1024 * 1024) {
+              throw new Error("Saiz installer di luar julat selamat NSIS (<1200 MB): " + mb.toFixed(1) + " MB");
+            }
+            const peOffset = dos.readUInt32LE(0x3c);
+            const peHdr = Buffer.alloc(24);
+            fs.readSync(fd, peHdr, 0, 24, peOffset);
+            if (peHdr.toString("ascii", 0, 4) !== "PE\0\0") {
+              throw new Error("Header PE tidak sah pada " + file);
+            }
+            const numSections = peHdr.readUInt16LE(6);
+            const optHeaderSize = peHdr.readUInt16LE(20);
+            const secStart = peOffset + 24 + optHeaderSize;
+            let peEnd = secStart + numSections * 40;
+            const secBuf = Buffer.alloc(40);
+            for (let i = 0; i < numSections; i++) {
+              fs.readSync(fd, secBuf, 0, 40, secStart + i * 40);
+              const rawSize = secBuf.readUInt32LE(16);
+              const rawPtr = secBuf.readUInt32LE(20);
+              if (rawPtr + rawSize > peEnd) peEnd = rawPtr + rawSize;
+            }
+            const searchStart = Math.max(0, peEnd - 4096);
+            const searchLen = Math.min(65536, st.size - searchStart);
+            const win = Buffer.alloc(searchLen);
+            fs.readSync(fd, win, 0, searchLen, searchStart);
+            const sig = Buffer.from([0xef, 0xbe, 0xad, 0xde, 0x4e, 0x75, 0x6c, 0x6c, 0x73, 0x6f, 0x66, 0x74, 0x49, 0x6e, 0x73, 0x74]);
+            const idx = win.indexOf(sig, 4);
+            if (idx < 4) {
+              throw new Error("Tandatangan NSIS FirstHeader tidak ditemui dalam " + file);
+            }
+            const firstHeaderOffset = searchStart + (idx - 4);
+            const headerLen = win.readUInt32LE(idx - 4 + 20);
+            const allFollowingLen = win.readUInt32LE(idx - 4 + 24);
+            const expectedEnd = firstHeaderOffset + allFollowingLen;
+            if (headerLen <= 0 || allFollowingLen < 1024 * 1024 || st.size < expectedEnd || st.size - expectedEnd > 65536) {
+              throw new Error(`Semakan saiz NSIS tidak sepadan: file=${st.size}, expectedEnd=${expectedEnd}`);
+            }
+            console.log("Semakan PE + NSIS FirstHeader berjaya:", { firstHeaderOffset, headerLen, allFollowingLen, fileSize: st.size });
+          } finally {
+            fs.closeSync(fd);
           }
           '
-          if command -v 7z >/dev/null 2>&1; then
-            7z t "$EXE_NAME" > /dev/null
-            echo "Semakan integriti CRC arkib NSIS 7z berjaya untuk $EXE_NAME"
-          fi
+          SEVEN_ZIP=""
+          for CAND in "$(command -v 7z 2>/dev/null || true)" "/c/Program Files/7-Zip/7z.exe" "/c/Program Files (x86)/7-Zip/7z.exe" "node_modules/7zip-bin/win/x64/7za.exe"; do
+            if [ -n "$CAND" ] && [ -x "$CAND" -o -f "$CAND" ]; then
+              SEVEN_ZIP="$CAND"
+              break
+            fi
+          done
+          [ -n "$SEVEN_ZIP" ] || { echo "GAGAL: 7z / 7za tidak ditemui untuk semakan arkib NSIS."; exit 1; }
+          "$SEVEN_ZIP" t "$EXE_NAME" > /dev/null
+          echo "Semakan integriti CRC arkib NSIS 7z berjaya untuk $EXE_NAME ($SEVEN_ZIP)"
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "$EXE_NAME" > "${EXE_NAME}.sha256"
           else
