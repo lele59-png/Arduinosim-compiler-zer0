@@ -656,12 +656,15 @@ jobs:
           echo "Semakan integriti CRC arkib NSIS 7z berjaya untuk $EXE_NAME ($SEVEN_ZIP)"
 
           # Ujian pemasangan NSIS sebenar pada Windows (TANPA /NCRC) untuk memastikan CRCCheck & pengekstrakan lulus 100%
-          VERIFY_DIR_UNIX="${RUNNER_TEMP:-/tmp}/mcs-nsis-verify"
+          VERIFY_DIR_UNIX="$(cygpath -u "${RUNNER_TEMP:-/tmp}")/mcs-nsis-verify"
           VERIFY_DIR_WIN="$(cygpath -w "$VERIFY_DIR_UNIX")"
           rm -rf "$VERIFY_DIR_UNIX" || true
           powershell.exe -NoProfile -NonInteractive -Command "
-            \$exe = (Resolve-Path '$EXE_NAME').Path;
-            \$p = Start-Process -FilePath \$exe -ArgumentList '/S', '/D=$VERIFY_DIR_WIN' -PassThru;
+            \$psi = New-Object System.Diagnostics.ProcessStartInfo;
+            \$psi.FileName = (Resolve-Path '$EXE_NAME').Path;
+            \$psi.Arguments = '/S /D=$VERIFY_DIR_WIN';
+            \$psi.UseShellExecute = \$true;
+            \$p = [System.Diagnostics.Process]::Start(\$psi);
             if (-not \$p.WaitForExit(240000)) {
               try { \$p.Kill() } catch {}
               throw 'Timeout semasa ujian pemasangan NSIS (/S)';
