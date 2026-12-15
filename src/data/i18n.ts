@@ -168,6 +168,7 @@ export interface TranslationDictionary {
   tabletMode: string;
   phoneMode: string;
   buzzerSound: string;
+  tactileSound: string;
   archTitle: string;
   archSummary: string;
 }
@@ -340,6 +341,7 @@ export const MS_DICTIONARY: TranslationDictionary = {
   tabletMode: 'Landskap (Kiri/Kanan)',
   phoneMode: 'Potret (Atas/Bawah)',
   buzzerSound: 'Bunyi Buzzer Audio Sebenar',
+  tactileSound: 'Kesan Bunyi Taktil (Compile, Ralat, Klik & Serial)',
   archTitle: 'Seni Bina & Ketelusan Enjin',
   archSummary:
     'IDE web ini menjalankan pengkompil lexer/AST C++ & MicroPython, enjin VM Arduino masa nyata (analogWrite, Serial, Wire, Servo, LCD, OLED, DHT, WiFi/MQTT/BLE maya), penyelesai netlist Union-Find, dan Web Serial / arduino-cli bridge terus di pelayar anda.',
@@ -513,6 +515,7 @@ export const EN_DICTIONARY: TranslationDictionary = {
   tabletMode: 'Landscape (Left/Right)',
   phoneMode: 'Portrait (Top/Bottom)',
   buzzerSound: 'Real Piezo Audio Output',
+  tactileSound: 'Tactile Audio Beeps (Compile, Error, Click & Serial)',
   archTitle: 'Engine Architecture & Transparency',
   archSummary:
     'This web IDE runs a client-side C++ & MicroPython AST compiler, an embedded Arduino VM (analogWrite, Serial, Wire, Servo, LCD, OLED, DHT, plus virtual WiFi/MQTT/BLE protocol sim), a Union-Find netlist solver, and Web Serial / arduino-cli flashing directly in your browser.',

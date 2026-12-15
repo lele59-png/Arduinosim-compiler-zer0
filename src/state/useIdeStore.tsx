@@ -118,6 +118,7 @@ import {
   type RemoteCompileCacheStats,
   type WebSerialPortLike,
 } from '../hardware/webSerialAndUploader';
+import { saveOrShareExportedBlob } from '../hardware/releaseDownloader';
 import { getElectronOllama, type OllamaStatus } from '../hardware/ollamaClient';
 import { ArduinoVM, type WirelessSimEvent } from '../sim/arduinoVm';
 import {
@@ -128,6 +129,7 @@ import {
   snapComponentToBreadboardGrid,
 } from '../sim/breadboardLayout';
 import { buzzerAudioEngine } from '../sim/buzzerAudioEngine';
+import { tactileAudioEngine } from '../sim/tactileAudioEngine';
 import {
   analyzeSketchHardware,
   analyzeUncertainConnections,
@@ -344,6 +346,7 @@ export interface IdeState {
   layoutMode: LayoutMode;
   simZoomPct: number;
   buzzerAudio: boolean;
+  soundEffectsEnabled: boolean;
   autoSaveEnabled: boolean;
   autoSaveIntervalSec: number;
   paneView: ActivePane;
@@ -435,6 +438,7 @@ interface PrefsSnapshot {
   fontSize: number;
   layoutMode: LayoutMode;
   buzzerAudio: boolean;
+  soundEffectsEnabled?: boolean;
   autoSaveEnabled: boolean;
   autoSaveIntervalSec: number;
   githubRepo: string;
@@ -938,6 +942,8 @@ export interface IdeContextValue {
   setSimZoomPct: (pct: number) => void;
   applyHeaderZoom: (action: 'IN' | 'OUT' | 'RESET' | 'SET', pct?: number) => void;
   setBuzzerAudio: (enabled: boolean) => void;
+  setSoundEffectsEnabled: (enabled: boolean) => void;
+  toggleSoundEffects: () => void;
   setAutoSaveEnabled: (enabled: boolean) => void;
   setAutoSaveIntervalSec: (seconds: number) => void;
   setGithubRepo: (repo: string) => void;
@@ -1081,6 +1087,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     layoutMode: initialPrefs.layoutMode ?? 'AUTO',
     simZoomPct: 100,
     buzzerAudio: initialPrefs.buzzerAudio ?? true,
+    soundEffectsEnabled: initialPrefs.soundEffectsEnabled ?? true,
     autoSaveEnabled: initialPrefs.autoSaveEnabled ?? true,
     autoSaveIntervalSec: initialPrefs.autoSaveIntervalSec ?? 15,
     paneView: 'SPLIT',
@@ -1748,6 +1755,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         fontSize: state.fontSize,
         layoutMode: state.layoutMode,
         buzzerAudio: state.buzzerAudio,
+        soundEffectsEnabled: state.soundEffectsEnabled,
         autoSaveEnabled: state.autoSaveEnabled,
         autoSaveIntervalSec: state.autoSaveIntervalSec,
         githubRepo: state.githubRepo,
@@ -1766,6 +1774,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     state.fontSize,
     state.layoutMode,
     state.buzzerAudio,
+    state.soundEffectsEnabled,
     state.autoSaveEnabled,
     state.autoSaveIntervalSec,
     state.githubRepo,
@@ -1780,10 +1789,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [state.libraries]);
 
-  // Sync buzzer engine setting
+  // Sync buzzer & tactile audio engine settings
   useEffect(() => {
     buzzerAudioEngine.setEnabled(state.buzzerAudio);
   }, [state.buzzerAudio]);
+
+  useEffect(() => {
+    tactileAudioEngine.setEnabled(state.soundEffectsEnabled);
+  }, [state.soundEffectsEnabled]);
 
   // Real-time syntax & compiler diagnostics service -> updates live compileResult & pushes human-friendly alerts to Serial Monitor
   useEffect(() => {
@@ -1870,6 +1883,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const appendSerialLine = useCallback((text: string, source: SerialLogLine['source'] = 'sim') => {
+    if (source === 'sim' || source === 'usb') {
+      tactileAudioEngine.playSerialRx();
+    }
     if (source !== 'usb') {
       partialSerialLineIdRef.current = null;
     }
@@ -1884,6 +1900,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const appendOrUpdateUsbSerialChunk = useCallback((rawChunk: string) => {
     if (!rawChunk) return;
+    tactileAudioEngine.playSerialRx();
     const normalized = rawChunk.replace(/\r\n/g, '\n');
     const segments = normalized.split('\n');
 
@@ -1955,6 +1972,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const handleSerialPrintChunk = useCallback((text: string, isNewline: boolean) => {
+    tactileAudioEngine.playSerialRx();
     setState((s) => {
       const pid = partialSerialLineIdRef.current;
       if (pid) {
@@ -2357,6 +2375,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : `Component burnt out due to overload (${Math.round(burntComps[0].runtimeState.temperatureC ?? 100)}°C)!`
             : '');
         if (msg) {
+          tactileAudioEngine.playErrorAlert();
           faultLogLine = {
             id: `fault_${Date.now()}_${Math.random()}`,
             timestampMs: Date.now(),
@@ -2447,100 +2466,112 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [state.simRunning, state.simPaused]);
 
-  const verifyCode = useCallback((): CompileResult => {
-    const t0 = performance.now();
-    const cur = stateRef.current;
-    const board = cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
-    const libsKey = cur.libraries
-      .filter((l) => l.installed)
-      .map((l) => `${l.id}:${l.files?.length ?? 0}`)
-      .join(',');
-    const nextFileHashes: Record<string, string> = {};
-    for (const f of cur.files) {
-      nextFileHashes[f.name] = `${f.content.length}:${f.content}`;
-    }
-    const fullKey = `${board.id}::${libsKey}::${cur.files.map((f) => `${f.name}=${f.content.length}:${f.content}`).join('\n---\n')}`;
-
-    const prev = verifyCacheRef.current;
-    let res: CompileResult;
-    let cacheStats: BuildCacheStats;
-
-    if (prev.fullKey === fullKey && prev.result) {
-      res = prev.result;
-      const totalFiles = Math.max(1, cur.files.length);
-      cacheStats = recordBuildCacheStats(
-        'SIM',
-        board.fqbn,
-        {
-          mode: 'FULL_HIT',
-          hits: totalFiles + 1,
-          misses: 0,
-          hitRatePct: 100,
-          durationMs: Math.max(1, Math.round(performance.now() - t0)),
-          changedFiles: 0,
-          cachedFiles: totalFiles,
-          coreCached: true,
-        },
-        totalFiles,
-        1
-      );
-    } else {
-      res = compileArduinoSketch(cur.files, board, cur.libraries);
-      const sameBoardAndLibs = Boolean(prev.result) && prev.boardId === board.id && prev.libsKey === libsKey;
-      let cachedFilesCount = 0;
-      let changedFilesCount = 0;
+  const verifyCodeWithOptions = useCallback(
+    (silentAudio = false): CompileResult => {
+      const t0 = performance.now();
+      const cur = stateRef.current;
+      const board = cur.boards.find((b) => b.id === cur.selectedBoardId) ?? cur.boards[0];
+      const libsKey = cur.libraries
+        .filter((l) => l.installed)
+        .map((l) => `${l.id}:${l.files?.length ?? 0}`)
+        .join(',');
+      const nextFileHashes: Record<string, string> = {};
       for (const f of cur.files) {
-        if (sameBoardAndLibs && prev.fileHashes[f.name] === nextFileHashes[f.name]) {
-          cachedFilesCount++;
+        nextFileHashes[f.name] = `${f.content.length}:${f.content}`;
+      }
+      const fullKey = `${board.id}::${libsKey}::${cur.files.map((f) => `${f.name}=${f.content.length}:${f.content}`).join('\n---\n')}`;
+
+      const prev = verifyCacheRef.current;
+      let res: CompileResult;
+      let cacheStats: BuildCacheStats;
+
+      if (prev.fullKey === fullKey && prev.result) {
+        res = prev.result;
+        const totalFiles = Math.max(1, cur.files.length);
+        cacheStats = recordBuildCacheStats(
+          'SIM',
+          board.fqbn,
+          {
+            mode: 'FULL_HIT',
+            hits: totalFiles + 1,
+            misses: 0,
+            hitRatePct: 100,
+            durationMs: Math.max(1, Math.round(performance.now() - t0)),
+            changedFiles: 0,
+            cachedFiles: totalFiles,
+            coreCached: true,
+          },
+          totalFiles,
+          1
+        );
+      } else {
+        res = compileArduinoSketch(cur.files, board, cur.libraries);
+        const sameBoardAndLibs = Boolean(prev.result) && prev.boardId === board.id && prev.libsKey === libsKey;
+        let cachedFilesCount = 0;
+        let changedFilesCount = 0;
+        for (const f of cur.files) {
+          if (sameBoardAndLibs && prev.fileHashes[f.name] === nextFileHashes[f.name]) {
+            cachedFilesCount++;
+          } else {
+            changedFilesCount++;
+          }
+        }
+        const hits = cachedFilesCount + (sameBoardAndLibs ? 1 : 0);
+        const misses = changedFilesCount + (sameBoardAndLibs ? 0 : 1);
+        const hitRatePct = Math.round((hits / Math.max(1, hits + misses)) * 100);
+        const mode: BuildCacheStats['mode'] =
+          hits === 0 ? 'COLD' : misses === 0 ? 'FULL_HIT' : 'INCREMENTAL';
+        const durationMs = Math.max(1, Math.round(performance.now() - t0));
+
+        verifyCacheRef.current = {
+          boardId: board.id,
+          libsKey,
+          fileHashes: nextFileHashes,
+          fullKey,
+          result: res,
+        };
+        cacheStats = recordBuildCacheStats(
+          'SIM',
+          board.fqbn,
+          {
+            mode,
+            hits,
+            misses,
+            hitRatePct,
+            durationMs,
+            changedFiles: changedFilesCount,
+            cachedFiles: cachedFilesCount,
+            coreCached: sameBoardAndLibs,
+          },
+          cur.files.length,
+          durationMs
+        );
+      }
+
+      setState((s) => ({
+        ...s,
+        compileResult: res,
+        hardware: {
+          ...s.hardware,
+          buildCacheStats: cacheStats,
+        },
+        serialTab: !res.success || res.missingLibraries.length > 0 ? 'COMPILE' : s.serialTab,
+        serialCollapsed: !res.success ? false : s.serialCollapsed,
+        serialHidden: !res.success ? false : s.serialHidden,
+      }));
+      if (!silentAudio) {
+        if (res.success && res.errors.length === 0) {
+          tactileAudioEngine.playCompileSuccess();
         } else {
-          changedFilesCount++;
+          tactileAudioEngine.playErrorAlert();
         }
       }
-      const hits = cachedFilesCount + (sameBoardAndLibs ? 1 : 0);
-      const misses = changedFilesCount + (sameBoardAndLibs ? 0 : 1);
-      const hitRatePct = Math.round((hits / Math.max(1, hits + misses)) * 100);
-      const mode: BuildCacheStats['mode'] =
-        hits === 0 ? 'COLD' : misses === 0 ? 'FULL_HIT' : 'INCREMENTAL';
-      const durationMs = Math.max(1, Math.round(performance.now() - t0));
+      return res;
+    },
+    [recordBuildCacheStats]
+  );
 
-      verifyCacheRef.current = {
-        boardId: board.id,
-        libsKey,
-        fileHashes: nextFileHashes,
-        fullKey,
-        result: res,
-      };
-      cacheStats = recordBuildCacheStats(
-        'SIM',
-        board.fqbn,
-        {
-          mode,
-          hits,
-          misses,
-          hitRatePct,
-          durationMs,
-          changedFiles: changedFilesCount,
-          cachedFiles: cachedFilesCount,
-          coreCached: sameBoardAndLibs,
-        },
-        cur.files.length,
-        durationMs
-      );
-    }
-
-    setState((s) => ({
-      ...s,
-      compileResult: res,
-      hardware: {
-        ...s.hardware,
-        buildCacheStats: cacheStats,
-      },
-      serialTab: !res.success || res.missingLibraries.length > 0 ? 'COMPILE' : s.serialTab,
-      serialCollapsed: !res.success ? false : s.serialCollapsed,
-      serialHidden: !res.success ? false : s.serialHidden,
-    }));
-    return res;
-  }, [recordBuildCacheStats]);
+  const verifyCode = useCallback(() => verifyCodeWithOptions(false), [verifyCodeWithOptions]);
 
   const createVmAndBridge = useCallback(
     (payload: CompiledProgramPayload) => {
@@ -6055,6 +6086,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState((s) => ({ ...s, serialLines: [] }));
       },
       sendSerialText: (text) => {
+        tactileAudioEngine.playSerialTx();
         for (let i = 0; i < text.length; i++) {
           serialRxQueueRef.current.push(text.charCodeAt(i));
         }
@@ -6593,12 +6625,21 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           )
         );
         const blob = await zip.generateAsync({ type: 'blob' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${cur.sketchName.replace(/\s+/g, '_')}.zip`;
-        a.click();
-        URL.revokeObjectURL(url);
+        const fileName = `${cur.sketchName.replace(/\s+/g, '_')}.zip`;
+        const saved = await saveOrShareExportedBlob({
+          fileName,
+          blob,
+          mimeType: 'application/zip',
+        });
+        if (saved.ok) {
+          showToast(
+            cur.lang === 'ms'
+              ? `Projek dieksport: ${saved.publicPath || fileName}`
+              : `Project exported: ${saved.publicPath || fileName}`
+          );
+        } else if (saved.error) {
+          showToast(saved.error);
+        }
       },
       importSketchZip: async (file) => {
         try {
@@ -7643,6 +7684,21 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       },
       setBuzzerAudio: (buzzerAudio) => setState((s) => ({ ...s, buzzerAudio })),
+      setSoundEffectsEnabled: (soundEffectsEnabled) => {
+        tactileAudioEngine.setEnabled(soundEffectsEnabled);
+        if (soundEffectsEnabled) {
+          tactileAudioEngine.playToggleOn();
+        }
+        setState((s) => ({ ...s, soundEffectsEnabled }));
+      },
+      toggleSoundEffects: () => {
+        const next = !stateRef.current.soundEffectsEnabled;
+        tactileAudioEngine.setEnabled(next);
+        if (next) {
+          tactileAudioEngine.playToggleOn();
+        }
+        setState((s) => ({ ...s, soundEffectsEnabled: next }));
+      },
       setAutoSaveEnabled: (autoSaveEnabled) => setState((s) => ({ ...s, autoSaveEnabled })),
       setAutoSaveIntervalSec: (autoSaveIntervalSec) =>
         setState((s) => ({
@@ -8325,8 +8381,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
       runHardwareCompileOnly: async () => {
         setLastFailureDiagnosis(null);
-        const verifyRes = verifyCode();
+        const verifyRes = verifyCodeWithOptions(true);
         if (!verifyRes.success) {
+          tactileAudioEngine.playErrorAlert();
           const errMsg = verifyRes.errors[0]?.message ?? 'Terdapat ralat sintaks dalam kod.';
           const diag = diagnoseBuildOrUploadFailure(errMsg, { stage: 'COMPILE', fqbn: selectedBoard.fqbn });
           setLastFailureDiagnosis(diag);
@@ -8464,6 +8521,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   ],
                 },
               }));
+              tactileAudioEngine.playCompileSuccess();
               return;
             }
             const failStats = resp.cacheStats
@@ -8506,8 +8564,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ],
             },
           }));
+          tactileAudioEngine.playCompileSuccess();
           void refreshHardwareDiagnostics();
         } catch (err) {
+          tactileAudioEngine.playErrorAlert();
           const msg = err instanceof Error ? err.message : String(err);
           const diag = diagnoseBuildOrUploadFailure(msg, { stage: 'COMPILE', fqbn: selectedBoard.fqbn });
           setLastFailureDiagnosis(diag);
@@ -8741,6 +8801,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: false } }));
           uploadOk = true;
         } catch (err) {
+          tactileAudioEngine.playErrorAlert();
           const msg = err instanceof Error ? err.message : String(err);
           const diag = diagnoseBuildOrUploadFailure(msg, { stage: 'UPLOAD', fqbn: selectedBoard.fqbn });
           setLastFailureDiagnosis(diag);
@@ -8756,6 +8817,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }));
         } finally {
           if (uploadOk) {
+            tactileAudioEngine.playCompileSuccess();
             setLastFailureDiagnosis(null);
             pushRecoveryLog('UPLOAD', 'OK', `Muat naik berjaya ke ${selectedBoard.name}.`);
           }
@@ -8777,8 +8839,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           },
         }));
 
-        const verifyRes = verifyCode();
+        const verifyRes = verifyCodeWithOptions(true);
         if (!verifyRes.success) {
+          tactileAudioEngine.playErrorAlert();
           const errMsg = verifyRes.errors[0]?.message ?? 'Terdapat ralat sintaks dalam kod.';
           setState((s) => ({
             ...s,
@@ -9053,6 +9116,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setState((s) => ({ ...s, hardware: { ...s.hardware, isBusy: false } }));
           uploadOk = true;
         } catch (err) {
+          tactileAudioEngine.playErrorAlert();
           const msg = err instanceof Error ? err.message : String(err);
           const diag = diagnoseBuildOrUploadFailure(msg, { stage: 'UPLOAD', fqbn: selectedBoard.fqbn });
           setLastFailureDiagnosis(diag);
@@ -9068,6 +9132,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }));
         } finally {
           if (uploadOk) {
+            tactileAudioEngine.playCompileSuccess();
             setLastFailureDiagnosis(null);
             pushRecoveryLog('UPLOAD', 'OK', `Semak + Compile + Upload selesai untuk ${selectedBoard.name}.`);
           }
@@ -9169,13 +9234,21 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           blob = new Blob([hexText], { type: 'text/plain' });
           name = `${baseName}.hex`;
         }
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = name;
-        a.click();
-        URL.revokeObjectURL(url);
-        showToast(isMs ? `Memuat turun ${name}` : `Downloading ${name}`);
+        void saveOrShareExportedBlob({
+          fileName: name,
+          blob,
+          mimeType: name.endsWith('.hex') ? 'text/plain' : 'application/octet-stream',
+        }).then((saved) => {
+          if (saved.ok) {
+            showToast(
+              isMs
+                ? `Firmware dimuat turun: ${saved.publicPath || name}`
+                : `Firmware downloaded: ${saved.publicPath || name}`
+            );
+          } else if (saved.error) {
+            showToast(saved.error);
+          }
+        });
       },
 
       smartAudit,
@@ -9277,17 +9350,21 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           const isMs = cur.lang === 'ms';
           if (res.report.verifiedClean) {
+            tactileAudioEngine.playCompileSuccess();
             showToast(
               isMs
                 ? `Auto Repair selesai (${res.report.repairedCount} pembaikan, backup disimpan) & verifikasi lulus!`
                 : `Auto Repair complete (${res.report.repairedCount} fixes, backup saved) & verified clean!`
             );
           } else if (res.report.userActionRequired.length > 0) {
+            tactileAudioEngine.playErrorAlert();
             showToast(
               isMs
                 ? `${res.report.repairedCount} isu dibaiki. ${res.report.userActionRequired.length} isu perlukan tindakan/pengesahan anda.`
                 : `${res.report.repairedCount} fixed. ${res.report.userActionRequired.length} issue(s) need your confirmation.`
             );
+          } else if (res.finalAudit.errorCount > 0) {
+            tactileAudioEngine.playErrorAlert();
           }
           return res.report;
         } finally {

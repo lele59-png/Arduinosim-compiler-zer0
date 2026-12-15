@@ -1,3 +1,5 @@
+import { Capacitor } from '@capacitor/core';
+import { saveOrShareExportedBlob } from '../hardware/releaseDownloader';
 import type { ArduinoLibrary, SavedSketch } from '../types/models';
 
 export const ANDROID_PARENT_FOLDER = 'Android';
@@ -458,6 +460,29 @@ export async function saveSketchToAndroidFolder(
           mode: 'DOWNLOAD',
           fileName,
           fullPath: exp.fullPath || `${ANDROID_STORAGE_PATH}/${fileName}`,
+        };
+      }
+    }
+    if (Capacitor.isNativePlatform()) {
+      const saved = await saveOrShareExportedBlob({
+        fileName,
+        blob: new Blob([payload], { type: 'application/json' }),
+        mimeType: 'application/json',
+        alsoShare: false,
+      });
+      if (inoFileName && inoFile) {
+        await saveOrShareExportedBlob({
+          fileName: inoFileName,
+          blob: new Blob([inoFile.content], { type: 'text/plain;charset=utf-8' }),
+          mimeType: 'text/plain',
+          alsoShare: false,
+        }).catch(() => undefined);
+      }
+      if (saved.ok) {
+        return {
+          mode: 'DOWNLOAD',
+          fileName,
+          fullPath: saved.publicPath || `Download/MicroControlSim/${fileName}`,
         };
       }
     }

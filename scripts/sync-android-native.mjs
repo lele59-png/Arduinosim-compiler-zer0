@@ -77,6 +77,8 @@ if (fs.existsSync(manifestPath)) {
     '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" />',
     '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
     '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />',
+    '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+    '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
     '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
     '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
     '<uses-feature android:name="android.hardware.bluetooth" android:required="false" />',

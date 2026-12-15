@@ -131,6 +131,7 @@ export const MainMenuScreen: React.FC = () => {
     setFontSize,
     setLayoutMode,
     setBuzzerAudio,
+    setSoundEffectsEnabled,
     setGithubRepo,
     checkForAppUpdates,
     connectGithub,
@@ -2507,6 +2508,20 @@ export const MainMenuScreen: React.FC = () => {
                   type="checkbox"
                   checked={state.buzzerAudio}
                   onChange={(e) => setBuzzerAudio(e.target.checked)}
+                  className="w-4 h-4 accent-teal-500"
+                />
+              </label>
+
+              <label
+                data-no-click-sfx="true"
+                className="p-3.5 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] flex items-center justify-between cursor-pointer"
+              >
+                <span className="text-xs font-semibold">{t.tactileSound}</span>
+                <input
+                  type="checkbox"
+                  data-no-click-sfx="true"
+                  checked={state.soundEffectsEnabled}
+                  onChange={(e) => setSoundEffectsEnabled(e.target.checked)}
                   className="w-4 h-4 accent-teal-500"
                 />
               </label>

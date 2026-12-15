@@ -135,6 +135,7 @@ contextBridge.exposeInMainWorld('electronUpdater', {
   cancelDownload: () => ipcRenderer.invoke('updater:cancel-download'),
   launchInstaller: (filePath) => ipcRenderer.invoke('updater:launch-installer', filePath),
   revealInFolder: (filePath) => ipcRenderer.invoke('updater:reveal-in-folder', filePath),
+  importFromUsbPhone: (payload) => ipcRenderer.invoke('updater:import-from-usb-phone', payload),
   onProgress: (cb) => {
     const listener = (_ev, data) => {
       if (typeof cb === 'function') cb(data);

@@ -31,6 +31,8 @@ import {
   Tablet,
   Trash2,
   Usb,
+  Volume2,
+  VolumeX,
   X,
   Zap,
   ZoomIn,
@@ -80,6 +82,7 @@ export const IdeTopBar: React.FC = () => {
     toggleFullscreenLandscape,
     saveSimulatorToApk,
     clearBuildCache,
+    toggleSoundEffects,
   } = useIde();
 
   const isElectronExe = Boolean(getElectronOllama());
@@ -1320,6 +1323,30 @@ export const IdeTopBar: React.FC = () => {
             </button>
           </>
         )}
+
+        <button
+          type="button"
+          data-no-click-sfx="true"
+          onClick={toggleSoundEffects}
+          title={
+            state.soundEffectsEnabled
+              ? isMs
+                ? 'Kesan Bunyi Taktil: ON (Klik untuk bisu)'
+                : 'Tactile Sound Effects: ON (Click to mute)'
+              : isMs
+              ? 'Kesan Bunyi Taktil: OFF (Klik untuk hidupkan)'
+              : 'Tactile Sound Effects: OFF (Click to enable)'
+          }
+          aria-label={t.tactileSound}
+          aria-pressed={state.soundEffectsEnabled}
+          className={`h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
+            state.soundEffectsEnabled
+              ? 'text-teal-500 hover:bg-teal-500/15'
+              : 'text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+          }`}
+        >
+          {state.soundEffectsEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+        </button>
 
         <button
           type="button"

@@ -5,6 +5,7 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 const { StringDecoder } = require('string_decoder');
 
 if (process.platform === 'win32') {
@@ -5835,6 +5836,7 @@ function verifyWindowsNsisExeIntegrity(filePath) {
       return { ok: false, reason: 'Tandatangan NSIS tidak ditemui — fail .exe rosak atau terpotong.' };
     }
     const firstHeaderOffset = searchStart + (idx - 4);
+    const flags = win.readUInt32LE(idx - 4);
     const headerLen = win.readUInt32LE(idx - 4 + 20);
     const allFollowingLen = win.readUInt32LE(idx - 4 + 24);
     const expectedEnd = firstHeaderOffset + allFollowingLen;
@@ -5848,6 +5850,53 @@ function verifyWindowsNsisExeIntegrity(filePath) {
         ok: false,
         reason: `Semakan integriti saiz NSIS gagal (dijangka >= ${(expectedEnd / (1024 * 1024)).toFixed(1)} MB, ditemui ${(st.size / (1024 * 1024)).toFixed(1)} MB).`,
       };
+    }
+
+    if ((flags & 4) === 0 && expectedEnd > 520) {
+      const dataEnd = expectedEnd - 4;
+      const chunkBuf = Buffer.alloc(256 * 1024);
+      let pos = 512;
+      let crc = 0;
+      const hasNativeCrc = typeof zlib.crc32 === 'function';
+      if (!hasNativeCrc) {
+        if (!verifyWindowsNsisExeIntegrity._crcTable) {
+          const tbl = new Uint32Array(256);
+          for (let n = 0; n < 256; n++) {
+            let c = n;
+            for (let k = 0; k < 8; k++) {
+              c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+            }
+            tbl[n] = c >>> 0;
+          }
+          verifyWindowsNsisExeIntegrity._crcTable = tbl;
+        }
+        crc = 0xffffffff;
+      }
+      while (pos < dataEnd) {
+        const toRead = Math.min(chunkBuf.length, dataEnd - pos);
+        const n = fs.readSync(fd, chunkBuf, 0, toRead, pos);
+        if (n <= 0) break;
+        if (hasNativeCrc) {
+          crc = zlib.crc32(chunkBuf.subarray(0, n), crc);
+        } else {
+          const tbl = verifyWindowsNsisExeIntegrity._crcTable;
+          for (let i = 0; i < n; i++) {
+            crc = tbl[(crc ^ chunkBuf[i]) & 0xff] ^ (crc >>> 8);
+          }
+        }
+        pos += n;
+      }
+      if (!hasNativeCrc) crc = (crc ^ 0xffffffff) >>> 0;
+      else crc = crc >>> 0;
+      const tail = Buffer.alloc(4);
+      fs.readSync(fd, tail, 0, 4, dataEnd);
+      const storedCrc = tail.readUInt32LE(0) >>> 0;
+      if (pos !== dataEnd || crc !== storedCrc) {
+        return {
+          ok: false,
+          reason: `Semakan CRC32 NSIS tidak sepadan (dijangka ${storedCrc.toString(16)}, dapat ${crc.toString(16)}).`,
+        };
+      }
     }
     return { ok: true };
   } catch (err) {
@@ -5901,6 +5950,390 @@ function registerUpdaterIpcHandlers() {
     }
     shell.showItemInFolder(clean);
     return { ok: true };
+  });
+
+  ipcMain.handle('updater:import-from-usb-phone', async (ev, payload) => {
+    const rawName = String(payload?.fileName || 'MicroControlSim-Setup.exe').trim();
+    const fileName = rawName.replace(/[^a-zA-Z0-9._-]/g, '_') || 'MicroControlSim-Setup.exe';
+    let targetSha = String(payload?.expectedSha256 || '').trim().toLowerCase();
+    if (targetSha.length !== 64) targetSha = '';
+    const sha256Url = String(payload?.sha256Url || '').trim();
+    const mode = String(payload?.mode || 'auto');
+
+    const emitProgress = (info) => {
+      if (!ev.sender.isDestroyed()) {
+        ev.sender.send('updater:progress', { fileName, ...info });
+      }
+    };
+
+    try {
+      const downloadsDir = path.join(app.getPath('downloads'), 'MicroControlSim');
+      fs.mkdirSync(downloadsDir, { recursive: true });
+
+      let sourceExePath = '';
+      let matchedName = fileName;
+      let phoneName = '';
+      let copiedShaPath = '';
+      let cleanupStagingDir = '';
+
+      if (mode === 'browse' || process.platform !== 'win32') {
+        const picked = await dialog.showOpenDialog(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+          title: 'Pilih Fail Pemasang Windows (.exe)',
+          defaultPath: downloadsDir,
+          properties: ['openFile'],
+          filters: [{ name: 'Windows Installer (.exe)', extensions: ['exe'] }],
+        });
+        if (picked.canceled || !picked.filePaths || picked.filePaths.length === 0) {
+          return { ok: false, cancelled: true };
+        }
+        const chosen = picked.filePaths[0];
+        if (chosen.includes('::{') || /MTP/i.test(chosen)) {
+          return {
+            ok: false,
+            error: 'Laluan MTP maya dipilih. Sila gunakan butang "Salin dari Telefon (USB)" atau salin fail ke C:\\Users\\...\\Downloads dahulu.',
+          };
+        }
+        sourceExePath = chosen;
+        matchedName = path.basename(chosen).replace(/[^a-zA-Z0-9._-]/g, '_') || fileName;
+      } else {
+        emitProgress({
+          receivedBytes: 0,
+          totalBytes: -1,
+          percent: 5,
+          speedBps: 0,
+          attempt: 1,
+          status: 'Mengimbas telefon Android pada sambungan USB (MTP)...',
+        });
+
+        const stagingDir = path.join(downloadsDir, `_usb_staging_${Date.now()}`);
+        fs.mkdirSync(stagingDir, { recursive: true });
+        cleanupStagingDir = stagingDir;
+
+        const psScriptPath = path.join(stagingDir, '_mtp_pull.ps1');
+        const psScript = `
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$targetFileName = $env:MCS_TARGET_FILENAME
+$stagingDir = $env:MCS_STAGING_DIR
+
+$shell = New-Object -ComObject Shell.Application
+$thisPc = $shell.NameSpace(17)
+if (-not $thisPc) {
+  Write-Output (@{ ok = $false; reason = 'shell_unavailable' } | ConvertTo-Json -Compress)
+  exit 0
+}
+
+function Find-SubFolder($parentFolder, [string[]]$names) {
+  if (-not $parentFolder) { return $null }
+  foreach ($it in $parentFolder.Items()) {
+    if ($it.IsFolder) {
+      foreach ($nm in $names) {
+        if ($it.Name -ieq $nm) {
+          return $it.GetFolder
+        }
+      }
+    }
+  }
+  return $null
+}
+
+function Find-ExeInFolder($folder, [string]$preferredName) {
+  if (-not $folder) { return $null }
+  $exact = $null
+  $fallback = $null
+  $shaItem = $null
+  foreach ($it in $folder.Items()) {
+    if (-not $it.IsFolder) {
+      if ($it.Name -ieq $preferredName) {
+        $exact = $it
+      } elseif (-not $fallback -and ($it.Name -match '(?i)^(MicroControlSim|ArduinoSim).*\\.exe$')) {
+        $fallback = $it
+      }
+    }
+  }
+  $chosen = if ($exact) { $exact } else { $fallback }
+  if (-not $chosen) { return $null }
+  $shaName = "$($chosen.Name).sha256"
+  foreach ($it in $folder.Items()) {
+    if (-not $it.IsFolder -and $it.Name -ieq $shaName) {
+      $shaItem = $it
+      break
+    }
+  }
+  return @{ exe = $chosen; sha = $shaItem }
+}
+
+$mtpDevices = @()
+$foundMatch = $null
+
+foreach ($dev in $thisPc.Items()) {
+  if (-not $dev.IsFolder) { continue }
+  $p = [string]$dev.Path
+  if ($p -match '^[A-Za-z]:\\\\?$') { continue }
+  if ($p -notmatch '^::\\{' -and $dev.Type -match '(?i)Local Disk|CD|Network|DVD') { continue }
+  $mtpDevices += $dev.Name
+  $devFolder = $dev.GetFolder
+  if (-not $devFolder) { continue }
+
+  foreach ($stor in $devFolder.Items()) {
+    if (-not $stor.IsFolder) { continue }
+    $storFolder = $stor.GetFolder
+    if (-not $storFolder) { continue }
+
+    $dlFolder = Find-SubFolder $storFolder @('Download', 'Downloads')
+    if (-not $dlFolder) { continue }
+
+    $mcsFolder = Find-SubFolder $dlFolder @('MicroControlSim')
+    if ($mcsFolder) {
+      $res = Find-ExeInFolder $mcsFolder $targetFileName
+      if ($res) {
+        $foundMatch = @{ phone = $dev.Name; exe = $res.exe; sha = $res.sha }
+        break
+      }
+    }
+
+    $resRoot = Find-ExeInFolder $dlFolder $targetFileName
+    if ($resRoot) {
+      $foundMatch = @{ phone = $dev.Name; exe = $resRoot.exe; sha = $resRoot.sha }
+      break
+    }
+  }
+  if ($foundMatch) { break }
+}
+
+if (-not $foundMatch) {
+  $reason = if ($mtpDevices.Count -eq 0) { 'no_device' } else { 'not_found' }
+  Write-Output (@{ ok = $false; reason = $reason; devices = $mtpDevices } | ConvertTo-Json -Compress)
+  exit 0
+}
+
+$dstFolder = $shell.NameSpace($stagingDir)
+if (-not $dstFolder) {
+  Write-Output (@{ ok = $false; reason = 'staging_unavailable' } | ConvertTo-Json -Compress)
+  exit 0
+}
+
+$exeName = [string]$foundMatch.exe.Name
+$dstPath = Join-Path $stagingDir $exeName
+$dstFolder.CopyHere($foundMatch.exe, 16)
+
+$deadline = (Get-Date).AddMinutes(10)
+$lastSize = -1L
+$stableCount = 0
+while ((Get-Date) -lt $deadline) {
+  Start-Sleep -Milliseconds 400
+  if (Test-Path -LiteralPath $dstPath) {
+    $fi = Get-Item -LiteralPath $dstPath
+    if ($fi.Length -gt 0 -and $fi.Length -eq $lastSize) {
+      try {
+        $fs = [System.IO.File]::Open($dstPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+        $fs.Close()
+        $stableCount++
+        if ($stableCount -ge 3) { break }
+      } catch {
+        $stableCount = 0
+      }
+    } else {
+      $lastSize = $fi.Length
+      $stableCount = 0
+    }
+  }
+}
+
+if (-not (Test-Path -LiteralPath $dstPath)) {
+  Write-Output (@{ ok = $false; reason = 'copy_failed'; phoneName = $foundMatch.phone } | ConvertTo-Json -Compress)
+  exit 0
+}
+
+$shaOutPath = ''
+if ($foundMatch.sha) {
+  $dstFolder.CopyHere($foundMatch.sha, 16)
+  $shaCandidate = Join-Path $stagingDir ([string]$foundMatch.sha.Name)
+  for ($w = 0; $w -lt 15; $w++) {
+    if (Test-Path -LiteralPath $shaCandidate) {
+      $shaOutPath = $shaCandidate
+      break
+    }
+    Start-Sleep -Milliseconds 200
+  }
+}
+
+Write-Output (@{
+  ok = $true
+  phoneName = [string]$foundMatch.phone
+  fileName = $exeName
+  stagedPath = $dstPath
+  shaPath = $shaOutPath
+} | ConvertTo-Json -Compress)
+`;
+        fs.writeFileSync(psScriptPath, psScript, 'utf8');
+
+        emitProgress({
+          receivedBytes: 0,
+          totalBytes: -1,
+          percent: 35,
+          speedBps: 0,
+          attempt: 1,
+          status: 'Menyalin fail .exe dari telefon melalui kabel USB ke PC...',
+        });
+
+        const psResult = await new Promise((resolve, reject) => {
+          execFile(
+            'powershell.exe',
+            ['-Sta', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psScriptPath],
+            {
+              env: {
+                ...process.env,
+                MCS_TARGET_FILENAME: fileName,
+                MCS_STAGING_DIR: stagingDir,
+              },
+              windowsHide: false,
+              maxBuffer: 4 * 1024 * 1024,
+              timeout: 12 * 60 * 1000,
+            },
+            (err, stdout, stderr) => {
+              if (err) {
+                reject(new Error(stderr?.trim() || err.message));
+                return;
+              }
+              const lines = String(stdout || '')
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter(Boolean);
+              const lastLine = lines[lines.length - 1] || '';
+              try {
+                resolve(JSON.parse(lastLine));
+              } catch {
+                reject(new Error(lastLine || 'Output MTP PowerShell tidak sah.'));
+              }
+            }
+          );
+        });
+
+        try { fs.unlinkSync(psScriptPath); } catch {}
+
+        if (!psResult?.ok) {
+          try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch {}
+          cleanupStagingDir = '';
+          if (psResult?.reason === 'no_device') {
+            return {
+              ok: false,
+              canBrowseLocal: true,
+              error: 'Tiada telefon Android dikesan pada USB MTP. Pastikan kabel USB menyokong data, pilih mod "File Transfer / Android Auto" pada telefon, dan buka kunci skrin telefon.',
+            };
+          }
+          if (psResult?.reason === 'not_found') {
+            const devNames = Array.isArray(psResult.devices) && psResult.devices.length > 0
+              ? ` (${psResult.devices.join(', ')})`
+              : '';
+            return {
+              ok: false,
+              canBrowseLocal: true,
+              error: `Telefon dikesan${devNames}, tetapi fail ${fileName} tidak ditemui dalam folder Download\\MicroControlSim atau Download telefon. Tekan "Sedia untuk USB (MTP)" di telefon dahulu.`,
+            };
+          }
+          return {
+            ok: false,
+            canBrowseLocal: true,
+            error: `Gagal menyalin fail daripada USB MTP (${psResult?.reason || 'ralat'}).`,
+          };
+        }
+
+        sourceExePath = String(psResult.stagedPath || '');
+        matchedName = String(psResult.fileName || fileName).replace(/[^a-zA-Z0-9._-]/g, '_') || fileName;
+        phoneName = String(psResult.phoneName || '');
+        copiedShaPath = String(psResult.shaPath || '');
+      }
+
+      if (!sourceExePath || !fs.existsSync(sourceExePath)) {
+        if (cleanupStagingDir) {
+          try { fs.rmSync(cleanupStagingDir, { recursive: true, force: true }); } catch {}
+        }
+        return { ok: false, error: 'Fail .exe yang disalin tidak ditemui di cakera PC.' };
+      }
+
+      emitProgress({
+        receivedBytes: fs.statSync(sourceExePath).size,
+        totalBytes: fs.statSync(sourceExePath).size,
+        percent: 90,
+        speedBps: 0,
+        attempt: 1,
+        status: 'Mengesahkan SHA-256 & CRC32 NSIS...',
+      });
+
+      if (!targetSha && sha256Url) {
+        targetSha = (await fetchSha256TextWithNet(sha256Url).catch(() => '')) || '';
+      }
+      if (!targetSha && copiedShaPath && fs.existsSync(copiedShaPath)) {
+        try {
+          const shaTxt = fs.readFileSync(copiedShaPath, 'utf8');
+          const m = shaTxt.match(/\b([a-fA-F0-9]{64})\b/);
+          if (m) targetSha = m[1].toLowerCase();
+        } catch {}
+      }
+
+      const exeCheck = verifyWindowsNsisExeIntegrity(sourceExePath);
+      if (!exeCheck.ok) {
+        if (cleanupStagingDir) {
+          try { fs.rmSync(cleanupStagingDir, { recursive: true, force: true }); } catch {}
+        }
+        return {
+          ok: false,
+          error: `Fail .exe daripada USB gagal semakan NSIS (${exeCheck.reason}). Sila tekan "Sahkan .EXE Chrome (USB)" atau "Muat Turun Windows EXE (Auto-Resume)" pada telefon dahulu.`,
+        };
+      }
+
+      const actualSha = await computeFileSha256(sourceExePath);
+      if (targetSha && actualSha.toLowerCase() !== targetSha) {
+        if (cleanupStagingDir) {
+          try { fs.rmSync(cleanupStagingDir, { recursive: true, force: true }); } catch {}
+        }
+        return {
+          ok: false,
+          error: `Semakan SHA-256 tidak sepadan (dijangka ${targetSha.slice(0, 12)}..., dapat ${actualSha.slice(0, 12)}...). Fail di telefon atau salinan USB telah rosak.`,
+        };
+      }
+
+      let finalPath = sourceExePath;
+      if (cleanupStagingDir) {
+        finalPath = path.join(downloadsDir, matchedName);
+        if (fs.existsSync(finalPath)) {
+          try { fs.unlinkSync(finalPath); } catch {}
+        }
+        try {
+          fs.renameSync(sourceExePath, finalPath);
+        } catch {
+          fs.copyFileSync(sourceExePath, finalPath);
+        }
+        try {
+          fs.writeFileSync(path.join(downloadsDir, `${matchedName}.sha256`), `${actualSha}  ${matchedName}\n`, 'utf8');
+        } catch {}
+        try { fs.rmSync(cleanupStagingDir, { recursive: true, force: true }); } catch {}
+      }
+
+      const st = fs.statSync(finalPath);
+      emitProgress({
+        receivedBytes: st.size,
+        totalBytes: st.size,
+        percent: 100,
+        speedBps: 0,
+        attempt: 1,
+        status: phoneName ? `Disalin dari ${phoneName} & disahkan!` : 'Fail PC disahkan!',
+      });
+
+      return {
+        ok: true,
+        fileName: matchedName,
+        localPath: finalPath,
+        publicPath: finalPath,
+        sizeBytes: st.size,
+        sha256: actualSha,
+        sha256Verified: Boolean(targetSha),
+        phoneName: phoneName || undefined,
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
   });
 
   ipcMain.handle('updater:download-asset', async (ev, payload) => {
@@ -5981,6 +6414,14 @@ function registerUpdaterIpcHandlers() {
 
       while (attempt < maxAttempts && !activeUpdaterDownload.cancelled) {
         attempt++;
+        downloadedBytes = fs.existsSync(partPath) ? fs.statSync(partPath).size : 0;
+        if (totalBytes > 0 && downloadedBytes > totalBytes) {
+          try { fs.unlinkSync(partPath); } catch {}
+          try { fs.unlinkSync(metaPath); } catch {}
+          savedEtag = '';
+          totalBytes = -1;
+          downloadedBytes = 0;
+        }
         try {
           const finalUrl = await resolveRedirectUrlWithNet(sourceUrl);
           const result = await new Promise((resolve, reject) => {

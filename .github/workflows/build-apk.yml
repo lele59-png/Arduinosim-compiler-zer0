@@ -639,6 +639,28 @@ jobs:
             if (headerLen <= 0 || allFollowingLen < 1024 * 1024 || st.size < expectedEnd || st.size - expectedEnd > 512) {
               throw new Error(`Semakan saiz tepat NSIS tidak sepadan: file=${st.size}, expectedEnd=${expectedEnd}, flags=${flags}`);
             }
+            if ((flags & 4) === 0 && expectedEnd > 520) {
+              const zlib = require("zlib");
+              const dataEnd = expectedEnd - 4;
+              const chunk = Buffer.alloc(256 * 1024);
+              let pos = 512;
+              let crc = 0;
+              while (pos < dataEnd) {
+                const toRead = Math.min(chunk.length, dataEnd - pos);
+                const n = fs.readSync(fd, chunk, 0, toRead, pos);
+                if (n <= 0) break;
+                crc = zlib.crc32(chunk.subarray(0, n), crc);
+                pos += n;
+              }
+              crc = crc >>> 0;
+              const tail = Buffer.alloc(4);
+              fs.readSync(fd, tail, 0, 4, dataEnd);
+              const storedCrc = tail.readUInt32LE(0) >>> 0;
+              if (pos !== dataEnd || crc !== storedCrc) {
+                throw new Error(`Semakan CRC32 NSIS gagal: computed=${crc.toString(16)}, stored=${storedCrc.toString(16)}`);
+              }
+              console.log("Semakan CRC32 NSIS tepat berjaya:", crc.toString(16));
+            }
             console.log("Semakan PE + NSIS FirstHeader berjaya:", { firstHeaderOffset, flags, headerLen, allFollowingLen, fileSize: st.size });
           } finally {
             fs.closeSync(fd);
@@ -752,12 +774,13 @@ jobs:
             echo ""
             echo "Muat turun APK untuk Android, atau installer .exe untuk Windows."
             echo "Untuk kemas kini Android, pasang APK ini terus atas versi lama (tak perlu uninstall)."
-            echo "Nota Windows: Salin fail .exe ke folder tempatan PC terlebih dahulu sebelum dijalankan (jangan buka terus dari sambungan USB MTP telefon)."
+            echo "Nota Windows: Salin (Copy & Paste) fail .exe ke folder tempatan PC seperti Desktop atau C:\\Users\\<Nama>\\Downloads terlebih dahulu sebelum dijalankan. Jangan buka terus dari folder Download telefon melalui sambungan USB MTP (contoh: 'Redmi Note 11' / 'Search Results in Download') kerana Windows tidak menyokong pelaksanaan installer NSIS terus daripada storan MTP telefon."
             echo ""
             echo "### Semakan Integriti (SHA-256)"
             echo '```text'
             cat *.sha256 2>/dev/null || true
             echo '```'
+            echo "Semak di Windows CMD/PowerShell: \`certutil -hashfile MicroControlSim-Setup.exe SHA256\`"
           } > release_notes.md
           cat release_notes.md
 

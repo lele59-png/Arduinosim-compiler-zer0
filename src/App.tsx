@@ -19,6 +19,7 @@ import { TeachingDialog } from './components/TeachingDialog';
 import { OllamaAssistantModal } from './components/OllamaAssistantModal';
 import { OllamaChatbotPage } from './components/OllamaChatbotPage';
 import { getElectronOllama } from './hardware/ollamaClient';
+import { tactileAudioEngine } from './sim/tactileAudioEngine';
 import { useIde } from './state/useIdeStore';
 
 export const App: React.FC = () => {
@@ -94,6 +95,27 @@ export const App: React.FC = () => {
       window.removeEventListener('orientationchange', onResize);
       window.visualViewport?.removeEventListener('resize', onResize);
     };
+  }, []);
+
+  // Tactile audio feedback on interactive button/tab/checkbox clicks
+  useEffect(() => {
+    const onGlobalClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      const interactive = target.closest(
+        'button, [role="button"], [role="tab"], input[type="checkbox"], input[type="radio"], summary'
+      ) as HTMLElement | null;
+      if (!interactive) return;
+      if (interactive.hasAttribute('disabled') || interactive.getAttribute('aria-disabled') === 'true') {
+        return;
+      }
+      if (interactive.dataset.noClickSfx === 'true' || target.closest('[data-no-click-sfx="true"]')) {
+        return;
+      }
+      tactileAudioEngine.playClick();
+    };
+    document.addEventListener('click', onGlobalClick, true);
+    return () => document.removeEventListener('click', onGlobalClick, true);
   }, []);
 
   // Desktop (.exe) & web IDE keyboard shortcuts
